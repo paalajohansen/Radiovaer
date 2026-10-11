@@ -39,13 +39,16 @@ nettleseren med `frontend/model.js` (samme modell som `backend/radiovaer/model.p
 testene sjekker at de gir samme svar). Romværet ligger i `data/indices.json`,
 som `.github/workflows/deploy.yml` henter fra NOAA og publiserer hver time og
 hver gang `main` endres. Serveren trenger bare å kunne servere filer og ta imot
-opplasting med FTP eller SSH, så Docker eller Python er ikke nøEngangsoppsett i GitHub under Settings → Secrets and variables → Actions:
+opplasting med FTP eller SSH, så Docker eller Python er ikke nødvendig der.
+
+Engangsoppsett i GitHub under Settings → Secrets and variables → Actions. Alle
+verdiene kan legges inn som secrets, eller som variabler for det som ikke er hemmelig:
 
 | Navn | Type | Innhold |
 |---|---|---|
-| `DEPLOY_HOST` | variabel | serverens adresse, f.eks. `ftp.lb7pj.no` |
-| `DEPLOY_USER` | variabel | brukernavn for FTP/SSH |
-| `DEPLOY_DIR` | variabel | undermappen siden skal ligge i, f.eks. `/www/radiovaer`. Må slutte på `radiovaer`, fordi opplastingen sletter filer i mappen som ikke finnes i repoet |
+| `DEPLOY_HOST` | secret eller variabel | serverens adresse, f.eks. `ftp.lb7pj.no` |
+| `DEPLOY_USER` | secret eller variabel | brukernavn for FTP/SSH |
+| `DEPLOY_DIR` | secret eller variabel | undermappen siden skal ligge i, f.eks. `/www/radiovaer`. Må slutte på `radiovaer`, fordi opplastingen sletter filer i mappen som ikke finnes i repoet |
 | `DEPLOY_PASSWORD` | hemmelighet | FTP-passordet (ved FTP) |
 | `DEPLOY_METHOD` | variabel, valgfri | `ftp` (standard) eller `ssh` |
 | `DEPLOY_SSH_KEY` | hemmelighet | privat SSH-nøkkel (bare ved `ssh`) |
