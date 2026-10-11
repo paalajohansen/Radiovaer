@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import model
@@ -66,12 +65,13 @@ def create_app(swpc: SwpcClient | None = None, geocoder: Geocoder | None = None)
             "hours": model.forecast(lat, lon, now, hours, use_sfi, kp_at),
         }
 
-    if FRONTEND.is_dir():
-        @app.get("/", include_in_schema=False)
-        def index():
-            return FileResponse(FRONTEND / "index.html")
+    @app.get("/data/indices.json", include_in_schema=False)
+    def static_indices():
+        # Samme fil som GitHub Actions skriver når siden publiseres statisk.
+        return indices()
 
-        app.mount("/static", StaticFiles(directory=FRONTEND), name="static")
+    if FRONTEND.is_dir():
+        app.mount("/", StaticFiles(directory=FRONTEND, html=True), name="frontend")
 
     return app
 

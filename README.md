@@ -22,7 +22,7 @@ cd backend
 pip install -r requirements-dev.txt
 pytest
 uvicorn radiovaer.api:app --reload
-# åpne http://localhost:8000
+# åpne http://localhost:8000 (serverer også frontend og data/indices.json)
 ```
 
 Eller med Docker:
@@ -31,6 +31,34 @@ Eller med Docker:
 docker build -t radiovaer .
 docker run -p 8000:8000 radiovaer
 ```
+
+## Publisering
+
+Nettsiden er statisk: `frontend/` inneholder siden, og prognosen regnes ut i
+nettleseren med `frontend/model.js` (samme modell som `backend/radiovaer/model.py`,
+testene sjekker at de gir samme svar). Romværet ligger i `data/indices.json`,
+som `.github/workflows/deploy.yml` henter fra NOAA og publiserer hver time og
+hver gang `main` endres. Serveren trenger bare å kunne servere filer og ta imot
+opplasting med FTP eller SSH, så Docker eller Python er ikke nøEngangsoppsett i GitHub under Settings → Secrets and variables → Actions:
+
+| Navn | Type | Innhold |
+|---|---|---|
+| `DEPLOY_HOST` | variabel | serverens adresse, f.eks. `ftp.lb7pj.no` |
+| `DEPLOY_USER` | variabel | brukernavn for FTP/SSH |
+| `DEPLOY_DIR` | variabel | undermappen siden skal ligge i, f.eks. `/www/radiovaer`. Må slutte på `radiovaer`, fordi opplastingen sletter filer i mappen som ikke finnes i repoet |
+| `DEPLOY_PASSWORD` | hemmelighet | FTP-passordet (ved FTP) |
+| `DEPLOY_METHOD` | variabel, valgfri | `ftp` (standard) eller `ssh` |
+| `DEPLOY_SSH_KEY` | hemmelighet | privat SSH-nøkkel (bare ved `ssh`) |
+| `DEPLOY_PORT` | variabel, valgfri | hvis serveren ikke bruker port 21 (FTP) eller 22 (SSH) |
+| `DEPLOY_FTP_VERIFY_CERT` | variabel, valgfri | sett til `no` hvis FTPS-sertifikatet ikke godtas |
+
+FTP bruker kryptert forbindelse (FTPS) når serveren støtter det. Kjør
+«deploy» fra Actions-fanen, eller flett noe inn i `main`.
+
+nn i `main`.
+
+FastAPI-backenden i `backend/` brukes til utvikling lokalt og kan senere
+kjøre tyngre modeller (VOACAP) på en server som støtter det.
 
 ## API
 
