@@ -32,11 +32,28 @@ docker build -t radiovaer .
 docker run -p 8000:8000 radiovaer
 ```
 
-## Publisering
+## Publisering på egen server
 
-`render.yaml` beskriver tjenesten for [Render](https://render.com): opprett en
-Blueprint fra dette repoet, så bygges Dockerfile og siden publiseres på nytt
-hver gang `main` endres. Containeren lytter på `$PORT` (standard 8000).
+Hver endring på `main` publiseres automatisk til serveren med
+`.github/workflows/deploy.yml`: filene kopieres med rsync, og
+`docker compose up -d --build` starter appen bak Caddy, som ordner HTTPS.
+
+Engangsoppsett:
+
+1. Serveren trenger Docker med compose-plugin, og port 80 og 443 åpne.
+2. Lag en egen SSH-nøkkel for publisering, og legg den offentlige delen i
+   `~/.ssh/authorized_keys` hos brukeren som skal publisere (brukeren må kunne
+   kjøre `docker`).
+3. I GitHub under Settings → Secrets and variables → Actions:
+   - hemmelighet `DEPLOY_SSH_KEY`: den private nøkkelen
+   - variabel `DEPLOY_HOST`: serverens adresse
+   - variabel `DEPLOY_USER`: brukernavnet
+   - valgfri variabel `DEPLOY_DIR` (standard `/opt/radiovaer`)
+4. Pek domenet til serveren og skriv `DOMAIN=dittdomene.no` i
+   `/opt/radiovaer/.env`. Uten domene svarer siden på `localhost`.
+5. Kjør «deploy» fra Actions-fanen, eller flett noe inn i `main`.
+
+Uten `DEPLOY_HOST` hoppes publiseringen over.
 
 ## API
 

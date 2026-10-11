@@ -1,0 +1,51 @@
+name: deploy
+# Publiserer til egen server når main endres (og manuelt fra Actions-fanen).
+# Krever repo-variablene DEPLOY_HOST og DEPLOY_USER, og hemmeligheten DEPLOY_SSH_KEY.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: vars.DEPLOY_HOST != ''
+    runs-on: ubuntu-latest
+    env:
+      HOST: ${{ vars.DEPLOY_HOST }}
+      SSH_USER: ${{ vars.DEPLOY_USER }}
+      DIR: ${{ vars.DEPLOY_DIR || '/opt/radiovaer' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sett opp SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts
+
+      - name: Kopier filer til serveren
+        run: |
+          ssh -i ~/.ssh/id_deploy "$SSH_USER@$HOST" "mkdir -p '$DIR'"
+          rsync -az --delete --exclude .git --exclude .env \
+            -e "ssh -i ~/.ssh/id_deploy" ./ "$SSH_USER@$HOST:$DIR/"
+
+      - name: Bygg og start
+        run: |
+          ssh -i ~/.ssh/id_deploy "$SSH_USER@$HOST" \
+            "cd '$DIR' && docker compose up -d --build --remove-orphans && docker image prune -f"
+
+      - name: Sjekk at siden svarer
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if ssh -i ~/.ssh/id_deploy "$SSH_USER@$HOST" \
+              "cd '$DIR' && docker compose exec -T app python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/indices', timeout=10)\""; then
+              echo "OK"; exit 0
+            fi
+            sleep 10
+          done
+          echo "Appen svarte ikke etter publisering"; exit 1
