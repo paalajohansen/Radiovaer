@@ -39,21 +39,23 @@ nettleseren med `frontend/model.js` (samme modell som `backend/radiovaer/model.p
 testene sjekker at de gir samme svar). Romværet ligger i `data/indices.json`,
 som `.github/workflows/deploy.yml` henter fra NOAA og publiserer hver time og
 hver gang `main` endres. Serveren trenger bare å kunne servere filer og ta imot
-rsync over SSH, så Docker eller Python er ikke nødvendig der.
+opplasting med FTP eller SSH, så Docker eller Python er ikke nøEngangsoppsett i GitHub under Settings → Secrets and variables → Actions:
 
-Engangsoppsett:
+| Navn | Type | Innhold |
+|---|---|---|
+| `DEPLOY_HOST` | variabel | serverens adresse, f.eks. `ftp.lb7pj.no` |
+| `DEPLOY_USER` | variabel | brukernavn for FTP/SSH |
+| `DEPLOY_DIR` | variabel | undermappen siden skal ligge i, f.eks. `/www/radiovaer`. Må slutte på `radiovaer`, fordi opplastingen sletter filer i mappen som ikke finnes i repoet |
+| `DEPLOY_PASSWORD` | hemmelighet | FTP-passordet (ved FTP) |
+| `DEPLOY_METHOD` | variabel, valgfri | `ftp` (standard) eller `ssh` |
+| `DEPLOY_SSH_KEY` | hemmelighet | privat SSH-nøkkel (bare ved `ssh`) |
+| `DEPLOY_PORT` | variabel, valgfri | hvis serveren ikke bruker port 21 (FTP) eller 22 (SSH) |
+| `DEPLOY_FTP_VERIFY_CERT` | variabel, valgfri | sett til `no` hvis FTPS-sertifikatet ikke godtas |
 
-1. Lag en egen SSH-nøkkel for publisering og legg den offentlige delen i
-   `~/.ssh/authorized_keys` på serveren.
-2. I GitHub under Settings → Secrets and variables → Actions:
-   - hemmelighet `DEPLOY_SSH_KEY`: den private nøkkelen
-   - variabel `DEPLOY_HOST`: serverens adresse
-   - variabel `DEPLOY_USER`: brukernavnet
-   - variabel `DEPLOY_DIR`: undermappen siden skal ligge i, for eksempel
-     `/home/bruker/public_html/radiovaer`. Den må slutte på `radiovaer`, fordi
-     publiseringen sletter filer i mappen som ikke finnes i repoet.
-   - valgfri variabel `DEPLOY_PORT` hvis SSH ikke går på port 22
-3. Kjør «deploy» fra Actions-fanen, eller flett noe inn i `main`.
+FTP bruker kryptert forbindelse (FTPS) når serveren støtter det. Kjør
+«deploy» fra Actions-fanen, eller flett noe inn i `main`.
+
+nn i `main`.
 
 FastAPI-backenden i `backend/` brukes til utvikling lokalt og kan senere
 kjøre tyngre modeller (VOACAP) på en server som støtter det.

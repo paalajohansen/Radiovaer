@@ -1,7 +1,8 @@
 name: deploy
-# Publiserer den statiske siden til egen server over SSH, når main endres og hver time
-# (for ferske romværdata). Krever repo-variablene DEPLOY_HOST, DEPLOY_USER og DEPLOY_DIR,
-# og hemmeligheten DEPLOY_SSH_KEY. Uten DEPLOY_HOST hoppes jobben over.
+# Publiserer den statiske siden til egen server, når main endres og hver time
+# (for ferske romværdata). Krever repo-variablene DEPLOY_HOST, DEPLOY_USER og DEPLOY_DIR.
+# DEPLOY_METHOD velger opplasting: "ftp" (standard, hemmelighet DEPLOY_PASSWORD)
+# eller "ssh" (hemmelighet DEPLOY_SSH_KEY). Uten DEPLOY_HOST hoppes jobben over.
 on:
   push:
     branches: [main]
@@ -19,15 +20,15 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HOST: ${{ vars.DEPLOY_HOST }}
-      SSH_USER: ${{ vars.DEPLOY_USER }}
+      LOGIN: ${{ vars.DEPLOY_USER }}
       DIR: ${{ vars.DEPLOY_DIR }}
-      PORT: ${{ vars.DEPLOY_PORT || '22' }}
+      METHOD: ${{ vars.DEPLOY_METHOD || 'ftp' }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Sjekk målmappen
         run: |
-          # rsync --delete skal bare kunne rydde i Radiovær sin egen undermappe.
+          # Opplastingen sletter filer i målmappen, og skal bare kunne rydde i Radiovær sin egen undermappe.
           case "$DIR" in
             *radiovaer|*radiovaer/) ;;
             *) echo "DEPLOY_DIR må være en egen undermappe som slutter på 'radiovaer' (er: '$DIR')"; exit 1 ;;
@@ -45,18 +46,43 @@ jobs:
           pip install -q -r requirements.txt
           python -m radiovaer.static_build ../frontend/data/indices.json
 
+      - name: Last opp med FTP
+        if: env.METHOD == 'ftp'
+        env:
+          LFTP_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
+          FTP_PORT: ${{ vars.DEPLOY_PORT || '21' }}
+          VERIFY: ${{ vars.DEPLOY_FTP_VERIFY_CERT || 'yes' }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null
+          EXCLUDE=""
+          # Feilet NOAA-hentingen, beholder serveren forrige datafil.
+          if [ "${{ steps.data.outcome }}" != "success" ]; then EXCLUDE="--exclude ^data/"; fi
+          lftp -c "
+            set ftp:ssl-allow yes
+            set ssl:verify-certificate $VERIFY
+            set net:max-retries 3
+            open --env-password -u \"$LOGIN\" -p $FTP_PORT \"$HOST\"
+            mkdir -p -f \"$DIR\"
+            mirror --reverse --delete --verbose $EXCLUDE frontend/ \"$DIR\"
+          "
+
       - name: Sett opp SSH
+        if: env.METHOD == 'ssh'
+        env:
+          SSH_PORT: ${{ vars.DEPLOY_PORT || '22' }}
         run: |
           mkdir -p ~/.ssh
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
-          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts
+          ssh-keyscan -p "$SSH_PORT" -H "$HOST" >> ~/.ssh/known_hosts
 
-      - name: Kopier siden til serveren
+      - name: Last opp med SSH
+        if: env.METHOD == 'ssh'
+        env:
+          SSH_PORT: ${{ vars.DEPLOY_PORT || '22' }}
         run: |
-          SSH="ssh -i $HOME/.ssh/id_deploy -p $PORT"
+          SSH="ssh -i $HOME/.ssh/id_deploy -p $SSH_PORT"
           EXTRA=""
-          # Feilet NOAA-hentingen, beholder serveren forrige datafil.
           if [ "${{ steps.data.outcome }}" != "success" ]; then EXTRA="--exclude data/"; fi
-          $SSH "$SSH_USER@$HOST" "mkdir -p \"$DIR\""
-          rsync -rltz --delete $EXTRA -e "$SSH" frontend/ "$SSH_USER@$HOST:$DIR/"
+          $SSH "$LOGIN@$HOST" "mkdir -p \"$DIR\""
+          rsync -rltz --delete $EXTRA -e "$SSH" frontend/ "$LOGIN@$HOST:$DIR/"
