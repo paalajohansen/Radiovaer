@@ -51,3 +51,28 @@ process.stdout.write(JSON.stringify([f(Date.parse("2026-10-11T08:00:00Z")), f(Da
 """
     res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
     assert json.loads(res.stdout) == [2, 3, 4]
+
+
+def test_js_nowcast_and_corrected_forecast_match_python():
+    from radiovaer.ionosondes import parse_stations
+
+    now = datetime(2026, 10, 11, 5, 0, tzinfo=timezone.utc)
+    raw = json.loads((Path(__file__).parent / "fixtures" / "kc2g_stations.json").read_text())
+    stations = parse_stations(raw, now)
+    for lat, lon in ((59.91, 10.75), (69.65, 18.96), (52.52, 13.4)):
+        py = model.nowcast(lat, lon, now, stations, 145, lambda _t: 2)
+        py_fc = model.forecast(lat, lon, now, 12, 145, lambda _t: 2, correction=py["factor"])
+        script = f"""
+const m = require({json.dumps(str(MODEL_JS))});
+const nc = m.nowcast({lat}, {lon}, {int(now.timestamp() * 1000)}, {json.dumps(stations)}, 145, () => 2);
+const fc = m.forecast({lat}, {lon}, {int(now.timestamp() * 1000)}, 12, 145, () => 2, nc.factor);
+process.stdout.write(JSON.stringify({{nc, fc}}));
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        js = json.loads(res.stdout)
+        assert abs(js["nc"]["factor"] - py["factor"]) < 0.0015
+        assert [s["code"] for s in js["nc"]["stations"]] == [s["code"] for s in py["stations"]]
+        for a, b in zip(py_fc, js["fc"]):
+            for pid in a["paths"]:
+                assert abs(a["paths"][pid]["muf"] - b["paths"][pid]["muf"]) < 0.02
+                assert a["paths"][pid]["bands"] == b["paths"][pid]["bands"]

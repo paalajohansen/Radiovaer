@@ -54,7 +54,7 @@ jobs:
         working-directory: backend
         run: |
           pip install -q -r requirements.txt
-          python -m radiovaer.static_build ../frontend/data/indices.json
+          python -m radiovaer.static_build ../frontend/data
 
       - name: Last opp med FTP
         if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ftp'

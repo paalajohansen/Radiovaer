@@ -80,13 +80,27 @@
       sfi = live.sfi; kpNow = live.kp_now;
       kpAt = M.kpFromSeries(live.kp_series, live.kp_now);
     }
-    var p = state.place;
+    var p = state.place, now = Date.now();
+    // «Hva hvis» viser ren modell; ellers justeres den mot målte ionosonder i nærheten.
+    var nc = state.override || !state.ionosondes ? { factor: 1, stations: [] }
+      : M.nowcast(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt);
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
-      locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon),
-      hours: M.forecast(p.lat, p.lon, Date.now(), HOURS, sfi, kpAt)
+      locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc,
+      hours: M.forecast(p.lat, p.lon, now, HOURS, sfi, kpAt, nc.factor)
     };
     render();
+  }
+
+  function loadIonosondes() {
+    return fetch("data/ionosondes.json", { cache: "no-cache" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (d) { state.ionosondes = d; }).catch(function () { state.ionosondes = null; });
+  }
+
+  function loadAll() {
+    return loadIonosondes().then(loadIndices);
   }
 
   function loadIndices() {
@@ -121,6 +135,18 @@
     $("pmeta").textContent = Math.abs(pl.lat).toFixed(2) + "°" + (pl.lat >= 0 ? "N" : "S") + " " + Math.abs(pl.lon).toFixed(2) + "°" + (pl.lon >= 0 ? "Ø" : "V") +
       " · lokator " + d.locator + " · geomagnetisk bredde " + Math.round(d.gm) + "°" + (Math.abs(d.gm) > 58 ? " (nordlyssone)" : "");
   }
+  function renderNowcast() {
+    var nc = state.data.nowcast, el = $("iono");
+    if (state.override) { el.textContent = "Viser ren modell mens du overstyrer."; return; }
+    if (!nc.stations.length) { el.textContent = "Ingen ionosonde innen 2000 km har ferske målinger, så prognosen er ren modell."; return; }
+    var st = nc.stations[0], pct = Math.round((nc.factor - 1) * 100);
+    var age = Math.max(0, Math.round((Date.now() - Date.parse(/Z$/.test(st.time) ? st.time : st.time + "Z")) / 60000));
+    var names = nc.stations.slice(0, 3).map(function (x) { return x.name.split(",")[0]; });
+    el.textContent = "Justert mot målt foF2 fra " + listBands(names) + ". Nærmest: " + st.name.split(",")[0] + " " +
+      st.fof2.toFixed(1) + " MHz for " + age + " min siden (modellen sa " + st.model.toFixed(1) + "). " +
+      (pct === 0 ? "Ingen justering nå." : "MUF justert " + (pct > 0 ? "+" : "") + pct + " % nå, avtar mot ren modell de neste timene.");
+  }
+
   function renderIndices() {
     var d = state.data;
     $("sfiOut").textContent = Math.round(d.sfi);
@@ -205,7 +231,7 @@
     $("chart").innerHTML = s + '</svg>';
   }
   function render() {
-    renderPlace(); renderIndices(); renderNow(); renderTabs(); renderGrid(); renderChart();
+    renderPlace(); renderIndices(); renderNowcast(); renderNow(); renderTabs(); renderGrid(); renderChart();
   }
 
   // ---------- Søk ----------
@@ -290,6 +316,6 @@
     if (pp === "nvis" || pp === "eu" || pp === "dx") state.path = pp;
   } catch (e) {}
 
-  loadIndices();
-  setInterval(loadIndices, 15 * 60 * 1000);
+  loadAll();
+  setInterval(loadAll, 15 * 60 * 1000);
 })();

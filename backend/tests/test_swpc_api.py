@@ -86,23 +86,38 @@ def test_indices_endpoint():
     assert body["ssn"] > 80 and body["sfi"] == 142.0
 
 
-def test_static_build_writes_indices(tmp_path, monkeypatch):
+def test_static_build_writes_indices_and_ionosondes(tmp_path, monkeypatch):
     from radiovaer import static_build
 
     monkeypatch.setattr(static_build, "SwpcClient", lambda: SwpcClient(mock_client()))
-    out = tmp_path / "data" / "indices.json"
+    monkeypatch.setattr(static_build, "fetch_stations", lambda: [{"code": "TR169", "fof2": 3.35}])
+    out = tmp_path / "data"
     assert static_build.main(["x", str(out)]) == 0
-    data = json.loads(out.read_text())
+    data = json.loads((out / "indices.json").read_text())
     assert data["sfi"] == 142.0 and data["ssn"] > 80 and data["kp_series"]
+    iono = json.loads((out / "ionosondes.json").read_text())
+    assert iono["stations"][0]["code"] == "TR169" and "kc2g" in iono["source"]
+
+
+def test_static_build_keeps_indices_when_ionosondes_fail(tmp_path, monkeypatch):
+    from radiovaer import static_build
+
+    def boom():
+        raise RuntimeError("nede")
+
+    monkeypatch.setattr(static_build, "SwpcClient", lambda: SwpcClient(mock_client()))
+    monkeypatch.setattr(static_build, "fetch_stations", boom)
+    assert static_build.main(["x", str(tmp_path)]) == 0
+    assert (tmp_path / "indices.json").exists()
+    assert not (tmp_path / "ionosondes.json").exists()
 
 
 def test_static_build_refuses_to_write_fallback(tmp_path, monkeypatch):
     from radiovaer import static_build
 
     monkeypatch.setattr(static_build, "SwpcClient", lambda: SwpcClient(mock_client(fail=True)))
-    out = tmp_path / "indices.json"
-    assert static_build.main(["x", str(out)]) == 1
-    assert not out.exists()
+    assert static_build.main(["x", str(tmp_path / "data")]) == 1
+    assert not (tmp_path / "data").exists()
 
 
 def test_frontend_and_static_indices_are_served():
