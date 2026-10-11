@@ -58,8 +58,6 @@ verdiene kan legges inn som secrets, eller som variabler for det som ikke er hem
 FTP bruker kryptert forbindelse (FTPS) når serveren støtter det. Kjør
 «deploy» fra Actions-fanen, eller flett noe inn i `main`.
 
-nn i `main`.
-
 FastAPI-backenden i `backend/` brukes til utvikling lokalt og kan senere
 kjøre tyngre modeller (VOACAP) på en server som støtter det.
 
