@@ -82,6 +82,10 @@ def ssn_from_sfi(sfi: float) -> float:
     return max(0.0, (-b + math.sqrt(disc)) / (2 * a))
 
 
+def sfi_from_ssn(ssn: float) -> float:
+    return 63.7 + 0.728 * ssn + 0.00089 * ssn * ssn
+
+
 @dataclass
 class Iono:
     fof2: float
@@ -194,6 +198,100 @@ def nowcast(
     return {"factor": round(factor, 3), "stations": used}
 
 
+# ---------- VOACAP-tabeller ----------
+
+# Båndene i VOACAP-tabellene, i samme rekkefølge som der (2–30 MHz).
+VOACAP_BANDS: list[Band] = [b for b in BANDS if 2 <= b.mhz <= 30]
+# Median SNR (dB-Hz) som gir svakt (CW/FT8), godt og meget godt (SSB).
+SNR_LEVELS = (15.0, 30.0, 45.0)
+
+
+def snr_rate(snr: float) -> int:
+    return sum(1 for level in SNR_LEVELS if snr >= level)
+
+
+def voacap_at(lat: float, lon: float, rows: list[dict]) -> dict:
+    """Interpolerer VOACAP-tabellene til et sted.
+
+    `rows` er de to breddegradsradene rundt stedet (eller én, ved kanten), slik
+    `voacap.py` skriver dem. Svarer med {avstandsklasse: {"muf": [24], "snr": [24][bånd]}}.
+    """
+    def along(row: dict) -> dict:
+        pts = row["points"]
+        step = pts[1]["lon"] - pts[0]["lon"]
+        x = ((lon - pts[0]["lon"]) % 360) / step
+        i = int(math.floor(x)) % len(pts)
+        return _mix(pts[i]["paths"], pts[(i + 1) % len(pts)]["paths"], x - math.floor(x))
+
+    if len(rows) == 1 or rows[0]["lat"] == rows[1]["lat"]:
+        return along(rows[0])
+    f = _clamp((lat - rows[0]["lat"]) / (rows[1]["lat"] - rows[0]["lat"]), 0, 1)
+    return _mix(along(rows[0]), along(rows[1]), f)
+
+
+def _mix(a: dict, b: dict, f: float) -> dict:
+    out = {}
+    for pid in a:
+        out[pid] = {
+            "muf": [x + (y - x) * f for x, y in zip(a[pid]["muf"], b[pid]["muf"])],
+            "snr": [[x + (y - x) * f for x, y in zip(ra, rb)] for ra, rb in zip(a[pid]["snr"], b[pid]["snr"])],
+        }
+    return out
+
+
+def _snr_at(freqs: list[float], snr: list[float], f: float) -> float:
+    """SNR ved frekvensen f, lineært i log(f) mellom båndene (stigende frekvens)."""
+    if f <= freqs[0]:
+        return snr[0]
+    for k in range(1, len(freqs)):
+        if f <= freqs[k]:
+            w = math.log(f / freqs[k - 1]) / math.log(freqs[k] / freqs[k - 1])
+            return snr[k - 1] + (snr[k] - snr[k - 1]) * w
+    return snr[-1]
+
+
+def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool) -> dict:
+    """Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene.
+
+    `ratio` er foF2 justert for Kp og ionosonder delt på foF2 en rolig dag; den
+    flytter MUF-siden av kurven (bånd over toppen leses av ved f / ratio). Bånd
+    over median-MUF åpner under halvparten av dagene og får høyst «svakt». Under
+    nordlysforhold kan ikke de lave båndene bli bedre enn den enkle modellen sier.
+    160 m og 6 m ligger utenfor VOACAP-tabellene og tas fra den enkle modellen,
+    men 160 m blir aldri bedre enn 80 m, og 6 m følger 10 m når MUF når opp.
+    """
+    order = sorted(range(len(VOACAP_BANDS)), key=lambda k: VOACAP_BANDS[k].mhz)
+    freqs = [VOACAP_BANDS[k].mhz for k in order]
+    snr = [vp["snr"][hour][k] for k in order]
+    peak = max(range(len(snr)), key=lambda k: snr[k])
+    muf = vp["muf"][hour] * ratio
+    bands = dict(simple["bands"])
+    for k, f in enumerate(freqs):
+        s = _snr_at(freqs, snr, max(freqs[peak], f / ratio)) if k > peak else snr[k]
+        r = snr_rate(s)
+        if f > muf:
+            r = min(r, 1)
+        if aurora and k <= peak:
+            r = min(r, simple["bands"][VOACAP_BANDS[order[k]].name]["rating"])
+        bands[VOACAP_BANDS[order[k]].name] = {"rating": r, "es": False}
+    lo, hi = VOACAP_BANDS[order[0]].name, VOACAP_BANDS[order[-1]].name
+    for b in BANDS:
+        if b.mhz < freqs[0]:
+            bands[b.name] = {"rating": min(bands[b.name]["rating"], bands[lo]["rating"]), "es": False}
+        elif b.mhz > freqs[-1]:
+            bands[b.name] = {"rating": bands[hi]["rating"] if b.mhz <= muf else 0, "es": False}
+    good = SNR_LEVELS[0]  # LUF: laveste frekvens med brukbar SNR (svakt eller bedre)
+    if snr[peak] < good:
+        luf = muf
+    elif snr[0] >= good:
+        luf = min(simple["luf"], freqs[0])
+    else:
+        k = next(k for k in range(1, peak + 1) if snr[k] >= good)
+        w = (good - snr[k - 1]) / (snr[k] - snr[k - 1])
+        luf = freqs[k - 1] * (freqs[k] / freqs[k - 1]) ** w
+    return {"muf": round(muf, 2), "luf": round(min(luf, muf), 2), "bands": bands}
+
+
 def forecast(
     lat: float,
     lon: float,
@@ -202,11 +300,16 @@ def forecast(
     sfi: float,
     kp_at: Callable[[datetime], float],
     correction: float = 1.0,
+    voacap: dict | None = None,
+    voacap_sfi: float | None = None,
 ) -> list[dict]:
     """Time-for-time prognose. `kp_at` gir forventet Kp for et tidspunkt.
 
     `correction` er foF2-faktoren fra `nowcast`; den gjelder fullt ut den første
     timen og klinger av mot ren modell med tidskonstant NOWCAST_TAU_H.
+    `voacap` er tabellene fra `voacap_at`; uten dem brukes bare den enkle modellen.
+    `voacap_sfi` er solfluksen tabellene ble regnet for, slik at en annen SFI
+    (live eller «hva hvis») flytter MUF tilsvarende.
     """
     start = start.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
     out = []
@@ -220,12 +323,16 @@ def forecast(
             muf, luf = path_freqs(io, p)
             bands = {}
             for b in BANDS:
-                r = rate(b.mhz, muf, luf)
-                es = False
-                if r < 1 and es_possible(lat, lon, t, p, b.mhz):
-                    r, es = 1, True
-                bands[b.name] = {"rating": r, "es": es}
-            paths[p.id] = {"muf": round(muf, 2), "luf": round(luf, 2), "bands": bands}
+                bands[b.name] = {"rating": rate(b.mhz, muf, luf), "es": False}
+            pd = {"muf": round(muf, 2), "luf": round(luf, 2), "bands": bands}
+            if voacap:
+                base = iono(lat, lon, t, sfi if voacap_sfi is None else voacap_sfi, 0).fof2
+                ratio = io.fof2 / base
+                pd = voacap_path(voacap[p.id], t.hour, ratio, pd, io.aurora > 0)
+            for b in BANDS:
+                if pd["bands"][b.name]["rating"] < 1 and es_possible(lat, lon, t, p, b.mhz):
+                    pd["bands"][b.name] = {"rating": 1, "es": True}
+            paths[p.id] = pd
         out.append({
             "time": t.isoformat().replace("+00:00", "Z"),
             "kp": kp,

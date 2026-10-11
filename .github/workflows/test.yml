@@ -14,5 +14,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: ./.github/actions/voacapl
       - run: pip install -r requirements-dev.txt
-      - run: pytest -q
+      # Med voacapl installert kjøres også testen som regner ut en ekte rad.
+      - run: pytest -q -rs
+      - name: Regn ut hele VOACAP-rutenettet slik publiseringen gjør
+        run: |
+          python -m radiovaer.voacap "$HOME/itshfbc" "$RUNNER_TEMP/voacap" 90
+          test -f "$RUNNER_TEMP/voacap/meta.json" && test -f "$RUNNER_TEMP/voacap/lat60.json"
