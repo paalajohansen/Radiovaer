@@ -1,8 +1,9 @@
 name: deploy
 # Publiserer den statiske siden til egen server, når main endres og hver time
-# (for ferske romværdata). Krever repo-variablene DEPLOY_HOST, DEPLOY_USER og DEPLOY_DIR.
+# (for ferske romværdata). Krever DEPLOY_HOST, DEPLOY_USER og DEPLOY_DIR, lagt inn
+# enten som repo-variabler eller som secrets.
 # DEPLOY_METHOD velger opplasting: "ftp" (standard, hemmelighet DEPLOY_PASSWORD)
-# eller "ssh" (hemmelighet DEPLOY_SSH_KEY). Uten DEPLOY_HOST hoppes jobben over.
+# eller "ssh" (hemmelighet DEPLOY_SSH_KEY). Uten DEPLOY_HOST hoppes publiseringen over.
 on:
   push:
     branches: [main]
@@ -16,29 +17,38 @@ concurrency:
 
 jobs:
   deploy:
-    if: vars.DEPLOY_HOST != ''
     runs-on: ubuntu-latest
     env:
-      HOST: ${{ vars.DEPLOY_HOST }}
-      LOGIN: ${{ vars.DEPLOY_USER }}
-      DIR: ${{ vars.DEPLOY_DIR }}
-      METHOD: ${{ vars.DEPLOY_METHOD || 'ftp' }}
+      HOST: ${{ secrets.DEPLOY_HOST || vars.DEPLOY_HOST }}
+      LOGIN: ${{ secrets.DEPLOY_USER || vars.DEPLOY_USER }}
+      DIR: ${{ secrets.DEPLOY_DIR || vars.DEPLOY_DIR }}
+      METHOD: ${{ secrets.DEPLOY_METHOD || vars.DEPLOY_METHOD || 'ftp' }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Sjekk målmappen
+      - name: Sjekk oppsettet
+        id: config
         run: |
+          if [ -z "$HOST" ]; then
+            echo "DEPLOY_HOST er ikke satt, så publiseringen hoppes over."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
           # Opplastingen sletter filer i målmappen, og skal bare kunne rydde i Radiovær sin egen undermappe.
           case "$DIR" in
             *radiovaer|*radiovaer/) ;;
             *) echo "DEPLOY_DIR må være en egen undermappe som slutter på 'radiovaer' (er: '$DIR')"; exit 1 ;;
           esac
 
+      - uses: actions/checkout@v4
+        if: steps.config.outputs.enabled == 'true'
+
       - uses: actions/setup-python@v5
+        if: steps.config.outputs.enabled == 'true'
         with:
           python-version: "3.12"
 
       - name: Hent romvær fra NOAA
+        if: steps.config.outputs.enabled == 'true'
         id: data
         continue-on-error: true
         working-directory: backend
@@ -47,11 +57,11 @@ jobs:
           python -m radiovaer.static_build ../frontend/data/indices.json
 
       - name: Last opp med FTP
-        if: env.METHOD == 'ftp'
+        if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ftp'
         env:
           LFTP_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
-          FTP_PORT: ${{ vars.DEPLOY_PORT || '21' }}
-          VERIFY: ${{ vars.DEPLOY_FTP_VERIFY_CERT || 'yes' }}
+          FTP_PORT: ${{ secrets.DEPLOY_PORT || vars.DEPLOY_PORT || '21' }}
+          VERIFY: ${{ secrets.DEPLOY_FTP_VERIFY_CERT || vars.DEPLOY_FTP_VERIFY_CERT || 'yes' }}
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null
           EXCLUDE=""
@@ -67,9 +77,9 @@ jobs:
           "
 
       - name: Sett opp SSH
-        if: env.METHOD == 'ssh'
+        if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ssh'
         env:
-          SSH_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT || vars.DEPLOY_PORT || '22' }}
         run: |
           mkdir -p ~/.ssh
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_deploy
@@ -77,9 +87,9 @@ jobs:
           ssh-keyscan -p "$SSH_PORT" -H "$HOST" >> ~/.ssh/known_hosts
 
       - name: Last opp med SSH
-        if: env.METHOD == 'ssh'
+        if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ssh'
         env:
-          SSH_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT || vars.DEPLOY_PORT || '22' }}
         run: |
           SSH="ssh -i $HOME/.ssh/id_deploy -p $SSH_PORT"
           EXTRA=""
