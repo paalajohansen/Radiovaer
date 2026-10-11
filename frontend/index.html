@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Radiovær</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one column, yr-style — search, space-weather strip, "now" summary, hour table per band, MUF/LUF meteogram, notes */
+:root {
+  --bg: #eef2f3;
+  --surface: #ffffff;
+  --ink: #13222c;
+  --muted: #5a6b75;
+  --line: #d3dcdf;
+  --accent: #c2571a;      /* MUF / signal amber */
+  --luf: #6d5bb0;
+  --night: rgba(19, 34, 44, 0.07);
+  --r0: #e3e8ea;
+  --r1: #bfe0dc;
+  --r2: #4fa9a0;
+  --r3: #136f72;
+  --r-text: #ffffff;
+  --focus: #c2571a;
+  --f-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1a20; --surface: #16242c; --ink: #e2ebee; --muted: #93a6ae; --line: #2a3b44;
+    --accent: #f08a4b; --luf: #a99af0; --night: rgba(0, 0, 0, 0.28);
+    --r0: #1d2c34; --r1: #24524f; --r2: #2f8f86; --r3: #5fd0c3; --r-text: #0f1a20; --focus: #f08a4b;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1a20; --surface: #16242c; --ink: #e2ebee; --muted: #93a6ae; --line: #2a3b44;
+  --accent: #f08a4b; --luf: #a99af0; --night: rgba(0, 0, 0, 0.28);
+  --r0: #1d2c34; --r1: #24524f; --r2: #2f8f86; --r3: #5fd0c3; --r-text: #0f1a20; --focus: #f08a4b;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font-family: var(--f-body); font-size: 15px; line-height: 1.5; }
+.wrap { max-width: 1080px; margin: 0 auto; padding-inline: 16px; padding-block: 20px 48px; display: grid; gap: 20px; }
+h1, h2 { font-family: var(--f-display); font-weight: 600; letter-spacing: 0.01em; margin: 0; text-wrap: balance; }
+h1 { font-size: 2.4rem; line-height: 1; }
+h2 { font-size: 1.45rem; }
+.top { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end; justify-content: space-between; }
+.brand small { display: block; color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
+form.search { display: flex; gap: 8px; flex: 1 1 340px; max-width: 520px; }
+input, button { font: inherit; color: var(--ink); }
+input[type="text"] { flex: 1; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+button { padding: 10px 16px; border-radius: 8px; border: 1px solid var(--ink); background: var(--ink); color: var(--bg); font-weight: 600; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.err { color: var(--accent); font-size: 0.9rem; margin: 0; }
+.place { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; }
+.place h2 { font-size: 2rem; }
+.meta { font-family: var(--f-mono); font-size: 0.82rem; color: var(--muted); }
+.wx { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+.wx label { display: grid; gap: 2px; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+.wx .val { display: flex; gap: 10px; align-items: center; }
+.wx output, .wx .num { font-family: var(--f-mono); font-size: 1.05rem; color: var(--ink); min-width: 3ch; text-transform: none; letter-spacing: 0; }
+.wx input[type="range"] { width: 140px; accent-color: var(--accent); }
+.wx .note { flex: 1 1 260px; font-size: 0.8rem; color: var(--muted); }
+.now { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.now-card { padding: 4px 0 0; border-top: 3px solid var(--ink); display: grid; gap: 4px; }
+.now-card .lbl { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+.now-card .best { font-family: var(--f-display); font-size: 1.6rem; font-weight: 600; line-height: 1.1; }
+.now-card .sub { font-size: 0.85rem; color: var(--muted); font-family: var(--f-mono); }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.tab { background: transparent; color: var(--ink); border: 1px solid var(--line); font-weight: 500; }
+.tab[aria-selected="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 0 10px; display: grid; gap: 10px; min-width: 0; }
+.panel-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; padding-inline: 14px; align-items: center; }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.8rem; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 14px; height: 14px; border-radius: 3px; display: inline-block; }
+.scroll { overflow-x: auto; }
+table.grid { border-collapse: separate; border-spacing: 2px; font-family: var(--f-mono); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+table.grid th { font-weight: 500; color: var(--muted); }
+table.grid thead th { padding: 0 0 4px; min-width: 26px; text-align: center; }
+table.grid thead tr.days th { text-align: left; color: var(--ink); font-family: var(--f-body); font-weight: 600; font-size: 0.78rem; white-space: nowrap; }
+table.grid tbody th { position: sticky; left: 0; background: var(--surface); text-align: left; padding: 0 10px 0 14px; white-space: nowrap; z-index: 1; }
+table.grid tbody th b { color: var(--ink); font-weight: 600; font-family: var(--f-body); font-size: 0.85rem; }
+table.grid tbody th i { font-style: normal; margin-left: 6px; }
+table.grid td { width: 26px; height: 24px; border-radius: 3px; text-align: center; font-size: 0.62rem; }
+td.r0 { background: var(--r0); }
+td.r1 { background: var(--r1); }
+td.r2 { background: var(--r2); color: var(--r-text); }
+td.r3 { background: var(--r3); color: var(--r-text); }
+td.nowcol, th.nowcol { box-shadow: inset 0 0 0 2px var(--accent); }
+.chart svg { display: block; min-width: 720px; width: 100%; height: auto; }
+.chart text { font-family: var(--f-mono); font-size: 11px; fill: var(--muted); }
+.notes { font-size: 0.85rem; color: var(--muted); max-width: 72ch; display: grid; gap: 6px; }
+.notes p { margin: 0; }
+.ex { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.ex button { padding: 4px 10px; font-size: 0.8rem; background: transparent; color: var(--ink); border: 1px solid var(--line); font-weight: 400; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+.results { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; max-width: 520px; }
+.results button { width: 100%; text-align: left; background: var(--surface); color: var(--ink); border: 1px solid var(--line); font-weight: 400; }
+.results small { color: var(--muted); margin-left: 8px; }
+.src { font-family: var(--f-mono); font-size: 0.78rem; color: var(--muted); }
+.src.warn { color: var(--accent); }
+.wx .reset { padding: 6px 12px; font-size: 0.8rem; background: transparent; color: var(--ink); border: 1px solid var(--line); font-weight: 500; }
+table.grid tr.kp td { background: transparent; color: var(--muted); height: 18px; }
+table.grid tr.kp td.storm { color: var(--accent); font-weight: 600; }
+.loading { opacity: 0.55; transition: opacity 0.2s; }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <h1>Radiovær</h1>
+      <small>Time for time HF-utbredelse per amatørbånd</small>
+    </div>
+    <form class="search" id="search" autocomplete="off">
+      <input type="text" id="q" placeholder="By, lokator (JP20) eller 59.9, 10.7" aria-label="Søk etter sted">
+            <button type="submit">Vis</button>
+    </form>
+  </header>
+  <p class="err" id="err" hidden></p>
+  <ul class="results" id="results" hidden></ul>
+  <div class="ex" aria-label="Eksempler"><span class="meta">Prøv:</span></div>
+
+  <section class="place">
+    <h2 id="pname">Oslo</h2>
+    <span class="meta" id="pmeta"></span>
+  </section>
+
+  <section class="wx" aria-label="Romvær">
+    <label>Solfluks SFI
+      <span class="val"><input type="range" id="sfi" min="65" max="300" step="1" value="145"><output id="sfiOut">145</output></span>
+    </label>
+    <label>Kp nå
+      <span class="val"><input type="range" id="kp" min="0" max="9" step="1" value="2"><output id="kpOut">2</output></span>
+    </label>
+    <label>Solflekktall (beregnet)
+      <span class="num" id="ssnOut">–</span>
+    </label>
+    <p class="note"><span class="src" id="src">Henter romvær fra NOAA SWPC …</span><br>Flytt glidebryterne for å se «hva hvis». Kp-prognosen fra NOAA brukes time for time så lenge du ikke overstyrer.</p>
+    <button type="button" class="reset" id="reset" hidden>Tilbake til live-verdier</button>
+  </section>
+
+  <section class="now" id="now" aria-label="Akkurat nå"></section>
+
+  <div class="tabs" role="tablist" id="tabs"></div>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2 id="gridTitle">Neste 48 timer</h2>
+      <div class="legend">
+        <span><i class="sw" style="background:var(--r0)"></i>Stengt</span>
+        <span><i class="sw" style="background:var(--r1)"></i>Svakt</span>
+        <span><i class="sw" style="background:var(--r2)"></i>Godt</span>
+        <span><i class="sw" style="background:var(--r3)"></i>Meget godt</span>
+        <span>Es = sporadisk E mulig</span>
+      </div>
+    </div>
+    <div class="scroll"><table class="grid" id="grid"></table></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>MUF og LUF</h2>
+      <div class="legend">
+        <span><i class="sw" style="background:var(--accent)"></i>MUF (høyeste brukbare)</span>
+        <span><i class="sw" style="background:var(--luf)"></i>LUF (laveste brukbare)</span>
+        <span><i class="sw" style="background:var(--night);border:1px solid var(--line)"></i>Natt</span>
+      </div>
+    </div>
+    <div class="scroll chart" id="chart"></div>
+  </section>
+
+  <section class="notes">
+    <h2>Om prognosen</h2>
+    <p>Romværet hentes fra NOAA SWPC (solfluks F10.7 og Kp med 3-døgnsprognose). Prognosen bruker foreløpig en forenklet ionosfæremodell: foF2 beregnes fra solhøyde (med etterslep), solflekktall, årstid, geomagnetisk breddegrad og Kp. MUF for hver avstand er foF2 ganget med en fast M-faktor, og LUF er en grov D-lagsabsorpsjon etter solhøyde, med tillegg for nordlysabsorpsjon ved høy Kp langt nord.</p>
+    <p>Et bånd regnes som åpent når frekvensen ligger mellom LUF og MUF. Jo bedre margin til begge, jo bedre rating. Neste steg er å bytte ut modellen med VOACAP/IRI på en server og justere mot målte verdier fra ionosondene i Tromsø og Juliusruh.</p>
+  </section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var RLABEL = ["Stengt", "Svakt", "Godt", "Meget godt"];
+  var SHORT = { nvis: "Nær", eu: "Europa", dx: "DX" };
+  var state = {
+    place: { name: "Oslo", lat: 59.91, lon: 10.75, tz: "Europe/Oslo" },
+    path: "dx", live: null, override: false, data: null, req: 0
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  function bandLabel(n) { return n.replace("m", " m"); }
+  function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+  function getJSON(url) {
+    return fetch(url).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    });
+  }
+
+  function fmt(t, opts) {
+    try { return new Intl.DateTimeFormat("nb-NO", Object.assign({ timeZone: state.place.tz }, opts)).format(new Date(t)); }
+    catch (e) { return new Intl.DateTimeFormat("nb-NO", Object.assign({ timeZone: "UTC" }, opts)).format(new Date(t)); }
+  }
+  function hourOf(t) { return fmt(t, { hour: "2-digit", hourCycle: "h23" }); }
+  function dayOf(t) { return fmt(t, { weekday: "long", day: "numeric", month: "short" }); }
+  function listBands(arr) {
+    if (arr.length === 1) return arr[0];
+    return arr.slice(0, -1).join(", ") + " og " + arr[arr.length - 1];
+  }
+
+  // ---------- Data ----------
+  function load() {
+    var p = state.place, q = "/api/forecast?lat=" + p.lat + "&lon=" + p.lon + "&hours=48";
+    if (state.override) q += "&sfi=" + $("sfi").value + "&kp=" + $("kp").value;
+    var id = ++state.req;
+    document.querySelector(".wrap").classList.add("loading");
+    return getJSON(q).then(function (d) {
+      if (id !== state.req) return;
+      state.data = d;
+      $("err").hidden = true;
+      render();
+    }).catch(function (e) {
+      $("err").textContent = "Klarte ikke å hente prognosen (" + e.message + "). Prøv igjen om litt.";
+      $("err").hidden = false;
+    }).then(function () {
+      if (id === state.req) document.querySelector(".wrap").classList.remove("loading");
+    });
+  }
+
+  function loadIndices() {
+    return getJSON("/api/indices").then(function (d) {
+      state.live = d;
+      if (!state.override) { $("sfi").value = Math.round(d.sfi); $("kp").value = Math.round(d.kp_now); }
+      var t = new Date(d.fetched_at);
+      var when = new Intl.DateTimeFormat("nb-NO", { hour: "2-digit", minute: "2-digit" }).format(t);
+      var src = $("src");
+      if (d.source === "swpc") { src.textContent = "Live fra NOAA SWPC, hentet " + when; src.className = "src"; }
+      else if (d.source === "delvis") { src.textContent = "Delvis fra NOAA SWPC (noe manglet), hentet " + when; src.className = "src warn"; }
+      else { src.textContent = "NOAA SWPC svarer ikke. Viser reserveverdier."; src.className = "src warn"; }
+    }).catch(function () {
+      $("src").textContent = "Fikk ikke kontakt med serveren for romvær.";
+      $("src").className = "src warn";
+    });
+  }
+
+  // ---------- Rendering ----------
+  function renderPlace() {
+    var pl = state.place, loc = state.data.location;
+    $("pname").textContent = pl.name;
+    $("pmeta").textContent = Math.abs(loc.lat).toFixed(2) + "°" + (loc.lat >= 0 ? "N" : "S") + " " + Math.abs(loc.lon).toFixed(2) + "°" + (loc.lon >= 0 ? "Ø" : "V") +
+      " · lokator " + loc.locator + " · geomagnetisk bredde " + Math.round(loc.geomag_lat) + "°" + (Math.abs(loc.geomag_lat) > 58 ? " (nordlyssone)" : "");
+  }
+
+  function renderIndices() {
+    var ix = state.data.indices;
+    $("sfiOut").textContent = Math.round(ix.sfi);
+    $("kpOut").textContent = (+ix.kp_now).toFixed(ix.kp_now % 1 ? 1 : 0);
+    $("ssnOut").textContent = ix.ssn;
+    $("reset").hidden = !state.override;
+  }
+
+  function renderNow() {
+    var d = state.data, h = d.hours[0];
+    $("now").innerHTML = d.paths.map(function (p) {
+      var pd = h.paths[p.id], max = 0, best = [];
+      d.bands.forEach(function (b) { max = Math.max(max, pd.bands[b.name].rating); });
+      if (max > 0) d.bands.forEach(function (b) { if (pd.bands[b.name].rating === max) best.push(bandLabel(b.name)); });
+      return '<div class="now-card"><span class="lbl">' + SHORT[p.id] + ' nå</span>' +
+        '<span class="best">' + (max ? listBands(best.slice(0, 3)) : "Stengt") + '</span>' +
+        '<span class="sub">' + (max ? RLABEL[max] + " · " : "") + 'MUF ' + pd.muf.toFixed(1) + ' MHz · LUF ' + pd.luf.toFixed(1) + ' MHz</span></div>';
+    }).join("");
+  }
+
+  function renderTabs() {
+    $("tabs").innerHTML = state.data.paths.map(function (p) {
+      return '<button type="button" class="tab" role="tab" aria-selected="' + (p.id === state.path) + '" data-path="' + p.id + '">' + esc(p.name) + '</button>';
+    }).join("");
+  }
+
+  function renderGrid() {
+    var d = state.data, p = d.paths.filter(function (x) { return x.id === state.path; })[0];
+    $("gridTitle").textContent = "Neste 48 timer · " + p.name;
+    var days = [], cur = null;
+    d.hours.forEach(function (h) {
+      var dd = dayOf(h.time);
+      if (!cur || cur.d !== dd) { cur = { d: dd, n: 0 }; days.push(cur); }
+      cur.n++;
+    });
+    var out = '<thead><tr class="days"><th></th>' + days.map(function (x) {
+      return '<th colspan="' + x.n + '">' + (x.n >= 3 ? x.d : "") + '</th>';
+    }).join("") + '</tr><tr><th></th>' + d.hours.map(function (h, i) {
+      return '<th class="' + (i === 0 ? "nowcol" : "") + '">' + hourOf(h.time) + '</th>';
+    }).join("") + '</tr></thead><tbody>';
+    out += '<tr class="kp"><th scope="row"><b>Kp</b></th>' + d.hours.map(function (h) {
+      return '<td class="' + (h.kp >= 5 ? "storm" : "") + '" title="Kp ' + h.kp + '">' + Math.round(h.kp) + '</td>';
+    }).join("") + '</tr>';
+    d.bands.forEach(function (b) {
+      out += '<tr><th scope="row"><b>' + bandLabel(b.name) + '</b><i>' + (b.mhz < 10 ? b.mhz.toFixed(1) : Math.round(b.mhz)) + '</i></th>';
+      d.hours.forEach(function (h, i) {
+        var c = h.paths[state.path].bands[b.name];
+        out += '<td class="r' + c.rating + (i === 0 ? " nowcol" : "") + '" title="' + bandLabel(b.name) + " kl. " + hourOf(h.time) + ": " + RLABEL[c.rating] + (c.es ? " (sporadisk E)" : "") + '">' + (c.es ? "Es" : "") + '</td>';
+      });
+      out += '</tr>';
+    });
+    $("grid").innerHTML = out + '</tbody>';
+  }
+
+  function renderChart() {
+    var d = state.data, W = 980, H = 300, L = 54, Rm = 14, T = 14, B = 34;
+    var fmin = 1.5, fmax = 60, n = d.hours.length, cw = (W - L - Rm) / n;
+    function x(i) { return L + (i + 0.5) * cw; }
+    function y(f) { f = clamp(f, fmin, fmax); return T + (Math.log(fmax) - Math.log(f)) / (Math.log(fmax) - Math.log(fmin)) * (H - T - B); }
+    function pts(a) { return a.map(function (q) { return q[0].toFixed(1) + "," + q[1].toFixed(1); }).join(" "); }
+    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="MUF og LUF de neste 48 timene">';
+    d.hours.forEach(function (h, i) {
+      if (h.sun_cos < -0.05) s += '<rect x="' + (L + i * cw).toFixed(1) + '" y="' + T + '" width="' + (cw + 0.5).toFixed(1) + '" height="' + (H - T - B) + '" fill="var(--night)"/>';
+    });
+    var labelled = { "160m": 1, "80m": 1, "40m": 1, "20m": 1, "15m": 1, "10m": 1, "6m": 1 };
+    d.bands.forEach(function (b) {
+      var yy = y(b.mhz).toFixed(1);
+      s += '<line x1="' + L + '" x2="' + (W - Rm) + '" y1="' + yy + '" y2="' + yy + '" stroke="var(--line)" stroke-dasharray="' + (labelled[b.name] ? "0" : "3 4") + '"/>';
+      if (labelled[b.name]) s += '<text x="' + (L - 8) + '" y="' + (+yy + 4) + '" text-anchor="end">' + bandLabel(b.name) + '</text>';
+    });
+    var top = [], bot = [], luf = [];
+    d.hours.forEach(function (h, i) {
+      var pd = h.paths[state.path];
+      top.push([x(i), y(pd.muf)]); bot.push([x(i), y(Math.min(pd.luf, pd.muf))]); luf.push([x(i), y(pd.luf)]);
+    });
+    s += '<polygon points="' + pts(top.concat(bot.slice().reverse())) + '" fill="var(--r2)" fill-opacity="0.18"/>';
+    s += '<polyline points="' + pts(top) + '" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round"/>';
+    s += '<polyline points="' + pts(luf) + '" fill="none" stroke="var(--luf)" stroke-width="2.5" stroke-linejoin="round"/>';
+    s += '<line x1="' + x(0) + '" x2="' + x(0) + '" y1="' + T + '" y2="' + (H - B) + '" stroke="var(--accent)" stroke-width="1"/>';
+    s += '<circle cx="' + x(0) + '" cy="' + top[0][1].toFixed(1) + '" r="4" fill="var(--accent)"/>';
+    s += '<text x="' + (x(0) + 8) + '" y="' + (top[0][1] - 8).toFixed(1) + '" style="fill:var(--ink)">' + d.hours[0].paths[state.path].muf.toFixed(1) + ' MHz</text>';
+    d.hours.forEach(function (h, i) {
+      if (i % 3 === 0) s += '<text x="' + x(i).toFixed(1) + '" y="' + (H - B + 18) + '" text-anchor="middle">' + hourOf(h.time) + '</text>';
+    });
+    s += '<text x="' + L + '" y="' + (H - 2) + '">Lokal tid · frekvens i log-skala</text>';
+    $("chart").innerHTML = s + '</svg>';
+  }
+
+  function render() {
+    if (!state.data) return;
+    renderPlace(); renderIndices(); renderNow(); renderTabs(); renderGrid(); renderChart();
+  }
+
+  // ---------- Search ----------
+  function choose(p) {
+    state.place = { name: p.name, lat: p.lat, lon: p.lon, tz: p.tz };
+    $("results").hidden = true;
+    try { localStorage.setItem("radiovaer.place", JSON.stringify(state.place)); } catch (e) {}
+    load();
+  }
+  function search(q) {
+    q = q.trim();
+    if (!q) return;
+    getJSON("/api/search?q=" + encodeURIComponent(q)).then(function (d) {
+      var res = d.results || [];
+      if (!res.length) {
+        $("err").textContent = "Fant ikke «" + q + "». Prøv et stedsnavn, en Maidenhead-lokator (for eksempel JP20) eller koordinater (59.9, 10.7).";
+        $("err").hidden = false; $("results").hidden = true;
+        return;
+      }
+      $("err").hidden = true;
+      if (res.length === 1) return choose(res[0]);
+      var ul = $("results");
+      ul.innerHTML = "";
+      res.forEach(function (r) {
+        var li = document.createElement("li"), b = document.createElement("button");
+        b.type = "button";
+        b.innerHTML = esc(r.name) + (r.detail ? "<small>" + esc(r.detail) + "</small>" : "");
+        b.addEventListener("click", function () { choose(r); });
+        li.appendChild(b); ul.appendChild(li);
+      });
+      ul.hidden = false;
+    }).catch(function (e) {
+      $("err").textContent = "Søket feilet (" + e.message + "). Prøv igjen, eller skriv lokator eller koordinater.";
+      $("err").hidden = false;
+    });
+  }
+
+  ["Bergen", "Tromsø", "JO59", "New York", "Sydney"].forEach(function (ex) {
+    var b = document.createElement("button");
+    b.type = "button"; b.textContent = ex;
+    b.addEventListener("click", function () { $("q").value = ex; search(ex); });
+    document.querySelector(".ex").appendChild(b);
+  });
+  $("search").addEventListener("submit", function (e) { e.preventDefault(); search($("q").value); });
+
+  var timer = null;
+  function onSlide() {
+    state.override = true;
+    $("sfiOut").textContent = $("sfi").value;
+    $("kpOut").textContent = $("kp").value;
+    clearTimeout(timer);
+    timer = setTimeout(load, 150);
+  }
+  $("sfi").addEventListener("input", onSlide);
+  $("kp").addEventListener("input", onSlide);
+  $("reset").addEventListener("click", function () {
+    state.override = false;
+    if (state.live) { $("sfi").value = Math.round(state.live.sfi); $("kp").value = Math.round(state.live.kp_now); }
+    load();
+  });
+  $("tabs").addEventListener("click", function (e) {
+    var b = e.target.closest("[data-path]");
+    if (!b) return;
+    state.path = b.getAttribute("data-path");
+    try { localStorage.setItem("radiovaer.path", state.path); } catch (er) {}
+    render();
+  });
+
+  try {
+    var sp = JSON.parse(localStorage.getItem("radiovaer.place") || "null");
+    if (sp && typeof sp.lat === "number") state.place = sp;
+    var pp = localStorage.getItem("radiovaer.path");
+    if (pp === "nvis" || pp === "eu" || pp === "dx") state.path = pp;
+  } catch (e) {}
+
+  loadIndices();
+  load();
+  setInterval(function () { loadIndices(); if (!state.override) load(); }, 15 * 60 * 1000);
+})();
+</script>
+</body>
+</html>
