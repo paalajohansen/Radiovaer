@@ -142,7 +142,7 @@ table.grid tr.kp td.storm { color: var(--accent); font-weight: 600; }
     <label>Solflekktall (beregnet)
       <span class="num" id="ssnOut">–</span>
     </label>
-    <p class="note"><span class="src" id="src">Henter romvær fra NOAA SWPC …</span><br>Flytt glidebryterne for å se «hva hvis». Kp-prognosen fra NOAA brukes time for time så lenge du ikke overstyrer.</p>
+    <p class="note"><span class="src" id="src">Henter romvær fra NOAA SWPC …</span><br><span class="src" id="iono"></span><br>Flytt glidebryterne for å se «hva hvis». Kp-prognosen fra NOAA brukes time for time så lenge du ikke overstyrer.</p>
     <button type="button" class="reset" id="reset" hidden>Tilbake til live-verdier</button>
   </section>
 
@@ -179,7 +179,7 @@ table.grid tr.kp td.storm { color: var(--accent); font-weight: 600; }
   <section class="notes">
     <h2>Om prognosen</h2>
     <p>Romværet hentes fra NOAA SWPC (solfluks F10.7 og Kp med 3-døgnsprognose). Prognosen bruker foreløpig en forenklet ionosfæremodell: foF2 beregnes fra solhøyde (med etterslep), solflekktall, årstid, geomagnetisk breddegrad og Kp. MUF for hver avstand er foF2 ganget med en fast M-faktor, og LUF er en grov D-lagsabsorpsjon etter solhøyde, med tillegg for nordlysabsorpsjon ved høy Kp langt nord.</p>
-    <p>Et bånd regnes som åpent når frekvensen ligger mellom LUF og MUF. Jo bedre margin til begge, jo bedre rating. Neste steg er å bytte ut modellen med VOACAP/IRI på en server og justere mot målte verdier fra ionosondene i Tromsø og Juliusruh.</p>
+    <p>Et bånd regnes som åpent når frekvensen ligger mellom LUF og MUF. Jo bedre margin til begge, jo bedre rating. Modellen justeres hver time mot målt foF2 fra ionosonder innen 2000 km (data fra ionosondeoperatører verden over, distribuert gjennom GIRO og INGV og samlet av <a href="https://prop.kc2g.com/">prop.kc2g.com</a>). Justeringen gjelder fullt ut nå og klinger av mot ren modell over de neste timene.</p>
   </section>
 </div>
 

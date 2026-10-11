@@ -149,6 +149,51 @@ def es_possible(lat: float, lon: float, t: datetime, p: PathClass, f: float) -> 
     return season and 25 <= abs(lat) <= 65 and 8 <= solar_hour <= 22
 
 
+# ---------- Justering mot målte ionosonder ----------
+
+NOWCAST_MAX_KM = 2000.0  # ionosonder lenger unna enn dette brukes ikke
+NOWCAST_MAX_AGE_H = 3.0  # eldre målinger brukes ikke
+NOWCAST_TAU_H = 6.0  # hvor raskt justeringen klinger av mot ren modell
+
+
+def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    p1, p2 = lat1 * RAD, lat2 * RAD
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin((lon2 - lon1) * RAD / 2) ** 2
+    return 2 * 6371.0 * math.asin(math.sqrt(_clamp(a, 0, 1)))
+
+
+def nowcast(
+    lat: float, lon: float, now: datetime, stations: list[dict], sfi: float, kp_at: Callable[[datetime], float]
+) -> dict:
+    """Korreksjonsfaktor for foF2 fra nærliggende ionosonder.
+
+    For hver måling sammenlignes målt foF2 med modellens foF2 over ionosonden
+    på måletidspunktet. Forholdene vektes etter avstand, alder og kvalitet (cs),
+    og snittet (i log) blir faktoren som ganges inn i prognosen.
+    """
+    num = den = 0.0
+    used = []
+    for st in stations:
+        t = datetime.fromisoformat(st["time"].replace("Z", "+00:00"))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=timezone.utc)
+        age_h = (now - t).total_seconds() / 3600
+        d = distance_km(lat, lon, st["lat"], st["lon"])
+        if st.get("fof2") is None or d > NOWCAST_MAX_KM or not (-0.25 <= age_h <= NOWCAST_MAX_AGE_H):
+            continue
+        modelled = iono(st["lat"], st["lon"], t, sfi, kp_at(t)).fof2
+        w = (st.get("cs", 50) / 100) * math.exp(-max(0.0, age_h) / 2) / (1 + (d / 500) ** 2)
+        num += w * math.log(st["fof2"] / modelled)
+        den += w
+        used.append({"code": st["code"], "name": st["name"], "km": round(d), "fof2": st["fof2"],
+                     "model": round(modelled, 2), "time": st["time"]})
+    if den == 0:
+        return {"factor": 1.0, "stations": []}
+    factor = _clamp(math.exp(num / den), 0.5, 1.8)
+    used.sort(key=lambda u: u["km"])
+    return {"factor": round(factor, 3), "stations": used}
+
+
 def forecast(
     lat: float,
     lon: float,
@@ -156,14 +201,20 @@ def forecast(
     hours: int,
     sfi: float,
     kp_at: Callable[[datetime], float],
+    correction: float = 1.0,
 ) -> list[dict]:
-    """Time-for-time prognose. `kp_at` gir forventet Kp for et tidspunkt."""
+    """Time-for-time prognose. `kp_at` gir forventet Kp for et tidspunkt.
+
+    `correction` er foF2-faktoren fra `nowcast`; den gjelder fullt ut den første
+    timen og klinger av mot ren modell med tidskonstant NOWCAST_TAU_H.
+    """
     start = start.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
     out = []
     for i in range(hours):
         t = start + timedelta(hours=i)
         kp = kp_at(t)
         io = iono(lat, lon, t, sfi, kp)
+        io.fof2 *= correction ** math.exp(-i / NOWCAST_TAU_H)
         paths = {}
         for p in PATHS:
             muf, luf = path_freqs(io, p)

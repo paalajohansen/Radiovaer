@@ -95,11 +95,41 @@
 
   function round2(x) { return Math.round(x * 100) / 100; }
 
-  /* Time-for-time prognose. kpAt(tMs) gir forventet Kp for et tidspunkt. */
-  function forecast(lat, lon, startMs, hours, sfi, kpAt) {
-    var start = Math.floor(startMs / 3600e3) * 3600e3, out = [];
+  // ---------- Justering mot målte ionosonder (som nowcast i model.py) ----------
+  var NOWCAST_MAX_KM = 2000, NOWCAST_MAX_AGE_H = 3, NOWCAST_TAU_H = 6;
+
+  function distanceKm(lat1, lon1, lat2, lon2) {
+    var p1 = lat1 * RAD, p2 = lat2 * RAD;
+    var a = Math.pow(Math.sin((p2 - p1) / 2), 2) + Math.cos(p1) * Math.cos(p2) * Math.pow(Math.sin((lon2 - lon1) * RAD / 2), 2);
+    return 2 * 6371 * Math.asin(Math.sqrt(clamp(a, 0, 1)));
+  }
+
+  function parseUtc(s) { return Date.parse(/[zZ]|[+-]\d\d:\d\d$/.test(s) ? s : s + "Z"); }
+
+  function nowcast(lat, lon, nowMs, stations, sfi, kpAt) {
+    var num = 0, den = 0, used = [];
+    (stations || []).forEach(function (st) {
+      var t = parseUtc(st.time), ageH = (nowMs - t) / 3600e3, d = distanceKm(lat, lon, st.lat, st.lon);
+      if (st.fof2 == null || d > NOWCAST_MAX_KM || !(ageH >= -0.25 && ageH <= NOWCAST_MAX_AGE_H)) return;
+      var modelled = iono(st.lat, st.lon, t, sfi, kpAt(t)).fof2;
+      var cs = st.cs == null ? 50 : st.cs;
+      var w = (cs / 100) * Math.exp(-Math.max(0, ageH) / 2) / (1 + Math.pow(d / 500, 2));
+      num += w * Math.log(st.fof2 / modelled);
+      den += w;
+      used.push({ code: st.code, name: st.name, km: Math.round(d), fof2: st.fof2, model: round2(modelled), time: st.time });
+    });
+    if (den === 0) return { factor: 1, stations: [] };
+    used.sort(function (a, b) { return a.km - b.km; });
+    return { factor: Math.round(clamp(Math.exp(num / den), 0.5, 1.8) * 1000) / 1000, stations: used };
+  }
+
+  /* Time-for-time prognose. kpAt(tMs) gir forventet Kp for et tidspunkt.
+   * correction er foF2-faktoren fra nowcast, som klinger av mot ren modell. */
+  function forecast(lat, lon, startMs, hours, sfi, kpAt, correction) {
+    var start = Math.floor(startMs / 3600e3) * 3600e3, out = [], c = correction == null ? 1 : correction;
     for (var i = 0; i < hours; i++) {
       var t = start + i * 3600e3, kp = kpAt(t), io = iono(lat, lon, t, sfi, kp), paths = {};
+      io.fof2 *= Math.pow(c, Math.exp(-i / NOWCAST_TAU_H));
       PATHS.forEach(function (p) {
         var fr = pathFreqs(io, p), bands = {};
         BANDS.forEach(function (b) {
@@ -130,7 +160,8 @@
 
   var api = {
     BANDS: BANDS, PATHS: PATHS, sunCos: sunCos, geomagLat: geomagLat, ssnFromSfi: ssnFromSfi,
-    iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries
+    iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
+    nowcast: nowcast, distanceKm: distanceKm
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RadiovaerModel = api;

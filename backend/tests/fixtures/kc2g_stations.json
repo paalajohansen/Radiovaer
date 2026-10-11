@@ -1,0 +1,8 @@
+[
+ {"tec": null, "station": {"code": "TR169", "name": "Tromso, Norway", "id": 35, "longitude": "19.2", "latitude": "69.6"}, "yf2": 12.472, "md": "4.474", "id": 23339565, "mufd": 14.989, "fbes": null, "foes": null, "hf2": 180.0, "cs": 65.0, "foe": null, "hmf2": 177.901, "yf1": null, "scalef2": 10.678, "time": "2026-10-11T04:34:29", "hme": 110.0, "he": null, "source": "giro", "fof2": 3.35, "hmf1": null, "fof1": null},
+ {"tec": null, "station": {"code": "TR169", "name": "Tromso, Norway", "id": 35, "longitude": "19.2", "latitude": "69.6"}, "mufd": 13.1, "cs": 70.0, "time": "2026-10-11T04:19:29", "source": "giro", "fof2": 3.1},
+ {"tec": null, "station": {"code": "JR055", "name": "Juliusruh, Germany", "id": 10, "longitude": "13.4", "latitude": "54.6"}, "yf2": 59.15, "md": "3.120", "id": 23339602, "mufd": 5.147, "fbes": null, "foes": null, "hf2": 227.5, "cs": 70.0, "foe": null, "hmf2": 266.438, "yf1": null, "scalef2": 32.111, "time": "2026-10-11T04:38:16", "hme": 110.0, "he": null, "source": "giro", "fof2": 1.65, "hmf1": null, "fof1": null},
+ {"station": {"code": "BAD01", "name": "Low quality", "longitude": "10.0", "latitude": "60.0"}, "cs": 10.0, "time": "2026-10-11T04:30:00", "fof2": 9.9, "mufd": 30.0},
+ {"station": {"code": "OLD01", "name": "Stale", "longitude": "10.0", "latitude": "60.0"}, "cs": 90.0, "time": "2026-10-10T10:00:00", "fof2": 9.9, "mufd": 30.0},
+ {"station": {"code": "NUL01", "name": "No fof2", "longitude": "10.0", "latitude": "60.0"}, "cs": 90.0, "time": "2026-10-11T04:30:00", "fof2": null, "mufd": null}
+]

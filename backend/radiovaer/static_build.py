@@ -1,20 +1,24 @@
-"""Henter romvær fra NOAA og skriver det som statisk JSON for nettsiden.
+"""Henter romvær og ionosondemålinger og skriver dem som statisk JSON for nettsiden.
 
 Kjøres av GitHub Actions hver time før filene publiseres:
 
-    python -m radiovaer.static_build ../frontend/data/indices.json
+    python -m radiovaer.static_build ../frontend/data
 
-Avslutter med feilkode hvis NOAA ikke svarte i det hele tatt, slik at
-publiseringen hopper over og serveren beholder forrige gode fil.
+Skriver `indices.json` (NOAA SWPC) og `ionosondes.json` (målt foF2). Avslutter
+med feilkode hvis NOAA ikke svarte i det hele tatt, slik at publiseringen
+hopper over datafilene og serveren beholder forrige gode versjon. Feiler bare
+ionosondene, skrives indeksene likevel, og siden viser ren modell.
 """
 
 from __future__ import annotations
 
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import model
+from .ionosondes import fetch_stations
 from .swpc import SwpcClient
 
 
@@ -25,18 +29,32 @@ def indices_json(client: SwpcClient) -> dict:
     return data
 
 
+def _write(path: Path, data) -> None:
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
-        print("Bruk: python -m radiovaer.static_build <utfil.json>", file=sys.stderr)
+        print("Bruk: python -m radiovaer.static_build <datamappe>", file=sys.stderr)
         return 2
+    out = Path(argv[1])
     data = indices_json(SwpcClient())
     if data["source"] == "reserve":
         print("NOAA SWPC svarte ikke: " + "; ".join(data["errors"]), file=sys.stderr)
         return 1
-    out = Path(argv[1])
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"Skrev {out}: SFI {data['sfi']}, Kp {data['kp_now']}, kilde {data['source']}")
+    out.mkdir(parents=True, exist_ok=True)
+    _write(out / "indices.json", data)
+    print(f"Skrev indices.json: SFI {data['sfi']}, Kp {data['kp_now']}, kilde {data['source']}")
+    try:
+        stations = fetch_stations()
+        _write(out / "ionosondes.json", {
+            "fetched_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "source": "GIRO/INGV via prop.kc2g.com",
+            "stations": stations,
+        })
+        print(f"Skrev ionosondes.json: {len(stations)} ionosonder")
+    except Exception as e:  # noqa: BLE001 - siden virker uten ionosondedata
+        print(f"Fikk ikke hentet ionosondedata: {e}", file=sys.stderr)
     return 0
 
 
