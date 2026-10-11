@@ -84,3 +84,29 @@ def test_search_endpoint():
 def test_indices_endpoint():
     body = make_app().get("/api/indices").json()
     assert body["ssn"] > 80 and body["sfi"] == 142.0
+
+
+def test_static_build_writes_indices(tmp_path, monkeypatch):
+    from radiovaer import static_build
+
+    monkeypatch.setattr(static_build, "SwpcClient", lambda: SwpcClient(mock_client()))
+    out = tmp_path / "data" / "indices.json"
+    assert static_build.main(["x", str(out)]) == 0
+    data = json.loads(out.read_text())
+    assert data["sfi"] == 142.0 and data["ssn"] > 80 and data["kp_series"]
+
+
+def test_static_build_refuses_to_write_fallback(tmp_path, monkeypatch):
+    from radiovaer import static_build
+
+    monkeypatch.setattr(static_build, "SwpcClient", lambda: SwpcClient(mock_client(fail=True)))
+    out = tmp_path / "indices.json"
+    assert static_build.main(["x", str(out)]) == 1
+    assert not out.exists()
+
+
+def test_frontend_and_static_indices_are_served():
+    app = make_app()
+    assert "Radiovær" in app.get("/").text
+    assert "RadiovaerModel" in app.get("/model.js").text
+    assert app.get("/data/indices.json").json()["sfi"] == 142.0

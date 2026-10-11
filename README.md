@@ -22,7 +22,7 @@ cd backend
 pip install -r requirements-dev.txt
 pytest
 uvicorn radiovaer.api:app --reload
-# åpne http://localhost:8000
+# åpne http://localhost:8000 (serverer også frontend og data/indices.json)
 ```
 
 Eller med Docker:
@@ -32,28 +32,31 @@ docker build -t radiovaer .
 docker run -p 8000:8000 radiovaer
 ```
 
-## Publisering på egen server
+## Publisering
 
-Hver endring på `main` publiseres automatisk til serveren med
-`.github/workflows/deploy.yml`: filene kopieres med rsync, og
-`docker compose up -d --build` starter appen bak Caddy, som ordner HTTPS.
+Nettsiden er statisk: `frontend/` inneholder siden, og prognosen regnes ut i
+nettleseren med `frontend/model.js` (samme modell som `backend/radiovaer/model.py`,
+testene sjekker at de gir samme svar). Romværet ligger i `data/indices.json`,
+som `.github/workflows/deploy.yml` henter fra NOAA og publiserer hver time og
+hver gang `main` endres. Serveren trenger bare å kunne servere filer og ta imot
+rsync over SSH, så Docker eller Python er ikke nødvendig der.
 
 Engangsoppsett:
 
-1. Serveren trenger Docker med compose-plugin, og port 80 og 443 åpne.
-2. Lag en egen SSH-nøkkel for publisering, og legg den offentlige delen i
-   `~/.ssh/authorized_keys` hos brukeren som skal publisere (brukeren må kunne
-   kjøre `docker`).
-3. I GitHub under Settings → Secrets and variables → Actions:
+1. Lag en egen SSH-nøkkel for publisering og legg den offentlige delen i
+   `~/.ssh/authorized_keys` på serveren.
+2. I GitHub under Settings → Secrets and variables → Actions:
    - hemmelighet `DEPLOY_SSH_KEY`: den private nøkkelen
    - variabel `DEPLOY_HOST`: serverens adresse
    - variabel `DEPLOY_USER`: brukernavnet
-   - valgfri variabel `DEPLOY_DIR` (standard `/opt/radiovaer`)
-4. Pek domenet til serveren og skriv `DOMAIN=dittdomene.no` i
-   `/opt/radiovaer/.env`. Uten domene svarer siden på `localhost`.
-5. Kjør «deploy» fra Actions-fanen, eller flett noe inn i `main`.
+   - variabel `DEPLOY_DIR`: undermappen siden skal ligge i, for eksempel
+     `/home/bruker/public_html/radiovaer`. Den må slutte på `radiovaer`, fordi
+     publiseringen sletter filer i mappen som ikke finnes i repoet.
+   - valgfri variabel `DEPLOY_PORT` hvis SSH ikke går på port 22
+3. Kjør «deploy» fra Actions-fanen, eller flett noe inn i `main`.
 
-Uten `DEPLOY_HOST` hoppes publiseringen over.
+FastAPI-backenden i `backend/` brukes til utvikling lokalt og kan senere
+kjøre tyngre modeller (VOACAP) på en server som støtter det.
 
 ## API
 

@@ -1,9 +1,12 @@
 name: deploy
-# Publiserer til egen server når main endres (og manuelt fra Actions-fanen).
-# Krever repo-variablene DEPLOY_HOST og DEPLOY_USER, og hemmeligheten DEPLOY_SSH_KEY.
+# Publiserer den statiske siden til egen server over SSH, når main endres og hver time
+# (for ferske romværdata). Krever repo-variablene DEPLOY_HOST, DEPLOY_USER og DEPLOY_DIR,
+# og hemmeligheten DEPLOY_SSH_KEY. Uten DEPLOY_HOST hoppes jobben over.
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: "7 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -17,35 +20,43 @@ jobs:
     env:
       HOST: ${{ vars.DEPLOY_HOST }}
       SSH_USER: ${{ vars.DEPLOY_USER }}
-      DIR: ${{ vars.DEPLOY_DIR || '/opt/radiovaer' }}
+      DIR: ${{ vars.DEPLOY_DIR }}
+      PORT: ${{ vars.DEPLOY_PORT || '22' }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Sjekk målmappen
+        run: |
+          # rsync --delete skal bare kunne rydde i Radiovær sin egen undermappe.
+          case "$DIR" in
+            *radiovaer|*radiovaer/) ;;
+            *) echo "DEPLOY_DIR må være en egen undermappe som slutter på 'radiovaer' (er: '$DIR')"; exit 1 ;;
+          esac
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Hent romvær fra NOAA
+        id: data
+        continue-on-error: true
+        working-directory: backend
+        run: |
+          pip install -q -r requirements.txt
+          python -m radiovaer.static_build ../frontend/data/indices.json
 
       - name: Sett opp SSH
         run: |
           mkdir -p ~/.ssh
           echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
-          ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts
 
-      - name: Kopier filer til serveren
+      - name: Kopier siden til serveren
         run: |
-          ssh -i ~/.ssh/id_deploy "$SSH_USER@$HOST" "mkdir -p '$DIR'"
-          rsync -az --delete --exclude .git --exclude .env \
-            -e "ssh -i ~/.ssh/id_deploy" ./ "$SSH_USER@$HOST:$DIR/"
-
-      - name: Bygg og start
-        run: |
-          ssh -i ~/.ssh/id_deploy "$SSH_USER@$HOST" \
-            "cd '$DIR' && docker compose up -d --build --remove-orphans && docker image prune -f"
-
-      - name: Sjekk at siden svarer
-        run: |
-          for i in 1 2 3 4 5 6; do
-            if ssh -i ~/.ssh/id_deploy "$SSH_USER@$HOST" \
-              "cd '$DIR' && docker compose exec -T app python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/indices', timeout=10)\""; then
-              echo "OK"; exit 0
-            fi
-            sleep 10
-          done
-          echo "Appen svarte ikke etter publisering"; exit 1
+          SSH="ssh -i $HOME/.ssh/id_deploy -p $PORT"
+          EXTRA=""
+          # Feilet NOAA-hentingen, beholder serveren forrige datafil.
+          if [ "${{ steps.data.outcome }}" != "success" ]; then EXTRA="--exclude data/"; fi
+          $SSH "$SSH_USER@$HOST" "mkdir -p \"$DIR\""
+          rsync -rltz --delete $EXTRA -e "$SSH" frontend/ "$SSH_USER@$HOST:$DIR/"
