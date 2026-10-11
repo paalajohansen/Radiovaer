@@ -56,6 +56,49 @@ jobs:
           pip install -q -r requirements.txt
           python -m radiovaer.static_build ../frontend/data
 
+      # VOACAP-tabellene avhenger bare av måned og solflekktall (rundet til nærmeste 5),
+      # så de regnes ut på nytt bare når en av dem endres og ellers hentes fra cache.
+      - name: Finn måned og solflekktall for VOACAP
+        if: steps.config.outputs.enabled == 'true' && steps.data.outcome == 'success'
+        id: vkey
+        run: |
+          SSN=$(python3 -c "import json; print(int(5 * round(json.load(open('frontend/data/indices.json'))['ssn'] / 5)))")
+          echo "ssn=$SSN" >> "$GITHUB_OUTPUT"
+          echo "key=voacap-tables-v1-$(date -u +%Y-%m)-ssn$SSN-${{ hashFiles('backend/radiovaer/voacap.py', 'scripts/build-voacapl.sh') }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v4
+        if: steps.vkey.outcome == 'success'
+        id: vcache
+        with:
+          path: frontend/data/voacap
+          key: ${{ steps.vkey.outputs.key }}
+
+      - uses: ./.github/actions/voacapl
+        if: steps.vcache.outcome == 'success' && steps.vcache.outputs.cache-hit != 'true'
+        id: vbuild
+        continue-on-error: true
+
+      - name: Regn ut VOACAP-tabeller
+        if: steps.vbuild.outcome == 'success'
+        id: voacap
+        continue-on-error: true
+        working-directory: backend
+        run: python -m radiovaer.voacap "$HOME/itshfbc" ../frontend/data/voacap ${{ steps.vkey.outputs.ssn }}
+
+      # Lagres bare når hele utregningen gikk bra, så en halvferdig mappe aldri havner i cachen.
+      - uses: actions/cache/save@v4
+        if: steps.voacap.outcome == 'success'
+        with:
+          path: frontend/data/voacap
+          key: ${{ steps.vkey.outputs.key }}
+
+      - name: Sjekk VOACAP-tabellene
+        if: steps.config.outputs.enabled == 'true'
+        id: vready
+        run: |
+          if [ -f frontend/data/voacap/meta.json ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
+          else echo "Ingen VOACAP-tabeller denne gangen; serveren beholder de forrige."; echo "ok=false" >> "$GITHUB_OUTPUT"; fi
+
       - name: Last opp med FTP
         if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ftp'
         env:
@@ -65,8 +108,9 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null
           EXCLUDE=""
-          # Feilet NOAA-hentingen, beholder serveren forrige datafil.
-          if [ "${{ steps.data.outcome }}" != "success" ]; then EXCLUDE="--exclude ^data/"; fi
+          # Feilet NOAA-hentingen eller VOACAP, beholder serveren forrige datafiler.
+          if [ "${{ steps.data.outcome }}" != "success" ]; then EXCLUDE="--exclude ^data/"
+          elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXCLUDE="--exclude ^data/voacap/"; fi
           lftp -c "
             set ftp:ssl-allow yes
             set ssl:verify-certificate $VERIFY
@@ -93,6 +137,7 @@ jobs:
         run: |
           SSH="ssh -i $HOME/.ssh/id_deploy -p $SSH_PORT"
           EXTRA=""
-          if [ "${{ steps.data.outcome }}" != "success" ]; then EXTRA="--exclude data/"; fi
+          if [ "${{ steps.data.outcome }}" != "success" ]; then EXTRA="--exclude data/"
+          elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXTRA="--exclude data/voacap/"; fi
           $SSH "$LOGIN@$HOST" "mkdir -p \"$DIR\""
           rsync -rltz --delete $EXTRA -e "$SSH" frontend/ "$LOGIN@$HOST:$DIR/"

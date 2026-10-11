@@ -1,0 +1,107 @@
+"""VOACAP-tabellene: inndatafil, lesing av utdata, sammenslåing og bruk i prognosen."""
+
+import json
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from radiovaer import model, voacap
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def rows():
+    return [json.loads((FIXTURES / f"voacap_lat{lat}.json").read_text()) for lat in (55, 60)]
+
+
+def test_cards_match_voacap_column_layout():
+    # Samme kolonner som eksempelfila som følger med voacapl (tests/p2p/test01.dat).
+    assert voacap.circuit_card(35.8, -5.9, 44.9, 20.5) == "CIRCUIT   35.80N     5.90W    44.90N    20.50E  S     0"
+    lines = voacap.deck(2026, 10, 90, [(59.9, 10.7, 40.7, -74.0)]).splitlines()
+    month = next(line for line in lines if line.startswith("MONTH"))
+    assert month[10:15] == " 2026" and float(month[15:20]) == 10
+    sunspot = next(line for line in lines if line.startswith("SUNSPOT"))
+    assert float(sunspot[10:15]) == 90 and "." in sunspot[10:15]  # F5.2 uten punktum blir 0,90
+    freq = next(line for line in lines if line.startswith("FREQUENCY"))
+    fields = [float(freq[10 + 5 * k:15 + 5 * k]) for k in range(len(voacap.BANDS))]
+    assert fields == [b.mhz for b in voacap.BANDS]
+
+
+def test_one_execute_per_circuit():
+    text = voacap.deck(2026, 10, 90, [(60, 10, 50, 0), (60, 10, 40, -74)])
+    assert text.count("EXECUTE") == 2 and text.rstrip().endswith("QUIT")
+
+
+def test_parse_output_reads_muf_and_snr_per_utc_hour():
+    [res] = voacap.parse_output((FIXTURES / "voacap_oslo_newyork.out").read_text())
+    assert len(res["muf"]) == 24 and len(res["snr"]) == 24
+    assert res["muf"][15] == 27.2
+    # Kolonnene står i samme rekkefølge som BANDS (10 m først, 80 m sist).
+    assert res["snr"][15] == [10, 31, 32, 29, 21, -2, -37, -79, -232]
+    assert res["muf"][0] == 12.9  # time 24 i VOACAP er 00 UTC
+
+
+def test_aggregate_uses_mean_of_best_half():
+    def circuit(m, s):
+        return {"muf": [m] * 24, "snr": [[s] * len(voacap.BANDS)] * 24}
+
+    agg = voacap.aggregate([circuit(10, 50), circuit(20, 30), circuit(5, -200), circuit(8, 0)])
+    assert agg["muf"][0] == 15.0
+    assert agg["snr"][0][0] == 40
+    assert voacap.aggregate([circuit(10, -200)] * 2)["snr"][0][0] == voacap.SNR_FLOOR
+
+
+def test_destination_is_at_requested_distance():
+    for az in (0, 45, 135, 270):
+        lat, lon = voacap.destination(59.9, 10.7, az, 1300)
+        assert abs(model.distance_km(59.9, 10.7, lat, lon) - 1300) < 1
+    lat, lon = voacap.destination(60, 170, 90, 2000)
+    assert -180 <= lon < 180
+
+
+def test_voacap_at_interpolates_between_grid_points():
+    r = rows()
+    at = model.voacap_at(57.5, 15, r)
+    a = r[0]["points"][1]["paths"]["eu"]["muf"][12]  # 55N 10E
+    b = r[0]["points"][2]["paths"]["eu"]["muf"][12]  # 55N 20E
+    c = r[1]["points"][1]["paths"]["eu"]["muf"][12]
+    d = r[1]["points"][2]["paths"]["eu"]["muf"][12]
+    assert at["eu"]["muf"][12] == pytest.approx((a + b + c + d) / 4)
+    exact = model.voacap_at(60, 10, r)
+    assert exact["dx"]["snr"][6] == r[1]["points"][1]["paths"]["dx"]["snr"][6]
+
+
+def test_forecast_with_voacap_follows_tables_and_corrections():
+    start = datetime(2026, 10, 11, 12, tzinfo=timezone.utc)
+    vc = model.voacap_at(59.91, 10.75, rows())
+    calm = model.forecast(59.91, 10.75, start, 24, 130, lambda _t: 1, voacap=vc)
+    noon = calm[0]["paths"]["eu"]
+    assert noon["muf"] == pytest.approx(vc["eu"]["muf"][12], abs=0.01)
+    snr = vc["eu"]["snr"][12]
+    for k, b in enumerate(model.VOACAP_BANDS):
+        expected = model.snr_rate(snr[k])
+        if b.mhz > noon["muf"]:
+            expected = min(expected, 1)
+        assert noon["bands"][b.name]["rating"] == expected, b.name
+    # Lavere målt foF2 senker MUF og kan bare gjøre de høye båndene dårligere.
+    low = model.forecast(59.91, 10.75, start, 1, 130, lambda _t: 1, correction=0.7, voacap=vc)[0]["paths"]["eu"]
+    assert low["muf"] == pytest.approx(noon["muf"] * 0.7, abs=0.02)
+    for b in model.VOACAP_BANDS:
+        assert low["bands"][b.name]["rating"] <= noon["bands"][b.name]["rating"]
+    # 160 m og 6 m ligger utenfor VOACAP: 160 m blir aldri bedre enn 80 m eller
+    # den enkle modellen, og 6 m er stengt når MUF ikke når 50 MHz.
+    simple = model.forecast(59.91, 10.75, start, 1, 130, lambda _t: 1)[0]["paths"]["eu"]
+    assert noon["bands"]["160m"]["rating"] <= min(simple["bands"]["160m"]["rating"], noon["bands"]["80m"]["rating"])
+    assert noon["muf"] < 50 and noon["bands"]["6m"]["rating"] == 0
+
+
+@pytest.mark.skipif(shutil.which("voacapl") is None, reason="voacapl er ikke installert")
+def test_compute_row_with_real_voacapl(tmp_path):  # pragma: no cover - kjøres i CI der voacapl finnes
+    import os
+
+    itshfbc = Path(os.environ.get("ITSHFBC", Path.home() / "itshfbc"))
+    row = voacap.compute_row(itshfbc, 60, 2026, 10, 90)
+    assert len(row["points"]) == len(voacap.LONS)
+    assert set(row["points"][0]["paths"]) == set(voacap.DIRECTIONS)

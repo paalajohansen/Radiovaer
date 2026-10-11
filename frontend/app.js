@@ -1,5 +1,6 @@
-/* Radiovær: visning. Prognosen regnes ut i nettleseren med model.js,
- * og romværet leses fra data/indices.json, som publiseres hver time. */
+/* Radiovær: visning. Prognosen regnes ut i nettleseren med model.js fra
+ * VOACAP-tabellene i data/voacap/, og romværet leses fra data/indices.json,
+ * som publiseres hver time. */
 (function () {
   "use strict";
   var M = window.RadiovaerModel;
@@ -18,7 +19,8 @@
   ];
   var state = {
     place: { name: "Oslo", lat: 59.91, lon: 10.75, tz: "Europe/Oslo" },
-    path: "dx", live: null, override: false, data: null
+    path: "dx", live: null, override: false, data: null,
+    voacap: { meta: null, rows: {} }
   };
 
   function $(id) { return document.getElementById(id); }
@@ -84,12 +86,48 @@
     // «Hva hvis» viser ren modell; ellers justeres den mot målte ionosonder i nærheten.
     var nc = state.override || !state.ionosondes ? { factor: 1, stations: [] }
       : M.nowcast(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt);
+    var vc = voacapHere(), meta = state.voacap.meta;
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
-      locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc,
-      hours: M.forecast(p.lat, p.lon, now, HOURS, sfi, kpAt, nc.factor)
+      locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc, voacap: !!vc,
+      hours: M.forecast(p.lat, p.lon, now, HOURS, sfi, kpAt, nc.factor, vc, vc ? M.sfiFromSsn(meta.ssn) : null)
     };
     render();
+  }
+
+  // ---------- VOACAP-tabeller ----------
+  // Én fil per breddegrad; stedet trenger de to radene rundt seg.
+  function voacapLats(lat) {
+    var lats = state.voacap.meta.lats, lo = lats[0], hi = lats[lats.length - 1];
+    lats.forEach(function (l) { if (l <= lat) lo = l; });
+    for (var i = lats.length - 1; i >= 0; i--) if (lats[i] >= lat) hi = lats[i];
+    return lo === hi || lat < lats[0] ? [lo] : lat > lats[lats.length - 1] ? [hi] : [lo, hi];
+  }
+  function voacapHere() {
+    if (!state.voacap.meta) return null;
+    var rows = voacapLats(state.place.lat).map(function (l) { return state.voacap.rows[l]; });
+    if (rows.some(function (r) { return !r; })) return null;
+    return M.voacapAt(state.place.lat, state.place.lon, rows);
+  }
+  function loadVoacapMeta() {
+    return fetch("data/voacap/meta.json", { cache: "no-cache" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (m) {
+      var old = state.voacap.meta;
+      if (!old || old.generated_at !== m.generated_at) state.voacap = { meta: m, rows: {} };
+    }).catch(function () { state.voacap = { meta: null, rows: {} }; });
+  }
+  function loadVoacapRows() {
+    var v = state.voacap;
+    if (!v.meta) return Promise.resolve(false);
+    var missing = voacapLats(state.place.lat).filter(function (l) { return !v.rows[l]; });
+    return Promise.all(missing.map(function (l) {
+      return fetch("data/voacap/lat" + l + ".json?v=" + encodeURIComponent(v.meta.generated_at)).then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      }).then(function (row) { if (state.voacap === v) v.rows[l] = row; });
+    })).then(function () { return missing.length > 0; }).catch(function () { return false; });
   }
 
   function loadIonosondes() {
@@ -100,7 +138,7 @@
   }
 
   function loadAll() {
-    return loadIonosondes().then(loadIndices);
+    return loadIonosondes().then(loadVoacapMeta).then(loadVoacapRows).then(loadIndices);
   }
 
   function loadIndices() {
@@ -134,6 +172,17 @@
     $("pname").textContent = pl.name;
     $("pmeta").textContent = Math.abs(pl.lat).toFixed(2) + "°" + (pl.lat >= 0 ? "N" : "S") + " " + Math.abs(pl.lon).toFixed(2) + "°" + (pl.lon >= 0 ? "Ø" : "V") +
       " · lokator " + d.locator + " · geomagnetisk bredde " + Math.round(d.gm) + "°" + (Math.abs(d.gm) > 58 ? " (nordlyssone)" : "");
+  }
+  function renderModel() {
+    var m = state.voacap.meta, el = $("model");
+    if (state.data.voacap) {
+      var month = new Intl.DateTimeFormat("nb-NO", { month: "long" }).format(new Date(Date.UTC(m.year, m.month - 1, 15)));
+      el.textContent = "Prognose fra VOACAP (median for " + month + ", solflekktall " + m.ssn + "), justert for Kp og målt foF2.";
+      el.className = "src";
+    } else {
+      el.textContent = m ? "Henter VOACAP-tabeller …" : "VOACAP-tabellene mangler, så prognosen bruker den enkle modellen.";
+      el.className = m ? "src" : "src warn";
+    }
   }
   function renderNowcast() {
     var nc = state.data.nowcast, el = $("iono");
@@ -231,7 +280,7 @@
     $("chart").innerHTML = s + '</svg>';
   }
   function render() {
-    renderPlace(); renderIndices(); renderNowcast(); renderNow(); renderTabs(); renderGrid(); renderChart();
+    renderPlace(); renderIndices(); renderModel(); renderNowcast(); renderNow(); renderTabs(); renderGrid(); renderChart();
   }
 
   // ---------- Søk ----------
@@ -241,6 +290,7 @@
     $("err").hidden = true;
     try { localStorage.setItem("radiovaer.place", JSON.stringify(state.place)); } catch (e) {}
     compute();
+    loadVoacapRows().then(function (loaded) { if (loaded) compute(); });
   }
   function showResults(q, res) {
     if (!res.length) {

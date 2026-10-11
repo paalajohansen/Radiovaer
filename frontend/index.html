@@ -142,7 +142,7 @@ table.grid tr.kp td.storm { color: var(--accent); font-weight: 600; }
     <label>Solflekktall (beregnet)
       <span class="num" id="ssnOut">–</span>
     </label>
-    <p class="note"><span class="src" id="src">Henter romvær fra NOAA SWPC …</span><br><span class="src" id="iono"></span><br>Flytt glidebryterne for å se «hva hvis». Kp-prognosen fra NOAA brukes time for time så lenge du ikke overstyrer.</p>
+    <p class="note"><span class="src" id="src">Henter romvær fra NOAA SWPC …</span><br><span class="src" id="model"></span><br><span class="src" id="iono"></span><br>Flytt glidebryterne for å se «hva hvis». Kp-prognosen fra NOAA brukes time for time så lenge du ikke overstyrer.</p>
     <button type="button" class="reset" id="reset" hidden>Tilbake til live-verdier</button>
   </section>
 
@@ -178,8 +178,9 @@ table.grid tr.kp td.storm { color: var(--accent); font-weight: 600; }
 
   <section class="notes">
     <h2>Om prognosen</h2>
-    <p>Romværet hentes fra NOAA SWPC (solfluks F10.7 og Kp med 3-døgnsprognose). Prognosen bruker foreløpig en forenklet ionosfæremodell: foF2 beregnes fra solhøyde (med etterslep), solflekktall, årstid, geomagnetisk breddegrad og Kp. MUF for hver avstand er foF2 ganget med en fast M-faktor, og LUF er en grov D-lagsabsorpsjon etter solhøyde, med tillegg for nordlysabsorpsjon ved høy Kp langt nord.</p>
-    <p>Et bånd regnes som åpent når frekvensen ligger mellom LUF og MUF. Jo bedre margin til begge, jo bedre rating. Modellen justeres hver time mot målt foF2 fra ionosonder innen 2000 km (data fra ionosondeoperatører verden over, distribuert gjennom GIRO og INGV og samlet av <a href="https://prop.kc2g.com/">prop.kc2g.com</a>). Justeringen gjelder fullt ut nå og klinger av mot ren modell over de neste timene.</p>
+    <p>Romværet hentes fra NOAA SWPC (solfluks F10.7 og Kp med 3-døgnsprognose). Grunnlaget for prognosen på 80–10 m er <a href="https://www.voacap.com/">VOACAP</a>, regnet ut med <a href="https://github.com/jawatson/voacapl">voacapl</a> for et rutenett over hele kloden hver gang måneden eller solflekktallet endrer seg. For hvert rutepunkt regnes kretser i flere retninger: 200 km (nær), 1300 km (Europa) og 6500 km (DX), og hver avstand får snittet av de beste halvparten av retningene. Stasjonen er tenkt som 100 W SSB med enkel antenne i boligstrøk.</p>
+    <p>Ratingen er median signal/støy fra VOACAP: meget godt fra 45 dB-Hz (god SSB), godt fra 30 dB-Hz og svakt fra 15 dB-Hz (CW og FT8). Bånd over median-MUF åpner mindre enn halvparten av dagene og vises høyst som svake.</p>
+    <p>VOACAP gir månedsmedianer, så resultatet justeres time for time: MUF flyttes etter Kp og etter målt foF2 fra ionosonder innen 2000 km (data fra ionosondeoperatører verden over, distribuert gjennom GIRO og INGV og samlet av <a href="https://prop.kc2g.com/">prop.kc2g.com</a>). Justeringen mot ionosondene gjelder fullt ut nå og klinger av over de neste timene. Ved nordlysforhold kan de lave båndene ikke bli bedre enn en enkel absorpsjonsmodell sier. 160 m og 6 m ligger utenfor VOACAP. 160 m regnes med en forenklet modell (LUF fra D-lagsabsorpsjon), men vises aldri bedre enn 80 m. 6 m følger 10 m når MUF når over 50 MHz; ellers vises bare muligheten for sporadisk E.</p>
   </section>
 </div>
 

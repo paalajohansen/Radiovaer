@@ -8,10 +8,16 @@ Europa og DX.
 
 - **Romvær** hentes fra NOAA SWPC hvert kvarter: solfluks F10.7, observert Kp og
   Kp-prognose for tre døgn. Faller NOAA ut, brukes reserveverdier og siden sier fra.
-- **Prognosen** regnes ut på serveren med en forenklet ionosfæremodell
-  (`backend/radiovaer/model.py`): foF2 fra solhøyde med etterslep, solflekktall,
-  årstid, geomagnetisk breddegrad og Kp time for time. MUF = foF2 × M-faktor per
-  avstand, LUF fra D-lagsabsorpsjon og nordlysabsorpsjon.
+- **Prognosen** for 80–10 m bygger på VOACAP. `backend/radiovaer/voacap.py`
+  kjører [voacapl](https://github.com/jawatson/voacapl) for et rutenett over hele
+  kloden (5° bredde × 10° lengde) med kretser i flere retninger per avstand, og
+  lagrer median SNR per bånd og MUF time for time i `data/voacap/`. Nettleseren
+  interpolerer til stedet og flytter MUF-siden etter Kp og målt foF2.
+- **Den enkle modellen** (`backend/radiovaer/model.py`): foF2 fra solhøyde med
+  etterslep, solflekktall, årstid, geomagnetisk breddegrad og Kp. Den brukes for
+  justeringene, for 160 m og 6 m, og som reserve hvis VOACAP-tabellene mangler.
+- **Ionosonder**: målt foF2 innen 2000 km (GIRO/INGV via prop.kc2g.com) justerer
+  prognosen nå, og justeringen klinger av de neste timene.
 - **Stedssøk** tar stedsnavn (Open-Meteo geokoding), Maidenhead-lokator (JO59jv)
   eller koordinater (59.9, 10.7).
 
@@ -38,7 +44,9 @@ Nettsiden er statisk: `frontend/` inneholder siden, og prognosen regnes ut i
 nettleseren med `frontend/model.js` (samme modell som `backend/radiovaer/model.py`,
 testene sjekker at de gir samme svar). Romværet ligger i `data/indices.json`,
 som `.github/workflows/deploy.yml` henter fra NOAA og publiserer hver time og
-hver gang `main` endres. Serveren trenger bare å kunne servere filer og ta imot
+hver gang `main` endres. VOACAP-tabellene regnes ut i samme jobb når måned eller
+solflekktall (rundet til nærmeste 5) endres, og hentes ellers fra GitHubs cache.
+voacapl bygges fra kildekode med `scripts/build-voacapl.sh`. Serveren trenger bare å kunne servere filer og ta imot
 opplasting med FTP eller SSH, så Docker eller Python er ikke nødvendig der.
 
 Engangsoppsett i GitHub under Settings → Secrets and variables → Actions. Alle
@@ -58,8 +66,6 @@ verdiene kan legges inn som secrets, eller som variabler for det som ikke er hem
 FTP bruker kryptert forbindelse (FTPS) når serveren støtter det. Kjør
 «deploy» fra Actions-fanen, eller flett noe inn i `main`.
 
-nn i `main`.
-
 FastAPI-backenden i `backend/` brukes til utvikling lokalt og kan senere
 kjøre tyngre modeller (VOACAP) på en server som støtter det.
 
@@ -76,5 +82,4 @@ sporadisk E kan åpne båndet (sommer, dagtid, Europa-avstand).
 
 ## Videre
 
-Se `docs/plan.md`: bytte til VOACAP/IRI på et forhåndsberegnet rutenett,
-nåcasting mot ionosondene i Tromsø og Juliusruh, kart og varsler.
+Se `docs/plan.md`: kart, valg av målområde og varsler.

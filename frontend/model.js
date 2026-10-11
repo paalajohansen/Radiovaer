@@ -44,6 +44,8 @@
     return Math.max(0, (-b + Math.sqrt(Math.max(0, b * b - 4 * a * c))) / (2 * a));
   }
 
+  function sfiFromSsn(r) { return 63.7 + 0.728 * r + 0.00089 * r * r; }
+
   function dayOfYear(t) {
     var y = new Date(t).getUTCFullYear();
     return Math.floor((t - Date.UTC(y, 0, 0)) / 864e5);
@@ -123,21 +125,101 @@
     return { factor: Math.round(clamp(Math.exp(num / den), 0.5, 1.8) * 1000) / 1000, stations: used };
   }
 
+  // ---------- VOACAP-tabeller (som voacap_at og voacap_path i model.py) ----------
+  var VOACAP_BANDS = BANDS.filter(function (b) { return b.mhz >= 2 && b.mhz <= 30; });
+  var SNR_LEVELS = [15, 30, 45];
+
+  function snrRate(snr) { return SNR_LEVELS.filter(function (l) { return snr >= l; }).length; }
+
+  function mix(a, b, f) {
+    var out = {};
+    Object.keys(a).forEach(function (pid) {
+      out[pid] = {
+        muf: a[pid].muf.map(function (x, h) { return x + (b[pid].muf[h] - x) * f; }),
+        snr: a[pid].snr.map(function (ra, h) { return ra.map(function (x, k) { return x + (b[pid].snr[h][k] - x) * f; }); })
+      };
+    });
+    return out;
+  }
+
+  /* Interpolerer VOACAP-tabellene til et sted. rows er de to breddegradsradene rundt stedet. */
+  function voacapAt(lat, lon, rows) {
+    function along(row) {
+      var pts = row.points, step = pts[1].lon - pts[0].lon;
+      var x = (((lon - pts[0].lon) % 360) + 360) % 360 / step, i = Math.floor(x) % pts.length;
+      return mix(pts[i].paths, pts[(i + 1) % pts.length].paths, x - Math.floor(x));
+    }
+    if (rows.length === 1 || rows[0].lat === rows[1].lat) return along(rows[0]);
+    var f = clamp((lat - rows[0].lat) / (rows[1].lat - rows[0].lat), 0, 1);
+    return mix(along(rows[0]), along(rows[1]), f);
+  }
+
+  function snrAt(freqs, snr, f) {
+    if (f <= freqs[0]) return snr[0];
+    for (var k = 1; k < freqs.length; k++) {
+      if (f <= freqs[k]) {
+        var w = Math.log(f / freqs[k - 1]) / Math.log(freqs[k] / freqs[k - 1]);
+        return snr[k - 1] + (snr[k] - snr[k - 1]) * w;
+      }
+    }
+    return snr[snr.length - 1];
+  }
+
+  /* Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene (se model.py). */
+  function voacapPath(vp, hour, ratio, simple, aurora) {
+    var order = VOACAP_BANDS.map(function (b, k) { return k; })
+      .sort(function (a, b) { return VOACAP_BANDS[a].mhz - VOACAP_BANDS[b].mhz; });
+    var freqs = order.map(function (k) { return VOACAP_BANDS[k].mhz; });
+    var snr = order.map(function (k) { return vp.snr[hour][k]; });
+    var peak = 0;
+    snr.forEach(function (s, k) { if (s > snr[peak]) peak = k; });
+    var muf = vp.muf[hour] * ratio, good = SNR_LEVELS[0], luf, bands = {};
+    Object.keys(simple.bands).forEach(function (n) { bands[n] = simple.bands[n]; });
+    freqs.forEach(function (f, k) {
+      var name = VOACAP_BANDS[order[k]].name;
+      var s = k > peak ? snrAt(freqs, snr, Math.max(freqs[peak], f / ratio)) : snr[k];
+      var r = snrRate(s);
+      if (f > muf) r = Math.min(r, 1);
+      if (aurora && k <= peak) r = Math.min(r, simple.bands[name].rating);
+      bands[name] = { rating: r, es: false };
+    });
+    var lo = VOACAP_BANDS[order[0]].name, hi = VOACAP_BANDS[order[order.length - 1]].name;
+    BANDS.forEach(function (b) {
+      if (b.mhz < freqs[0]) bands[b.name] = { rating: Math.min(bands[b.name].rating, bands[lo].rating), es: false };
+      else if (b.mhz > freqs[freqs.length - 1]) bands[b.name] = { rating: b.mhz <= muf ? bands[hi].rating : 0, es: false };
+    });
+    if (snr[peak] < good) luf = muf;
+    else if (snr[0] >= good) luf = Math.min(simple.luf, freqs[0]);
+    else {
+      var k = 1;
+      while (snr[k] < good) k++;
+      var w = (good - snr[k - 1]) / (snr[k] - snr[k - 1]);
+      luf = freqs[k - 1] * Math.pow(freqs[k] / freqs[k - 1], w);
+    }
+    return { muf: round2(muf), luf: round2(Math.min(luf, muf)), bands: bands };
+  }
+
   /* Time-for-time prognose. kpAt(tMs) gir forventet Kp for et tidspunkt.
-   * correction er foF2-faktoren fra nowcast, som klinger av mot ren modell. */
-  function forecast(lat, lon, startMs, hours, sfi, kpAt, correction) {
+   * correction er foF2-faktoren fra nowcast, som klinger av mot ren modell.
+   * voacap er tabellene fra voacapAt; uten dem brukes bare den enkle modellen.
+   * voacapSfi er solfluksen tabellene ble regnet for. */
+  function forecast(lat, lon, startMs, hours, sfi, kpAt, correction, voacap, voacapSfi) {
     var start = Math.floor(startMs / 3600e3) * 3600e3, out = [], c = correction == null ? 1 : correction;
     for (var i = 0; i < hours; i++) {
       var t = start + i * 3600e3, kp = kpAt(t), io = iono(lat, lon, t, sfi, kp), paths = {};
       io.fof2 *= Math.pow(c, Math.exp(-i / NOWCAST_TAU_H));
       PATHS.forEach(function (p) {
         var fr = pathFreqs(io, p), bands = {};
+        BANDS.forEach(function (b) { bands[b.name] = { rating: rate(b.mhz, fr.muf, fr.luf), es: false }; });
+        var pd = { muf: round2(fr.muf), luf: round2(fr.luf), bands: bands };
+        if (voacap) {
+          var ratio = io.fof2 / iono(lat, lon, t, voacapSfi == null ? sfi : voacapSfi, 0).fof2;
+          pd = voacapPath(voacap[p.id], new Date(t).getUTCHours(), ratio, pd, io.aurora > 0);
+        }
         BANDS.forEach(function (b) {
-          var r = rate(b.mhz, fr.muf, fr.luf), es = false;
-          if (r < 1 && esPossible(lat, lon, t, p, b.mhz)) { r = 1; es = true; }
-          bands[b.name] = { rating: r, es: es };
+          if (pd.bands[b.name].rating < 1 && esPossible(lat, lon, t, p, b.mhz)) pd.bands[b.name] = { rating: 1, es: true };
         });
-        paths[p.id] = { muf: round2(fr.muf), luf: round2(fr.luf), bands: bands };
+        paths[p.id] = pd;
       });
       out.push({
         time: new Date(t).toISOString().replace(".000Z", "Z"),
@@ -159,9 +241,10 @@
   }
 
   var api = {
-    BANDS: BANDS, PATHS: PATHS, sunCos: sunCos, geomagLat: geomagLat, ssnFromSfi: ssnFromSfi,
+    BANDS: BANDS, PATHS: PATHS, sunCos: sunCos, geomagLat: geomagLat, ssnFromSfi: ssnFromSfi, sfiFromSsn: sfiFromSsn,
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
-    nowcast: nowcast, distanceKm: distanceKm
+    nowcast: nowcast, distanceKm: distanceKm,
+    VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapPath: voacapPath
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RadiovaerModel = api;

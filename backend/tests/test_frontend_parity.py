@@ -76,3 +76,25 @@ process.stdout.write(JSON.stringify({{nc, fc}}));
             for pid in a["paths"]:
                 assert abs(a["paths"][pid]["muf"] - b["paths"][pid]["muf"]) < 0.02
                 assert a["paths"][pid]["bands"] == b["paths"][pid]["bands"]
+
+
+def test_js_voacap_forecast_matches_python():
+    fx = Path(__file__).parent / "fixtures"
+    rows = [json.loads((fx / f"voacap_lat{lat}.json").read_text()) for lat in (55, 60)]
+    start = datetime(2026, 10, 11, 0, tzinfo=timezone.utc)
+    for lat, lon, kp, corr in ((59.91, 10.75, 1, 1.0), (58.0, 22.0, 7, 0.75), (55.0, 3.0, 4, 1.3), (68.0, 20.0, 7, 0.9)):
+        vc = model.voacap_at(lat, lon, rows)
+        py = model.forecast(lat, lon, start, 30, 130, lambda _t: kp, correction=corr, voacap=vc)
+        script = f"""
+const m = require({json.dumps(str(MODEL_JS))});
+const vc = m.voacapAt({lat}, {lon}, {json.dumps(rows)});
+const fc = m.forecast({lat}, {lon}, {int(start.timestamp() * 1000)}, 30, 130, () => {kp}, {corr}, vc);
+process.stdout.write(JSON.stringify(fc));
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        js = json.loads(res.stdout)
+        for a, b in zip(py, js):
+            for pid in a["paths"]:
+                pa, pb = a["paths"][pid], b["paths"][pid]
+                assert abs(pa["muf"] - pb["muf"]) < 0.02 and abs(pa["luf"] - pb["luf"]) < 0.02
+                assert pa["bands"] == pb["bands"], (lat, lon, a["time"], pid)

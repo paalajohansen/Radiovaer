@@ -1,0 +1,22 @@
+name: voacapl
+description: Installerer voacapl (VOACAP for Linux) i ~/voacapl, med cache, og lager ~/itshfbc.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      id: cache
+      with:
+        path: ~/voacapl
+        key: voacapl-${{ runner.os }}-${{ hashFiles('scripts/build-voacapl.sh') }}
+    - name: Bygg voacapl
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        sudo apt-get update -qq && sudo apt-get install -y -qq gfortran autoconf automake > /dev/null
+        "$GITHUB_WORKSPACE/scripts/build-voacapl.sh" "$HOME/voacapl"
+    - name: Lag ~/itshfbc
+      shell: bash
+      run: |
+        echo "$HOME/voacapl/bin" >> "$GITHUB_PATH"
+        "$HOME/voacapl/bin/makeitshfbc" > /dev/null
+        test -e "$HOME/itshfbc/coeffs/fof2CCIR.daw"
