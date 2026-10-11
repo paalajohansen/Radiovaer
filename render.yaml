@@ -1,0 +1,9 @@
+# Render Blueprint: bygger Dockerfile og publiserer automatisk når main endres.
+services:
+  - type: web
+    name: radiovaer
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /api/indices
+    autoDeploy: true

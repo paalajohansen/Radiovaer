@@ -32,6 +32,12 @@ docker build -t radiovaer .
 docker run -p 8000:8000 radiovaer
 ```
 
+## Publisering
+
+`render.yaml` beskriver tjenesten for [Render](https://render.com): opprett en
+Blueprint fra dette repoet, så bygges Dockerfile og siden publiseres på nytt
+hver gang `main` endres. Containeren lytter på `$PORT` (standard 8000).
+
 ## API
 
 | Endepunkt | Beskrivelse |
