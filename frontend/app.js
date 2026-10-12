@@ -74,23 +74,26 @@
 
   // ---------- Data ----------
   function compute() {
-    var sfi, kpAt, kpNow, live = state.live || FALLBACK;
+    var sfi, kpAt, kpNow, live = state.live || FALLBACK, events = null;
     if (state.override) {
       sfi = +$("sfi").value; kpNow = +$("kp").value;
       kpAt = function () { return kpNow; };
     } else {
       sfi = live.sfi; kpNow = live.kp_now;
-      kpAt = M.kpFromSeries(live.kp_series, live.kp_now);
+      kpAt = M.kpWithEstimate(M.kpFromSeries(live.kp_series, live.kp_now), live.kp_estimate);
+      // Røntgenutbrudd og protonhendelser målt nå gir ekstra dempning som klinger av.
+      events = { xray: live.xray ? live.xray.flux : null, protons: live.protons ? live.protons.flux : null };
     }
     var p = state.place, now = Date.now();
     // «Hva hvis» viser ren modell; ellers justeres den mot målte ionosonder i nærheten.
     var nc = state.override || !state.ionosondes ? { factor: 1, stations: [] }
       : M.nowcast(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt);
-    var vc = voacapHere(), meta = state.voacap.meta;
+    var vc = voacapHere(), meta = state.voacap.meta, vsfi = vc ? M.sfiFromSsn(meta.ssn) : null;
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
       locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc, voacap: !!vc,
-      hours: M.forecast(p.lat, p.lon, now, HOURS, sfi, kpAt, nc.factor, vc, vc ? M.sfiFromSsn(meta.ssn) : null)
+      hours: M.forecast(p.lat, p.lon, now, HOURS, sfi, kpAt, nc.factor, vc, vsfi, events),
+      raw: { now: now, kpAt: kpAt, events: events, vc: vc, vsfi: vsfi }
     };
     render();
   }
@@ -184,6 +187,81 @@
       el.className = m ? "src" : "src warn";
     }
   }
+  // NOAA-skalaene for radio blackout (R) og protonstormer (S).
+  function flareClass(f) {
+    var cls = ["A", "B", "C", "M", "X"], e = Math.floor(Math.log10(f)), i = clamp(e + 8, 0, 4);
+    return cls[i] + (f / Math.pow(10, i - 8)).toFixed(1);
+  }
+  function rScale(f) { return f >= 2e-3 ? 5 : f >= 1e-3 ? 4 : f >= 1e-4 ? 3 : f >= 5e-5 ? 2 : f >= 1e-5 ? 1 : 0; }
+  function sScale(j) { return j >= 1e5 ? 5 : j >= 1e4 ? 4 : j >= 1e3 ? 3 : j >= 100 ? 2 : j >= 10 ? 1 : 0; }
+
+  function renderAlerts() {
+    var l = state.live, out = [];
+    if (l && !state.override) {
+      if (l.xray && rScale(l.xray.peak_1h || l.xray.flux)) {
+        var pk = l.xray.peak_1h || l.xray.flux;
+        out.push("<b>Radio blackout R" + rScale(pk) + "</b> · " + flareClass(pk) + "-utbrudd siste time (nå " + flareClass(l.xray.flux) +
+          "). Lave bånd kan være dempet eller stengt på dagsiden. Prognosen regner med at det klinger av i løpet av noen timer.");
+      }
+      if (l.protons && sScale(l.protons.flux)) {
+        out.push("<b>Protonhendelse S" + sScale(l.protons.flux) + "</b> · " + Math.round(l.protons.flux) +
+          " pfu over 10 MeV. Stier gjennom polområdet (PCA) er dempet, mest om dagen og på de lave båndene.");
+      }
+      if (l.kp_now >= 5) out.push("<b>Geomagnetisk storm G" + Math.min(5, Math.floor(l.kp_now) - 4) + "</b> · Kp " + l.kp_now.toFixed(1) + ". Lavere MUF og nordlysabsorpsjon langt nord.");
+    }
+    $("alerts").innerHTML = out.map(function (x) { return "<p>" + x + "</p>"; }).join("");
+    $("alerts").hidden = !out.length;
+  }
+
+  // ---------- Rådata for gjeldende time ----------
+  function num(x, d) { return x == null || isNaN(x) ? "–" : (+x).toFixed(d == null ? 1 : d); }
+  function sci(x) { return x == null ? "–" : x.toExponential(1).replace("e", "·10^").replace("^+", "^").replace(/\^(-?\d+)/, "<sup>$1</sup>"); }
+  function renderRaw() {
+    var d = state.data, r = d.raw, p = state.place, l = state.live || FALLBACK, h0 = d.hours[0];
+    var t = Date.parse(h0.time), kp = r.kpAt(t), io = M.iono(p.lat, p.lon, t, d.sfi, kp);
+    var elev = Math.asin(clamp(io.sunCos, -1, 1)) * 180 / Math.PI;
+    var corr = h0.fof2, base = M.iono(p.lat, p.lon, t, r.vsfi == null ? d.sfi : r.vsfi, 0).fof2;
+    var k = r.events ? r.events : {};
+    var kpSrc = state.override ? "overstyrt" : l.kp_estimate && Math.abs(t - Date.parse(l.kp_estimate.time)) <= 1.5 * 3600e3 ? "estimert fra minuttdata" : "3-timersblokk";
+    var nc = d.nowcast, st = nc.stations[0], m = state.voacap.meta;
+    var rows = [
+      ["Time (UTC)", h0.time.replace("T", " ").replace(":00Z", "")],
+      ["Sted", num(p.lat, 2) + ", " + num(p.lon, 2) + " · geomagnetisk " + num(d.gm, 1) + "°"],
+      ["Solhøyde", num(elev, 1) + "° (cos χ " + num(io.sunCos, 3) + ")"],
+      ["Solfluks F10.7", num(d.sfi, 1) + " sfu" + (l.sfi_time && !state.override ? " · målt " + esc(l.sfi_time) : "")],
+      ["Solflekktall", num(d.ssn, 0) + " (fra SFI)" + (m ? " · VOACAP-tabeller for " + m.ssn : "")],
+      ["Kp brukt", num(kp, 2) + " · " + kpSrc],
+      ["Røntgen 0,1–0,8 nm", l.xray && !state.override ? sci(l.xray.flux) + " W/m² (" + flareClass(l.xray.flux) + "), topp siste time " + flareClass(l.xray.peak_1h || l.xray.flux) : "–"],
+      ["Protoner ≥ 10 MeV", l.protons && !state.override ? num(l.protons.flux, 2) + " pfu" : "–"],
+      ["Polkalottgrense", num(M.pcaCutoff(kp), 1) + "° geomagnetisk"],
+      ["foF2 enkel modell", num(io.fof2, 2) + " MHz (rolig dag " + num(base, 2) + ")"],
+      ["Ionosondejustering", nc.stations.length ? "× " + num(nc.factor, 3) + " · " + esc(st.name.split(",")[0]) + " " + num(st.fof2, 2) + " MHz målt, " + num(st.model, 2) + " modell, " + st.km + " km" : "ingen"],
+      ["foF2 brukt", num(corr, 2) + " MHz · MUF-faktor mot VOACAP × " + num(corr / base, 3)],
+      ["Ekstra D-lagsdempning", ["nvis", "eu", "dx"].map(function (pid) {
+        var kk = M.dlayerK(p.lat, p.lon, t, 0, kp, k.xray, k.protons) * M.DLAYER_PASSES[pid];
+        return SHORT[pid] + " " + (kk > 0 ? num(kk / 49, 1) + " dB på 40 m" : "0");
+      }).join(" · ")],
+      ["VOACAP", m ? (d.voacap ? "median for " + m.year + "-" + String(m.month).padStart(2, "0") + ", regnet " + esc(m.generated_at.replace("T", " ").slice(0, 16)) + " UTC" : "tabeller ikke lastet") : "mangler"]
+    ];
+    var html = '<table class="raw"><tbody>' + rows.map(function (x) { return "<tr><th scope=\"row\">" + x[0] + "</th><td>" + x[1] + "</td></tr>"; }).join("") + "</tbody></table>";
+    var hour = new Date(t).getUTCHours();
+    html += '<table class="raw bands"><thead><tr><th>Bånd</th>' + M.PATHS.map(function (pp) {
+      return '<th colspan="2">' + SHORT[pp.id] + "</th>";
+    }).join("") + '</tr><tr><th></th>' + M.PATHS.map(function () { return "<th>SNR</th><th>Rating</th>"; }).join("") + "</tr></thead><tbody>";
+    html += '<tr><th scope="row">MUF / LUF</th>' + M.PATHS.map(function (pp) {
+      var pd = h0.paths[pp.id], v = r.vc ? r.vc[pp.id].muf[hour] : null;
+      return '<td colspan="2">' + num(pd.muf) + " / " + num(pd.luf) + (v ? " <small>(VOACAP " + num(v) + ")</small>" : "") + "</td>";
+    }).join("") + "</tr>";
+    M.BANDS.forEach(function (b) {
+      var vi = M.VOACAP_BANDS.indexOf(b);
+      html += '<tr><th scope="row">' + bandLabel(b.name) + "</th>" + M.PATHS.map(function (pp) {
+        var snr = r.vc && vi >= 0 ? num(r.vc[pp.id].snr[hour][vi], 0) : "–", br = h0.paths[pp.id].bands[b.name];
+        return "<td>" + snr + "</td><td>" + br.rating + (br.es ? " Es" : "") + "</td>";
+      }).join("") + "</tr>";
+    });
+    $("raw").innerHTML = html + "</tbody></table>";
+  }
+
   function renderNowcast() {
     var nc = state.data.nowcast, el = $("iono");
     if (state.override) { el.textContent = "Viser ren modell mens du overstyrer."; return; }
@@ -280,7 +358,7 @@
     $("chart").innerHTML = s + '</svg>';
   }
   function render() {
-    renderPlace(); renderIndices(); renderModel(); renderNowcast(); renderNow(); renderTabs(); renderGrid(); renderChart();
+    renderPlace(); renderAlerts(); renderIndices(); renderModel(); renderNowcast(); renderRaw(); renderNow(); renderTabs(); renderGrid(); renderChart();
   }
 
   // ---------- Søk ----------

@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import model
+from .events import fetch_events
 from .ionosondes import fetch_stations
 from .swpc import SwpcClient
 
@@ -26,6 +27,13 @@ def indices_json(client: SwpcClient) -> dict:
     idx = client.fetch()
     data = idx.to_json()
     data["ssn"] = round(model.ssn_from_sfi(idx.sfi))
+    # Røntgen, protoner og estimert Kp er tillegg: feiler de, blir feltene null.
+    ev = fetch_events()
+    for key in ("xray", "protons", "kp_estimate"):
+        data[key] = ev.get(key)
+    data["errors"] = data["errors"] + ev.get("errors", [])
+    if data["kp_estimate"] and data["source"] != "reserve":
+        data["kp_now"] = data["kp_estimate"]["kp"]
     return data
 
 
@@ -44,7 +52,8 @@ def main(argv: list[str]) -> int:
         return 1
     out.mkdir(parents=True, exist_ok=True)
     _write(out / "indices.json", data)
-    print(f"Skrev indices.json: SFI {data['sfi']}, Kp {data['kp_now']}, kilde {data['source']}")
+    print(f"Skrev indices.json: SFI {data['sfi']}, Kp {data['kp_now']}, kilde {data['source']}, "
+          f"røntgen {data['xray'] and data['xray']['flux']}, protoner {data['protons'] and data['protons']['flux']}")
     try:
         stations = fetch_stations()
         _write(out / "ionosondes.json", {

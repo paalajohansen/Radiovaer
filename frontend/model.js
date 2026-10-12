@@ -199,11 +199,54 @@
     return { muf: round2(muf), luf: round2(Math.min(luf, muf)), bands: bands };
   }
 
+  // ---------- Solutbrudd, protonhendelser og fersk Kp (som i model.py) ----------
+  var XRAY_MIN = 1e-5, PROTON_MIN = 10, XRAY_TAU_H = 1, PROTON_TAU_H = 24, KP_ESTIMATE_WINDOW_H = 1.5;
+  var DLAYER_PASSES = { nvis: 2, eu: 3, dx: 6 };
+
+  function kpWithEstimate(kpAt, est) {
+    if (!est) return kpAt;
+    var te = parseUtc(est.time);
+    return function (t) { return Math.abs(t - te) <= KP_ESTIMATE_WINDOW_H * 3600e3 ? est.kp : kpAt(t); };
+  }
+  function flareHaf(flux) { return 10 * Math.log10(flux) + 65; }
+  function pcaCutoff(kp) { return 65 - 1.2 * kp; }
+
+  function dlayerK(lat, lon, t, hoursAhead, kp, xray, protons) {
+    var c = sunCos(lat, lon, t), k = 0;
+    if (xray) {
+      var x = xray * Math.exp(-hoursAhead / XRAY_TAU_H);
+      if (x >= XRAY_MIN && c > 0) k += Math.pow(flareHaf(x) * Math.pow(c, 0.75), 2);
+    }
+    if (protons) {
+      var j = protons * Math.exp(-hoursAhead / PROTON_TAU_H);
+      if (j >= PROTON_MIN) {
+        var gm = Math.abs(geomagLat(lat, lon)), w = clamp((gm - pcaCutoff(kp) + 3) / 3, 0, 1);
+        k += Math.sqrt(j) * (0.020 + 0.095 * Math.sqrt(Math.max(0, c))) * 900 * w;
+      }
+    }
+    return k;
+  }
+
+  function applyAbsorption(pd, k, passes) {
+    if (k <= 0) return pd;
+    BANDS.forEach(function (b) {
+      var loss = passes * k / (b.mhz * b.mhz);
+      var drop = loss >= 10 ? 3 : loss >= 6 ? 2 : loss >= 3 ? 1 : 0;
+      if (drop) {
+        var old = pd.bands[b.name], r = Math.max(0, old.rating - drop);
+        pd.bands[b.name] = { rating: r, es: old.es && r > 0 };
+      }
+    });
+    pd.luf = round2(Math.min(Math.max(pd.luf, Math.sqrt(passes * k / 3)), pd.muf));
+    return pd;
+  }
+
   /* Time-for-time prognose. kpAt(tMs) gir forventet Kp for et tidspunkt.
    * correction er foF2-faktoren fra nowcast, som klinger av mot ren modell.
    * voacap er tabellene fra voacapAt; uten dem brukes bare den enkle modellen.
-   * voacapSfi er solfluksen tabellene ble regnet for. */
-  function forecast(lat, lon, startMs, hours, sfi, kpAt, correction, voacap, voacapSfi) {
+   * voacapSfi er solfluksen tabellene ble regnet for.
+   * events er {xray: W/m², protons: pfu} målt nå; de gir ekstra D-lagsdempning. */
+  function forecast(lat, lon, startMs, hours, sfi, kpAt, correction, voacap, voacapSfi, events) {
     var start = Math.floor(startMs / 3600e3) * 3600e3, out = [], c = correction == null ? 1 : correction;
     for (var i = 0; i < hours; i++) {
       var t = start + i * 3600e3, kp = kpAt(t), io = iono(lat, lon, t, sfi, kp), paths = {};
@@ -219,6 +262,7 @@
         BANDS.forEach(function (b) {
           if (pd.bands[b.name].rating < 1 && esPossible(lat, lon, t, p, b.mhz)) pd.bands[b.name] = { rating: 1, es: true };
         });
+        if (events) pd = applyAbsorption(pd, dlayerK(lat, lon, t, i, kp, events.xray, events.protons), DLAYER_PASSES[p.id]);
         paths[p.id] = pd;
       });
       out.push({
@@ -244,7 +288,8 @@
     BANDS: BANDS, PATHS: PATHS, sunCos: sunCos, geomagLat: geomagLat, ssnFromSfi: ssnFromSfi, sfiFromSsn: sfiFromSsn,
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
     nowcast: nowcast, distanceKm: distanceKm,
-    VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapPath: voacapPath
+    VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapPath: voacapPath,
+    kpWithEstimate: kpWithEstimate, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RadiovaerModel = api;

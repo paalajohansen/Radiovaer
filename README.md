@@ -16,6 +16,9 @@ Europa og DX.
 - **Den enkle modellen** (`backend/radiovaer/model.py`): foF2 fra solhøyde med
   etterslep, solflekktall, årstid, geomagnetisk breddegrad og Kp. Den brukes for
   justeringene, for 160 m og 6 m, og som reserve hvis VOACAP-tabellene mangler.
+- **Solutbrudd og protonhendelser**: røntgen- og protonfluks fra GOES (NOAA SWPC)
+  gir ekstra D-lagsdempning på dagsiden og over polkalotten (`backend/radiovaer/events.py`
+  og `dlayer_k` i modellen). Kp for inneværende time er estimert fra minuttdata.
 - **Ionosonder**: målt foF2 innen 2000 km (GIRO/INGV via prop.kc2g.com) justerer
   prognosen nå, og justeringen klinger av de neste timene.
 - **Stedssøk** tar stedsnavn (Open-Meteo geokoding), Maidenhead-lokator (JO59jv)
