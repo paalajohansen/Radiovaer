@@ -22,3 +22,14 @@ jobs:
         run: |
           python -m radiovaer.voacap "$HOME/itshfbc" "$RUNNER_TEMP/voacap" 90
           test -f "$RUNNER_TEMP/voacap/meta.json" && test -f "$RUNNER_TEMP/voacap/lat60.json"
+      # Spør wspr.live med den ekte spørringen, så en feil i SQL-en oppdages før publisering.
+      - name: Hent en time med WSPR-spotter
+        run: |
+          python - <<'PY'
+          from datetime import datetime, timedelta, timezone
+          from radiovaer import validate
+          hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) - timedelta(hours=2)
+          groups = validate.fetch_groups(hour)
+          print(f"{len(groups)} grupper for {hour:%Y-%m-%d %H} UTC, f.eks. {groups[:3]}")
+          assert groups, "ingen WSPR-grupper"
+          PY
