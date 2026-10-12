@@ -128,6 +128,22 @@
     });
     return pts;
   }
+  // Sporadisk E sett i ferske spotter; som es_observed i model.py.
+  var ES_RADIUS_KM = 500, ES_HOLD_H = [1, 2];
+
+  function esObserved(lat, lon, t, f, cells) {
+    var best = 0, pts = null;
+    cells.forEach(function (c) {
+      if (c.mhz < f - 0.5) return;
+      var age = (t - Date.parse(c.time)) / 3600e3;
+      var r = age <= ES_HOLD_H[0] ? 2 : age <= ES_HOLD_H[1] ? 1 : 0;
+      if (r <= best) return;
+      pts = pts || controlPoints(lat, lon, "eu");
+      if (pts.some(function (q) { return distanceKm(q[0], q[1], c.lat, c.lon) <= ES_RADIUS_KM; })) best = r;
+    });
+    return best;
+  }
+
 
   function nowcast(lat, lon, nowMs, stations, sfi, kpAt, points, prior) {
     points = points || [[lat, lon]]; prior = prior || 0;
@@ -301,6 +317,12 @@
         BANDS.forEach(function (b) {
           if (pd.bands[b.name].rating < 1 && esPossible(lat, lon, t, p, b.mhz)) pd.bands[b.name] = { rating: 1, es: true };
         });
+        if (events && events.es && events.es.length && p.id === "eu") {
+          BANDS.forEach(function (b) {
+            var r = b.mhz >= 24 ? esObserved(lat, lon, t, b.mhz, events.es) : 0;
+            if (r > pd.bands[b.name].rating) pd.bands[b.name] = { rating: r, es: b.mhz > pd.muf };
+          });
+        }
         if (events) pd = applyAbsorption(pd, dlayerK(lat, lon, t, i, kp, events.xray, events.protons), DLAYER_PASSES[p.id]);
         paths[p.id] = pd;
       });
@@ -328,7 +350,7 @@
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
     nowcast: nowcast, nowcastPaths: nowcastPaths, distanceKm: distanceKm, destination: destination,
     VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapPath: voacapPath,
-    kpWithEstimate: kpWithEstimate, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN
+    kpWithEstimate: kpWithEstimate, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esObserved: esObserved, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RadiovaerModel = api;

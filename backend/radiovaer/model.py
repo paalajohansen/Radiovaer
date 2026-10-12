@@ -153,6 +153,31 @@ def es_possible(lat: float, lon: float, t: datetime, p: PathClass, f: float) -> 
     return season and 25 <= abs(lat) <= 65 and 8 <= solar_hour <= 22
 
 
+# Sporadisk E sett i ferske spotter (`es.py`): en celle med midtpunkter teller
+# for Europa-avstanden når den ligger nær et av refleksjonspunktene, og for alle
+# bånd opp til båndet den ble sett på. Es varer sjelden mer enn en time eller to.
+ES_RADIUS_KM = 500.0
+ES_HOLD_H = (1.0, 2.0)  # «godt» så lenge, deretter «svakt»
+
+
+def es_observed(lat: float, lon: float, t: datetime, f: float, cells: list[dict]) -> int:
+    """Rating sporadisk E fra spotter gir for Europa-avstanden ved frekvensen f og tiden t."""
+    best = 0
+    pts = None
+    for c in cells:
+        if c["mhz"] < f - 0.5:
+            continue
+        tc = datetime.fromisoformat(c["time"].replace("Z", "+00:00"))
+        age = (t - tc).total_seconds() / 3600
+        r = 2 if age <= ES_HOLD_H[0] else 1 if age <= ES_HOLD_H[1] else 0
+        if r <= best:
+            continue
+        pts = pts or control_points(lat, lon, "eu")
+        if any(distance_km(plat, plon, c["lat"], c["lon"]) <= ES_RADIUS_KM for plat, plon in pts):
+            best = r
+    return best
+
+
 # ---------- Justering mot målte ionosonder ----------
 
 NOWCAST_MAX_KM = 2000.0  # ionosonder lenger unna enn dette brukes ikke
@@ -430,7 +455,8 @@ def forecast(
     `voacap_sfi` er solfluksen tabellene ble regnet for, slik at en annen SFI
     (live eller «hva hvis») flytter MUF tilsvarende.
     `events` er {"xray": W/m², "protons": pfu} målt nå; de gir ekstra D-lagsdempning
-    som klinger av utover i prognosen.
+    som klinger av utover i prognosen. `events["es"]` er cellene fra `es.py`; de
+    åpner 12–6 m for Europa-avstanden noen timer der sporadisk E er sett.
     """
     start = start.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
     out = []
@@ -455,6 +481,11 @@ def forecast(
             for b in BANDS:
                 if pd["bands"][b.name]["rating"] < 1 and es_possible(lat, lon, t, p, b.mhz):
                     pd["bands"][b.name] = {"rating": 1, "es": True}
+            if events and events.get("es") and p.id == "eu":
+                for b in BANDS:
+                    r = es_observed(lat, lon, t, b.mhz, events["es"]) if b.mhz >= 24 else 0
+                    if r > pd["bands"][b.name]["rating"]:
+                        pd["bands"][b.name] = {"rating": r, "es": b.mhz > pd["muf"]}
             if events:
                 k = dlayer_k(lat, lon, t, i, kp, events.get("xray"), events.get("protons"))
                 pd = apply_absorption(pd, k, DLAYER_PASSES[p.id])

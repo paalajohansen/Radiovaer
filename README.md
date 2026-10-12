@@ -22,6 +22,10 @@ Europa og DX.
 - **Ionosonder**: målt foF2 (GIRO/INGV via prop.kc2g.com) der signalet reflekteres,
   midt på hvert hopp for hver avstand (`nowcast_paths`), justerer
   prognosen nå, og justeringen klinger av de neste timene.
+- **Sporadisk E nå** (`backend/radiovaer/es.py`): WSPR-spotter på 12–6 m mellom
+  700 og 2300 km siste time (wspr.live), samlet etter midtpunkt. Der et midtpunkt
+  ligger nær et refleksjonspunkt for Europa-avstanden, åpner modellen båndet i et
+  par timer (`es_observed`).
 - **Sjekk mot WSPR** (`backend/radiovaer/validate.py`): hver time hentes forrige
   times WSPR-spotter fra [wspr.live](https://wspr.live/), gruppert etter senderens
   lokator, bånd og avstand. Målt SNR omregnes til dB-Hz ved 100 W og sammenlignes

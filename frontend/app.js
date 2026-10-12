@@ -83,6 +83,8 @@
       kpAt = M.kpWithEstimate(M.kpFromSeries(live.kp_series, live.kp_now), live.kp_estimate);
       // Røntgenutbrudd og protonhendelser målt nå gir ekstra dempning som klinger av.
       events = { xray: live.xray ? live.xray.flux : null, protons: live.protons ? live.protons.flux : null };
+      // Sporadisk E sett i WSPR-spotter siste time åpner 12–6 m for Europa-avstanden.
+      if (live.es && live.es.cells) events.es = live.es.cells;
     }
     var p = state.place, now = Date.now();
     // «Hva hvis» viser ren modell; ellers justeres den mot målte ionosonder i nærheten.
@@ -257,6 +259,20 @@
   // ---------- Rådata for gjeldende time ----------
   function num(x, d) { return x == null || isNaN(x) ? "–" : (+x).toFixed(d == null ? 1 : d); }
   function sci(x) { return x == null ? "–" : x.toExponential(1).replace("e", "·10^").replace("^+", "^").replace(/\^(-?\d+)/, "<sup>$1</sup>"); }
+  // Celler med Es-spotter nær refleksjonspunktene for Europa-avstanden.
+  function esSeen(p, cells, es) {
+    if (!es) return "ingen data";
+    var pts = null, near = (cells || []).filter(function (c) {
+      pts = pts || M.controlPoints(p.lat, p.lon, "eu");
+      return pts.some(function (q) { return M.distanceKm(q[0], q[1], c.lat, c.lon) <= M.ES_RADIUS_KM; });
+    });
+    var all = (es.cells || []).length;
+    if (!near.length) return "ingen nær stedet (" + all + " steder i verden siste " + es.window_min + " min)";
+    return near.map(function (c) {
+      return c.band + " " + c.n + " spotter, siste " + c.time.slice(11, 16) + " UTC (" + num(c.lat, 0) + ", " + num(c.lon, 0) + ")";
+    }).join(" · ") + " <small>midtpunkter fra WSPR</small>";
+  }
+
   function renderRaw() {
     var d = state.data, r = d.raw, p = state.place, l = state.live || FALLBACK, h0 = d.hours[0];
     var t = Date.parse(h0.time), kp = r.kpAt(t), io = M.iono(p.lat, p.lon, t, d.sfi, kp);
@@ -289,6 +305,7 @@
         var kk = M.dlayerK(p.lat, p.lon, t, 0, kp, k.xray, k.protons) * M.DLAYER_PASSES[pid];
         return SHORT[pid] + " " + (kk > 0 ? num(kk / 49, 1) + " dB på 40 m" : "0");
       }).join(" · ")],
+      ["Sporadisk E sett", esSeen(p, k.es, state.override ? null : l.es)],
       ["VOACAP", m ? (d.voacap ? "median for " + m.year + "-" + String(m.month).padStart(2, "0") + ", regnet " + esc(m.generated_at.replace("T", " ").slice(0, 16)) + " UTC" : "tabeller ikke lastet") : "mangler"]
     ];
     var html = '<table class="raw"><tbody>' + rows.map(function (x) { return "<tr><th scope=\"row\">" + x[0] + "</th><td>" + x[1] + "</td></tr>"; }).join("") + "</tbody></table>";
