@@ -97,3 +97,18 @@ def test_run_survives_missing_previous_file(tmp_path):
     out = validate.run(data_dir(tmp_path), "https://example.org/data/validation.json", NOW,
                        httpx.Client(transport=httpx.MockTransport(handler)))
     assert out["total"]["hours"] == 1 and out["last"]["all"] == {"groups": 0}
+
+
+def test_run_follows_redirect_to_previous_file(tmp_path):
+    prev = validate.summarize([dict(g, model=1, measured=1) for g in groups()], HOUR - timedelta(hours=1))
+
+    def handler(request):
+        if "wspr.live" in request.url.host:
+            return httpx.Response(200, json={"data": []})
+        if request.url.host == "example.org":
+            return httpx.Response(301, headers={"Location": "https://www.example.org/data/validation.json"})
+        return httpx.Response(200, json={"history": [prev]})
+
+    out = validate.run(data_dir(tmp_path), "https://example.org/data/validation.json", NOW,
+                       httpx.Client(transport=httpx.MockTransport(handler)))
+    assert out["total"]["hours"] == 2

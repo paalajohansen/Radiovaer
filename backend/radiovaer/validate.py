@@ -202,7 +202,8 @@ def run(data_dir: Path, previous_url: str | None, now: datetime | None = None,
     old = None
     if previous_url:
         try:
-            r = client.get(previous_url)
+            # Siden kan sende videre til en annen adresse (f.eks. fra lb7pj.no til et annet vertsnavn).
+            r = client.get(previous_url, follow_redirects=True)
             r.raise_for_status()
             old = r.json()
         except Exception as e:  # noqa: BLE001 - starter ny historikk
