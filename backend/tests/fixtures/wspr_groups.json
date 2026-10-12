@@ -1,0 +1,9 @@
+{"meta":[{"name":"band","type":"Int16"},{"name":"loc","type":"String"},{"name":"lat","type":"Float64"},{"name":"lon","type":"Float64"},{"name":"path","type":"String"},{"name":"n","type":"UInt64"},{"name":"tx","type":"UInt64"},{"name":"snr","type":"Float64"}],
+ "data":[
+  {"band":14,"loc":"JO59","lat":59.6,"lon":10.9,"path":"eu","n":"42","tx":"3","snr":38},
+  {"band":7,"loc":"JO59","lat":59.6,"lon":10.9,"path":"nvis","n":"9","tx":"2","snr":47},
+  {"band":28,"loc":"JO57","lat":57.4,"lon":12.1,"path":"dx","n":"5","tx":"1","snr":31},
+  {"band":3,"loc":"JO57","lat":57.4,"lon":12.1,"path":"eu","n":"12","tx":"1","snr":12},
+  {"band":70,"loc":"JO59","lat":59.6,"lon":10.9,"path":"eu","n":"4","tx":"1","snr":20}
+ ],
+ "rows":5}

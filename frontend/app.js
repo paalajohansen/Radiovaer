@@ -172,6 +172,44 @@
     });
   }
 
+  // ---------- Sjekk mot WSPR ----------
+  function loadValidation() {
+    return fetch("data/validation.json", { cache: "no-cache" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(renderValidation).catch(function () {
+      $("check").innerHTML = '<p class="src">Ingen sjekk mot WSPR-spotter ennå.</p>';
+    });
+  }
+
+  function pct(x) { return x == null ? "–" : Math.round(x * 100) + " %"; }
+
+  function renderValidation(v) {
+    var t = v.total, a = t.all, last = v.last.all;
+    if (!a || !a.groups) { $("check").innerHTML = '<p class="src">Ingen WSPR-spotter å sjekke mot ennå.</p>'; return; }
+    function row(name, s) {
+      if (!s || !s.groups) return "";
+      return "<tr><th>" + esc(name) + "</th><td>" + s.groups + "</td><td>" + pct(s.hit) + "</td><td>" + pct(s.within1) +
+        "</td><td>" + (s.bias > 0 ? "+" : "") + num(s.bias, 2) + "</td><td>" + num(s.snr, 0) + "</td></tr>";
+    }
+    var head = "<thead><tr><th></th><th>grupper</th><th>treff</th><th>±1</th><th>skjevhet</th><th>SNR</th></tr></thead>";
+    var bands = M.BANDS.map(function (b) { return row(b.name, t.bands[b.name]); }).join("");
+    var names = { nvis: "Nær", eu: "Europa", dx: "DX" };
+    var paths = Object.keys(names).map(function (p) { return row(names[p], t.paths[p]); }).join("");
+    var levels = ["stengt", "svakt", "godt", "meget godt"];
+    var byModel = a.by_model.map(function (c, r) {
+      return "<tr><th>" + levels[r] + "</th><td>" + c[0] + "</td><td>" + (c[1] == null ? "–" : num(c[1], 0) + " dB-Hz") + "</td></tr>";
+    }).join("");
+    $("check").innerHTML =
+      '<p class="src">Siste ' + t.hours + " timer: modellen traff nøyaktig i " + pct(a.hit) + " av " + a.groups +
+      " grupper med WSPR-spotter, og var høyst ett trinn unna i " + pct(a.within1) + ". Siste time: " +
+      last.groups + " grupper, " + pct(last.hit) + " treff.</p>" +
+      '<table class="raw bands">' + head + "<tbody>" + bands + "</tbody></table>" +
+      '<table class="raw bands">' + head + "<tbody>" + paths + "</tbody></table>" +
+      '<table class="raw bands"><thead><tr><th>modellen sa</th><th>grupper</th><th>målt SNR</th></tr></thead><tbody>' + byModel + "</tbody></table>" +
+      '<p class="src">Skjevhet over null betyr at modellen lovet mer enn spottene viste. Målt SNR er omregnet til 100 W; tersklene er 15, 30 og 45 dB-Hz for svakt, godt og meget godt.</p>';
+  }
+
   // ---------- Visning ----------
   function renderPlace() {
     var pl = state.place, d = state.data;
@@ -460,5 +498,6 @@
   } catch (e) {}
 
   loadAll();
+  loadValidation();
   setInterval(loadAll, 15 * 60 * 1000);
 })();
