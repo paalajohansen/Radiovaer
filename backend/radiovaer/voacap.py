@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import model
+from .model import destination  # noqa: F401 - brukes også av testene
 
 # Båndene VOACAP dekker (2–30 MHz). 160 m og 6 m regnes med den enkle modellen.
 BANDS = [b for b in model.BANDS if 2 <= b.mhz <= 30]
@@ -35,8 +36,8 @@ BANDS = [b for b in model.BANDS if 2 <= b.mhz <= 30]
 # punkter i disse retningene, og klassen får snittet av de beste halvparten.
 DIRECTIONS = {
     "nvis": (200, [0, 90, 180, 270]),
-    "eu": (1300, [0, 45, 90, 135, 180, 225, 270, 315]),
-    "dx": (6500, [0, 45, 90, 135, 180, 225, 270, 315]),
+    "eu": (1300, model.AZ8),
+    "dx": (6500, model.AZ8),
 }
 
 # Lavere SNR enn dette lagres som dette, så filene holder seg små.
@@ -49,16 +50,6 @@ LONS = list(range(-180, 180, 10))
 SYSTEM_CARD = "SYSTEM       1. 145. 3.00  90. 45.0 3.00 0.10"
 TX_ANTENNA = "ANTENNA       1    1    2   30     2.000[samples/sample.00    ]  0.0    0.1000"
 RX_ANTENNA = "ANTENNA       2    2    2   30     2.000[samples/sample.00    ]  0.0    0.0000"
-
-
-def destination(lat: float, lon: float, az: float, km: float) -> tuple[float, float]:
-    """Punktet `km` unna i retning `az` (grader fra nord) langs storsirkel."""
-    d = km / 6371.0
-    p1, l1, a = lat * model.RAD, lon * model.RAD, az * model.RAD
-    p2 = math.asin(math.sin(p1) * math.cos(d) + math.cos(p1) * math.sin(d) * math.cos(a))
-    l2 = l1 + math.atan2(math.sin(a) * math.sin(d) * math.cos(p1), math.cos(d) - math.sin(p1) * math.sin(p2))
-    lon2 = (l2 / model.RAD + 540) % 360 - 180
-    return p2 / model.RAD, lon2
 
 
 def _coord(lat: float, lon: float, lat_width: int) -> str:

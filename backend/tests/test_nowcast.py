@@ -50,3 +50,39 @@ def test_correction_raises_muf_now_and_fades():
     r23 = boosted[23]["paths"]["dx"]["muf"] / plain[23]["paths"]["dx"]["muf"]
     assert abs(r0 - 1.3) < 0.01
     assert 1.0 < r23 < 1.05
+
+
+def synthetic(code, lat, lon, ratio, sfi=145):
+    """En ionosonde som måler `ratio` ganger modellens foF2 akkurat nå."""
+    t = NOW.replace(minute=0)
+    return {"code": code, "name": code, "lat": lat, "lon": lon, "cs": 100,
+            "time": t.isoformat().replace("+00:00", "Z"),
+            "fof2": round(model.iono(lat, lon, t, sfi, 2).fof2 * ratio, 3)}
+
+
+def test_path_nowcast_uses_stations_where_the_signal_reflects():
+    # Høy foF2 over Sør-Tyskland (midtveis Oslo–Alpene), lav over Oslo.
+    st = [synthetic("OSL", 59.9, 10.7, 0.7), synthetic("MID", 54.1, 11.0, 1.4)]
+    nc = model.nowcast_paths(*OSLO, NOW, st, 145, kp2)
+    assert nc["nvis"]["factor"] < 0.9  # nær: Oslo-sonden dominerer
+    assert nc["eu"]["factor"] > nc["nvis"]["factor"]
+    assert nc["dx"]["stations"] == [] or nc["dx"]["factor"] != nc["nvis"]["factor"]
+
+
+def test_path_nowcast_shrinks_toward_model_when_coverage_is_thin():
+    one_far = [synthetic("FAR", 47.0, 35.0, 1.6)]  # bare én sonde, langt fra de fleste kontrollpunktene
+    nc = model.nowcast_paths(*OSLO, NOW, one_far, 145, kp2)
+    assert 1.0 < nc["eu"]["factor"] < 1.3
+    assert nc["nvis"]["factor"] == 1.0  # over 2000 km fra Oslo
+
+
+def test_forecast_accepts_one_correction_per_path():
+    start = NOW
+    same = model.forecast(*OSLO, start, 3, 145, kp2, correction=1.3)
+    per = model.forecast(*OSLO, start, 3, 145, kp2, correction={"nvis": 1.3, "eu": 1.3, "dx": 1.3})
+    assert same == per
+    mixed = model.forecast(*OSLO, start, 1, 145, kp2, correction={"nvis": 1.0, "eu": 1.3, "dx": 0.7})[0]
+    plain = model.forecast(*OSLO, start, 1, 145, kp2)[0]
+    assert mixed["paths"]["nvis"] == plain["paths"]["nvis"]
+    assert mixed["paths"]["eu"]["muf"] > plain["paths"]["eu"]["muf"] > 0
+    assert mixed["paths"]["dx"]["muf"] < plain["paths"]["dx"]["muf"]

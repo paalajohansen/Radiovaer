@@ -108,21 +108,57 @@
 
   function parseUtc(s) { return Date.parse(/[zZ]|[+-]\d\d:\d\d$/.test(s) ? s : s + "Z"); }
 
-  function nowcast(lat, lon, nowMs, stations, sfi, kpAt) {
+  function destination(lat, lon, az, km) {
+    var d = km / 6371, p1 = lat * RAD, l1 = lon * RAD, a = az * RAD;
+    var p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(a));
+    var l2 = l1 + Math.atan2(Math.sin(a) * Math.sin(d) * Math.cos(p1), Math.cos(d) - Math.sin(p1) * Math.sin(p2));
+    return [p2 / RAD, ((l2 / RAD + 540) % 360 + 360) % 360 - 180];
+  }
+
+  // Der signalet reflekteres (midt på hvert hopp), per avstandsklasse; som CONTROL_POINTS i model.py.
+  var AZ8 = [0, 45, 90, 135, 180, 225, 270, 315];
+  var CONTROL_POINTS = { nvis: [[0, [0]]], eu: [[650, AZ8]], dx: [[1625, AZ8], [4875, AZ8]] };
+  var NOWCAST_PRIOR = 0.3;
+
+  function controlPoints(lat, lon, pid) {
+    var pts = [];
+    CONTROL_POINTS[pid].forEach(function (c) {
+      if (c[0] === 0) pts.push([lat, lon]);
+      else c[1].forEach(function (az) { pts.push(destination(lat, lon, az, c[0])); });
+    });
+    return pts;
+  }
+
+  function nowcast(lat, lon, nowMs, stations, sfi, kpAt, points, prior) {
+    points = points || [[lat, lon]]; prior = prior || 0;
     var num = 0, den = 0, used = [];
     (stations || []).forEach(function (st) {
-      var t = parseUtc(st.time), ageH = (nowMs - t) / 3600e3, d = distanceKm(lat, lon, st.lat, st.lon);
-      if (st.fof2 == null || d > NOWCAST_MAX_KM || !(ageH >= -0.25 && ageH <= NOWCAST_MAX_AGE_H)) return;
+      var t = parseUtc(st.time), ageH = (nowMs - t) / 3600e3;
+      if (st.fof2 == null || !(ageH >= -0.25 && ageH <= NOWCAST_MAX_AGE_H)) return;
+      var dists = points.map(function (pt) { return distanceKm(pt[0], pt[1], st.lat, st.lon); });
+      var dmin = Math.min.apply(null, dists);
+      if (dmin > NOWCAST_MAX_KM) return;
       var modelled = iono(st.lat, st.lon, t, sfi, kpAt(t)).fof2;
-      var cs = st.cs == null ? 50 : st.cs;
-      var w = (cs / 100) * Math.exp(-Math.max(0, ageH) / 2) / (1 + Math.pow(d / 500, 2));
-      num += w * Math.log(st.fof2 / modelled);
-      den += w;
-      used.push({ code: st.code, name: st.name, km: Math.round(d), fof2: st.fof2, model: round2(modelled), time: st.time });
+      var q = ((st.cs == null ? 50 : st.cs) / 100) * Math.exp(-Math.max(0, ageH) / 2);
+      dists.forEach(function (d) {
+        if (d > NOWCAST_MAX_KM) return;
+        var w = q / (1 + Math.pow(d / 500, 2));
+        num += w * Math.log(st.fof2 / modelled);
+        den += w;
+      });
+      used.push({ code: st.code, name: st.name, km: Math.round(dmin), fof2: st.fof2, model: round2(modelled), time: st.time });
     });
     if (den === 0) return { factor: 1, stations: [] };
     used.sort(function (a, b) { return a.km - b.km; });
-    return { factor: Math.round(clamp(Math.exp(num / den), 0.5, 1.8) * 1000) / 1000, stations: used };
+    return { factor: Math.round(clamp(Math.exp(num / (den + prior)), 0.5, 1.8) * 1000) / 1000, stations: used };
+  }
+
+  function nowcastPaths(lat, lon, nowMs, stations, sfi, kpAt) {
+    var out = {};
+    Object.keys(CONTROL_POINTS).forEach(function (pid) {
+      out[pid] = nowcast(lat, lon, nowMs, stations, sfi, kpAt, controlPoints(lat, lon, pid), pid === "nvis" ? 0 : NOWCAST_PRIOR);
+    });
+    return out;
   }
 
   // ---------- VOACAP-tabeller (som voacap_at og voacap_path i model.py) ----------
@@ -247,11 +283,14 @@
    * voacapSfi er solfluksen tabellene ble regnet for.
    * events er {xray: W/m², protons: pfu} målt nå; de gir ekstra D-lagsdempning. */
   function forecast(lat, lon, startMs, hours, sfi, kpAt, correction, voacap, voacapSfi, events) {
-    var start = Math.floor(startMs / 3600e3) * 3600e3, out = [], c = correction == null ? 1 : correction;
+    var start = Math.floor(startMs / 3600e3) * 3600e3, out = [];
+    function corr(pid) { return correction == null ? 1 : typeof correction === "object" ? correction[pid] : correction; }
     for (var i = 0; i < hours; i++) {
-      var t = start + i * 3600e3, kp = kpAt(t), io = iono(lat, lon, t, sfi, kp), paths = {};
-      io.fof2 *= Math.pow(c, Math.exp(-i / NOWCAST_TAU_H));
+      var t = start + i * 3600e3, kp = kpAt(t), raw = iono(lat, lon, t, sfi, kp), paths = {};
+      var decay = Math.exp(-i / NOWCAST_TAU_H);
       PATHS.forEach(function (p) {
+        var io = {}; Object.keys(raw).forEach(function (k) { io[k] = raw[k]; });
+        io.fof2 = raw.fof2 * Math.pow(corr(p.id), decay);
         var fr = pathFreqs(io, p), bands = {};
         BANDS.forEach(function (b) { bands[b.name] = { rating: rate(b.mhz, fr.muf, fr.luf), es: false }; });
         var pd = { muf: round2(fr.muf), luf: round2(fr.luf), bands: bands };
@@ -267,7 +306,7 @@
       });
       out.push({
         time: new Date(t).toISOString().replace(".000Z", "Z"),
-        kp: kp, fof2: round2(io.fof2), sun_cos: Math.round(io.sunCos * 1000) / 1000, paths: paths
+        kp: kp, fof2: round2(raw.fof2 * Math.pow(corr("nvis"), decay)), sun_cos: Math.round(raw.sunCos * 1000) / 1000, paths: paths
       });
     }
     return out;
@@ -287,7 +326,7 @@
   var api = {
     BANDS: BANDS, PATHS: PATHS, sunCos: sunCos, geomagLat: geomagLat, ssnFromSfi: ssnFromSfi, sfiFromSsn: sfiFromSsn,
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
-    nowcast: nowcast, distanceKm: distanceKm,
+    nowcast: nowcast, nowcastPaths: nowcastPaths, distanceKm: distanceKm, destination: destination,
     VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapPath: voacapPath,
     kpWithEstimate: kpWithEstimate, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN
   };
