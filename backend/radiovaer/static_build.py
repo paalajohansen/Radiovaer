@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import model
+from .es import fetch_es
 from .events import fetch_events
 from .ionosondes import fetch_stations
 from .swpc import SwpcClient
@@ -32,6 +33,11 @@ def indices_json(client: SwpcClient) -> dict:
     for key in ("xray", "protons", "kp_estimate"):
         data[key] = ev.get(key)
     data["errors"] = data["errors"] + ev.get("errors", [])
+    try:
+        data["es"] = fetch_es()
+    except Exception as e:  # noqa: BLE001 - siden virker uten Es-spotter
+        data["es"] = None
+        data["errors"].append(f"es: {e}")
     if data["kp_estimate"] and data["source"] != "reserve":
         data["kp_now"] = data["kp_estimate"]["kp"]
     return data
@@ -53,7 +59,8 @@ def main(argv: list[str]) -> int:
     out.mkdir(parents=True, exist_ok=True)
     _write(out / "indices.json", data)
     print(f"Skrev indices.json: SFI {data['sfi']}, Kp {data['kp_now']}, kilde {data['source']}, "
-          f"røntgen {data['xray'] and data['xray']['flux']}, protoner {data['protons'] and data['protons']['flux']}")
+          f"røntgen {data['xray'] and data['xray']['flux']}, protoner {data['protons'] and data['protons']['flux']}, "
+          f"Es-celler {data['es'] and len(data['es']['cells'])}")
     try:
         stations = fetch_stations()
         _write(out / "ionosondes.json", {

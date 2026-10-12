@@ -166,3 +166,27 @@ process.stdout.write(JSON.stringify({{nc, fc}}));
             for pid in a["paths"]:
                 assert abs(a["paths"][pid]["muf"] - b["paths"][pid]["muf"]) < 0.02
                 assert a["paths"][pid]["bands"] == b["paths"][pid]["bands"], (lat, a["time"], pid)
+
+
+def test_js_observed_es_matches_python():
+    from radiovaer import es
+
+    fx = Path(__file__).parent / "fixtures"
+    rows = [json.loads((fx / f"voacap_lat{lat}.json").read_text()) for lat in (55, 60)]
+    cells = es.cells(json.loads((fx / "wspr_es.json").read_text()))
+    ev = {"xray": None, "protons": None, "es": cells}
+    start = datetime(2026, 10, 12, 11, tzinfo=timezone.utc)
+    for lat, lon in ((59.9, 10.7), (57.5, 15.0), (40.4, -3.7)):
+        vc = model.voacap_at(lat, lon, rows) if lat > 50 else None
+        py = model.forecast(lat, lon, start, 4, 90, lambda _t: 2, voacap=vc, voacap_sfi=110, events=ev)
+        script = f"""
+const m = require({json.dumps(str(MODEL_JS))});
+const vc = {json.dumps(vc)};
+process.stdout.write(JSON.stringify(m.forecast({lat}, {lon}, {int(start.timestamp() * 1000)}, 4, 90, () => 2, 1,
+  vc, vc ? 110 : null, {json.dumps(ev)})));
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        for a, b in zip(py, json.loads(res.stdout)):
+            for pid in a["paths"]:
+                assert a["paths"][pid]["bands"] == b["paths"][pid]["bands"], (lat, a["time"], pid)
+        assert any(h["paths"]["eu"]["bands"]["10m"]["rating"] >= 2 for h in py) or lat == 57.5

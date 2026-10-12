@@ -22,6 +22,10 @@ Europa og DX.
 - **Ionosonder**: målt foF2 (GIRO/INGV via prop.kc2g.com) der signalet reflekteres,
   midt på hvert hopp for hver avstand (`nowcast_paths`), justerer
   prognosen nå, og justeringen klinger av de neste timene.
+- **Sporadisk E nå** (`backend/radiovaer/es.py`): WSPR-spotter på 12–6 m mellom
+  700 og 2300 km siste time (wspr.live), samlet etter midtpunkt. Der et midtpunkt
+  ligger nær et refleksjonspunkt for Europa-avstanden, åpner modellen båndet i et
+  par timer (`es_observed`).
 - **Stedssøk** tar stedsnavn (Open-Meteo geokoding), Maidenhead-lokator (JO59jv)
   eller koordinater (59.9, 10.7).
 
