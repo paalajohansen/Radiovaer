@@ -124,3 +124,19 @@ def test_run_reads_previous_file_from_disk(tmp_path):
 
     out = validate.run(data_dir(tmp_path), str(f), NOW, httpx.Client(transport=httpx.MockTransport(handler)))
     assert out["total"]["hours"] == 2
+
+
+def test_run_backfills_hours_the_schedule_skipped(tmp_path):
+    prev = validate.summarize([dict(g, model=1, measured=1) for g in groups()], HOUR - timedelta(hours=4))
+    asked = []
+
+    def handler(request):
+        if "wspr.live" in request.url.host:
+            asked.append(unquote(str(request.url)).split("time >= '")[1][:13])
+            return httpx.Response(200, json=json.loads((FIXTURES / "wspr_groups.json").read_text()))
+        return httpx.Response(200, json={"history": [prev]})
+
+    out = validate.run(data_dir(tmp_path), "https://example.org/v.json", NOW,
+                       httpx.Client(transport=httpx.MockTransport(handler)))
+    assert asked == ["2026-10-12 08", "2026-10-12 09", "2026-10-12 10", "2026-10-12 11"]
+    assert out["total"]["hours"] == 5 and out["last"]["hour"] == "2026-10-12T11:00:00Z"
