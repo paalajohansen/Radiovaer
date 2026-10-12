@@ -15,7 +15,7 @@ telles. Svake åpninger ser derfor litt bedre ut i målingene enn de er, så
 
 Resultatet legges til en historikk (siste 7 døgn) i `validation.json`:
 
-    python -m radiovaer.validate <datamappe> [forrige validation.json-URL]
+    python -m radiovaer.validate <datamappe> [forrige validation.json, URL eller fil]
 
 wspr.live er gratis for ikke-kommersiell bruk og tåler 20 spørringer i
 minuttet; dette gjør én spørring i timen.
@@ -202,10 +202,14 @@ def run(data_dir: Path, previous_url: str | None, now: datetime | None = None,
     old = None
     if previous_url:
         try:
-            # Siden kan sende videre til en annen adresse (f.eks. fra lb7pj.no til et annet vertsnavn).
-            r = client.get(previous_url, follow_redirects=True)
-            r.raise_for_status()
-            old = r.json()
+            if not previous_url.startswith(("http://", "https://")):
+                # En lokal fil, f.eks. hentet med FTP fra serveren rett før.
+                old = json.loads(Path(previous_url).read_text(encoding="utf-8"))
+            else:
+                # Siden kan sende videre til en annen adresse (f.eks. fra lb7pj.no til et annet vertsnavn).
+                r = client.get(previous_url, follow_redirects=True)
+                r.raise_for_status()
+                old = r.json()
         except Exception as e:  # noqa: BLE001 - starter ny historikk
             print(f"Fant ikke forrige validation.json: {e}", file=sys.stderr)
     indices = json.loads((data_dir / "indices.json").read_text(encoding="utf-8"))
@@ -226,7 +230,7 @@ def run(data_dir: Path, previous_url: str | None, now: datetime | None = None,
 
 def main(argv: list[str]) -> int:
     if len(argv) not in (2, 3):
-        print("Bruk: python -m radiovaer.validate <datamappe> [forrige validation.json-URL]", file=sys.stderr)
+        print("Bruk: python -m radiovaer.validate <datamappe> [forrige validation.json, URL eller fil]", file=sys.stderr)
         return 2
     data_dir = Path(argv[1])
     out = run(data_dir, argv[2] if len(argv) == 3 else None)

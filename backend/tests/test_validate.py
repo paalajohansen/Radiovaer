@@ -112,3 +112,15 @@ def test_run_follows_redirect_to_previous_file(tmp_path):
     out = validate.run(data_dir(tmp_path), "https://example.org/data/validation.json", NOW,
                        httpx.Client(transport=httpx.MockTransport(handler)))
     assert out["total"]["hours"] == 2
+
+
+def test_run_reads_previous_file_from_disk(tmp_path):
+    prev = validate.summarize([dict(g, model=1, measured=1) for g in groups()], HOUR - timedelta(hours=1))
+    f = tmp_path / "forrige.json"
+    f.write_text(json.dumps({"history": [prev]}))
+
+    def handler(request):
+        return httpx.Response(200, json={"data": []})
+
+    out = validate.run(data_dir(tmp_path), str(f), NOW, httpx.Client(transport=httpx.MockTransport(handler)))
+    assert out["total"]["hours"] == 2
