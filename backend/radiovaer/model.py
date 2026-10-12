@@ -292,6 +292,76 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool) -
     return {"muf": round(muf, 2), "luf": round(min(luf, muf), 2), "bands": bands}
 
 
+# ---------- Solutbrudd, protonhendelser og fersk Kp ----------
+
+XRAY_MIN = 1e-5  # M1-utbrudd, NOAA R1: under dette ligger dempningen innenfor normalen
+PROTON_MIN = 10.0  # pfu over 10 MeV, NOAA S1
+XRAY_TAU_H = 1.0  # et utbrudd klinger av i løpet av en time eller to
+PROTON_TAU_H = 24.0  # en protonhendelse varer gjerne flere døgn
+# Hvor mange ganger signalet går gjennom D-laget (med skrått innfall) per avstand.
+DLAYER_PASSES = {"nvis": 2.0, "eu": 3.0, "dx": 6.0}
+KP_ESTIMATE_WINDOW_H = 1.5
+
+
+def kp_with_estimate(kp_at: Callable[[datetime], float], estimate: dict | None) -> Callable[[datetime], float]:
+    """Bruker estimert Kp fra minuttdata rundt måletidspunktet, ellers `kp_at`."""
+    if not estimate:
+        return kp_at
+    te = datetime.fromisoformat(estimate["time"].replace("Z", "+00:00"))
+    if te.tzinfo is None:
+        te = te.replace(tzinfo=timezone.utc)
+
+    def at(t: datetime) -> float:
+        if abs((t - te).total_seconds()) <= KP_ESTIMATE_WINDOW_H * 3600:
+            return estimate["kp"]
+        return kp_at(t)
+    return at
+
+
+def flare_haf(flux: float) -> float:
+    """Høyeste frekvens med 1 dB dempning under sola ved røntgenfluks `flux` (W/m², som D-RAP)."""
+    return 10 * math.log10(flux) + 65
+
+
+def pca_cutoff(kp: float) -> float:
+    """Geomagnetisk breddegrad der protonene slipper inn; den kryper sørover når Kp stiger."""
+    return 65 - 1.2 * kp
+
+
+def dlayer_k(lat: float, lon: float, t: datetime, hours_ahead: float, kp: float,
+             xray: float | None, protons: float | None) -> float:
+    """Ekstra D-lagsdempning som K i dB·MHz²: én gang gjennom laget demper f med K / f² dB."""
+    c = sun_cos(lat, lon, t)
+    k = 0.0
+    if xray:
+        x = xray * math.exp(-hours_ahead / XRAY_TAU_H)
+        if x >= XRAY_MIN and c > 0:
+            k += (flare_haf(x) * c ** 0.75) ** 2
+    if protons:
+        j = protons * math.exp(-hours_ahead / PROTON_TAU_H)
+        if j >= PROTON_MIN:
+            gm = abs(geomag_lat(lat, lon))
+            w = _clamp((gm - pca_cutoff(kp) + 3) / 3, 0, 1)
+            a30 = math.sqrt(j) * (0.020 + 0.095 * math.sqrt(max(0.0, c)))  # dB ved 30 MHz, natt → dag
+            k += a30 * 900 * w
+    return k
+
+
+def apply_absorption(pd: dict, k: float, passes: float) -> dict:
+    """Trekker ned ratingen der ekstra dempning er 3, 6 eller 10 dB eller mer, og hever LUF."""
+    if k <= 0:
+        return pd
+    for b in BANDS:
+        loss = passes * k / b.mhz ** 2
+        drop = 3 if loss >= 10 else 2 if loss >= 6 else 1 if loss >= 3 else 0
+        if drop:
+            old = pd["bands"][b.name]
+            r = max(0, old["rating"] - drop)
+            pd["bands"][b.name] = {"rating": r, "es": old["es"] and r > 0}
+    pd["luf"] = round(min(max(pd["luf"], math.sqrt(passes * k / 3)), pd["muf"]), 2)
+    return pd
+
+
 def forecast(
     lat: float,
     lon: float,
@@ -302,6 +372,7 @@ def forecast(
     correction: float = 1.0,
     voacap: dict | None = None,
     voacap_sfi: float | None = None,
+    events: dict | None = None,
 ) -> list[dict]:
     """Time-for-time prognose. `kp_at` gir forventet Kp for et tidspunkt.
 
@@ -310,6 +381,8 @@ def forecast(
     `voacap` er tabellene fra `voacap_at`; uten dem brukes bare den enkle modellen.
     `voacap_sfi` er solfluksen tabellene ble regnet for, slik at en annen SFI
     (live eller «hva hvis») flytter MUF tilsvarende.
+    `events` er {"xray": W/m², "protons": pfu} målt nå; de gir ekstra D-lagsdempning
+    som klinger av utover i prognosen.
     """
     start = start.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
     out = []
@@ -332,6 +405,9 @@ def forecast(
             for b in BANDS:
                 if pd["bands"][b.name]["rating"] < 1 and es_possible(lat, lon, t, p, b.mhz):
                     pd["bands"][b.name] = {"rating": 1, "es": True}
+            if events:
+                k = dlayer_k(lat, lon, t, i, kp, events.get("xray"), events.get("protons"))
+                pd = apply_absorption(pd, k, DLAYER_PASSES[p.id])
             paths[p.id] = pd
         out.append({
             "time": t.isoformat().replace("+00:00", "Z"),

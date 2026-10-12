@@ -98,3 +98,35 @@ process.stdout.write(JSON.stringify(fc));
                 pa, pb = a["paths"][pid], b["paths"][pid]
                 assert abs(pa["muf"] - pb["muf"]) < 0.02 and abs(pa["luf"] - pb["luf"]) < 0.02
                 assert pa["bands"] == pb["bands"], (lat, lon, a["time"], pid)
+
+
+def test_js_events_and_kp_estimate_match_python():
+    fx = Path(__file__).parent / "fixtures"
+    rows = [json.loads((fx / f"voacap_lat{lat}.json").read_text()) for lat in (55, 60)]
+    start = datetime(2026, 10, 12, 9, tzinfo=timezone.utc)
+    est = {"time": "2026-10-12T09:20:00Z", "kp": 6.33}
+    ev = {"xray": 3e-5, "protons": 250.0}
+    for lat, lon in ((59.91, 10.75), (69.65, 18.96), (52.5, 13.4)):
+        kp_at = model.kp_with_estimate(lambda _t: 3, est)
+        vc = model.voacap_at(lat, lon, rows)
+        py = [
+            model.forecast(lat, lon, start, 30, 150, kp_at, voacap=vc, voacap_sfi=140, events=ev),
+            model.forecast(lat, lon, start, 30, 150, kp_at, events=ev),
+        ]
+        script = f"""
+const m = require({json.dumps(str(MODEL_JS))});
+const kpAt = m.kpWithEstimate(() => 3, {json.dumps(est)});
+const vc = m.voacapAt({lat}, {lon}, {json.dumps(rows)});
+const ev = {json.dumps(ev)}, t0 = {int(start.timestamp() * 1000)};
+process.stdout.write(JSON.stringify([
+  m.forecast({lat}, {lon}, t0, 30, 150, kpAt, 1, vc, 140, ev),
+  m.forecast({lat}, {lon}, t0, 30, 150, kpAt, 1, null, null, ev)]));
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        for py_fc, js_fc in zip(py, json.loads(res.stdout)):
+            for a, b in zip(py_fc, js_fc):
+                assert a["kp"] == b["kp"]
+                for pid in a["paths"]:
+                    pa, pb = a["paths"][pid], b["paths"][pid]
+                    assert abs(pa["muf"] - pb["muf"]) < 0.02 and abs(pa["luf"] - pb["luf"]) < 0.02, (lat, a["time"], pid)
+                    assert pa["bands"] == pb["bands"], (lat, lon, a["time"], pid)
