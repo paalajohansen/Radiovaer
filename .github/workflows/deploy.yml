@@ -23,6 +23,8 @@ jobs:
       LOGIN: ${{ secrets.DEPLOY_USER || vars.DEPLOY_USER }}
       DIR: ${{ secrets.DEPLOY_DIR || vars.DEPLOY_DIR }}
       METHOD: ${{ secrets.DEPLOY_METHOD || vars.DEPLOY_METHOD || 'ftp' }}
+      # Offentlig adresse; WSPR-sjekken henter forrige historikk herfra.
+      SITE_URL: ${{ vars.SITE_URL || 'https://lb7pj.no/radiovaer' }}
     steps:
       - name: Sjekk oppsettet
         id: config
@@ -99,6 +101,14 @@ jobs:
           if [ -f frontend/data/voacap/meta.json ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
           else echo "Ingen VOACAP-tabeller denne gangen; serveren beholder de forrige."; echo "ok=false" >> "$GITHUB_OUTPUT"; fi
 
+      # Sammenligner forrige times prognose med WSPR-spotter og legger timen til historikken.
+      - name: Sjekk prognosen mot WSPR
+        if: steps.data.outcome == 'success'
+        id: wspr
+        continue-on-error: true
+        working-directory: backend
+        run: python -m radiovaer.validate ../frontend/data "$SITE_URL/data/validation.json"
+
       - name: Last opp med FTP
         if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ftp'
         env:
@@ -111,6 +121,7 @@ jobs:
           # Feilet NOAA-hentingen eller VOACAP, beholder serveren forrige datafiler.
           if [ "${{ steps.data.outcome }}" != "success" ]; then EXCLUDE="--exclude ^data/"
           elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXCLUDE="--exclude ^data/voacap/"; fi
+          if [ ! -f frontend/data/validation.json ]; then EXCLUDE="$EXCLUDE --exclude ^data/validation.json$"; fi
           lftp -c "
             set ftp:ssl-allow yes
             set ssl:verify-certificate $VERIFY
@@ -139,5 +150,6 @@ jobs:
           EXTRA=""
           if [ "${{ steps.data.outcome }}" != "success" ]; then EXTRA="--exclude data/"
           elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXTRA="--exclude data/voacap/"; fi
+          if [ ! -f frontend/data/validation.json ]; then EXTRA="$EXTRA --exclude data/validation.json"; fi
           $SSH "$LOGIN@$HOST" "mkdir -p \"$DIR\""
           rsync -rltz --delete $EXTRA -e "$SSH" frontend/ "$LOGIN@$HOST:$DIR/"
