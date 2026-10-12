@@ -101,13 +101,35 @@ jobs:
           if [ -f frontend/data/voacap/meta.json ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
           else echo "Ingen VOACAP-tabeller denne gangen; serveren beholder de forrige."; echo "ok=false" >> "$GITHUB_OUTPUT"; fi
 
+      # Forrige treffhistorikk hentes rett fra serveren (siden kan sende videre til et
+      # annet vertsnavn over HTTP). Med SSH, eller hvis dette feiler, brukes SITE_URL.
+      - name: Hent forrige treffhistorikk
+        if: steps.data.outcome == 'success' && env.METHOD == 'ftp'
+        continue-on-error: true
+        env:
+          LFTP_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
+          FTP_PORT: ${{ secrets.DEPLOY_PORT || vars.DEPLOY_PORT || '21' }}
+          VERIFY: ${{ secrets.DEPLOY_FTP_VERIFY_CERT || vars.DEPLOY_FTP_VERIFY_CERT || 'yes' }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null
+          lftp -c "
+            set ftp:ssl-allow yes
+            set ssl:verify-certificate $VERIFY
+            set net:max-retries 2
+            open --env-password -u \"$LOGIN\" -p $FTP_PORT \"$HOST\"
+            get \"$DIR/data/validation.json\" -o \"$RUNNER_TEMP/validation.json\"
+          "
+
       # Sammenligner forrige times prognose med WSPR-spotter og legger timen til historikken.
       - name: Sjekk prognosen mot WSPR
         if: steps.data.outcome == 'success'
         id: wspr
         continue-on-error: true
         working-directory: backend
-        run: python -m radiovaer.validate ../frontend/data "$SITE_URL/data/validation.json"
+        run: |
+          PREV="$SITE_URL/data/validation.json"
+          if [ -s "$RUNNER_TEMP/validation.json" ]; then PREV="$RUNNER_TEMP/validation.json"; fi
+          python -m radiovaer.validate ../frontend/data "$PREV"
 
       - name: Last opp med FTP
         if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ftp'
