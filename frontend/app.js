@@ -86,13 +86,16 @@
     }
     var p = state.place, now = Date.now();
     // «Hva hvis» viser ren modell; ellers justeres den mot målte ionosonder i nærheten.
-    var nc = state.override || !state.ionosondes ? { factor: 1, stations: [] }
-      : M.nowcast(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt);
+    // Én justering per avstand, regnet der signalet reflekteres (midtveis på hvert hopp).
+    var none = { factor: 1, stations: [] };
+    var nc = state.override || !state.ionosondes ? { nvis: none, eu: none, dx: none }
+      : M.nowcastPaths(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt);
+    var corr = { nvis: nc.nvis.factor, eu: nc.eu.factor, dx: nc.dx.factor };
     var vc = voacapHere(), meta = state.voacap.meta, vsfi = vc ? M.sfiFromSsn(meta.ssn) : null;
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
       locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc, voacap: !!vc,
-      hours: M.forecast(p.lat, p.lon, now, HOURS, sfi, kpAt, nc.factor, vc, vsfi, events),
+      hours: M.forecast(p.lat, p.lon, now, HOURS, sfi, kpAt, corr, vc, vsfi, events),
       raw: { now: now, kpAt: kpAt, events: events, vc: vc, vsfi: vsfi }
     };
     render();
@@ -223,7 +226,7 @@
     var corr = h0.fof2, base = M.iono(p.lat, p.lon, t, r.vsfi == null ? d.sfi : r.vsfi, 0).fof2;
     var k = r.events ? r.events : {};
     var kpSrc = state.override ? "overstyrt" : l.kp_estimate && Math.abs(t - Date.parse(l.kp_estimate.time)) <= 1.5 * 3600e3 ? "estimert fra minuttdata" : "3-timersblokk";
-    var nc = d.nowcast, st = nc.stations[0], m = state.voacap.meta;
+    var nc = d.nowcast, m = state.voacap.meta;
     var rows = [
       ["Time (UTC)", h0.time.replace("T", " ").replace(":00Z", "")],
       ["Sted", num(p.lat, 2) + ", " + num(p.lon, 2) + " · geomagnetisk " + num(d.gm, 1) + "°"],
@@ -235,8 +238,15 @@
       ["Protoner ≥ 10 MeV", l.protons && !state.override ? num(l.protons.flux, 2) + " pfu" : "–"],
       ["Polkalottgrense", num(M.pcaCutoff(kp), 1) + "° geomagnetisk"],
       ["foF2 enkel modell", num(io.fof2, 2) + " MHz (rolig dag " + num(base, 2) + ")"],
-      ["Ionosondejustering", nc.stations.length ? "× " + num(nc.factor, 3) + " · " + esc(st.name.split(",")[0]) + " " + num(st.fof2, 2) + " MHz målt, " + num(st.model, 2) + " modell, " + st.km + " km" : "ingen"],
-      ["foF2 brukt", num(corr, 2) + " MHz · MUF-faktor mot VOACAP × " + num(corr / base, 3)],
+      ["Ionosondejustering", M.PATHS.map(function (pp) {
+        var n = nc[pp.id];
+        return SHORT[pp.id] + " × " + num(n.factor, 3) + " (" + (n.stations.length ? n.stations.slice(0, 3).map(function (x) {
+          return esc(x.code) + " " + num(x.fof2, 2) + "/" + num(x.model, 2);
+        }).join(", ") : "ingen") + ")";
+      }).join(" · ") + " <small>målt/modell MHz</small>"],
+      ["foF2 brukt", num(corr, 2) + " MHz over stedet · MUF-faktor mot VOACAP " + M.PATHS.map(function (pp) {
+        return SHORT[pp.id] + " × " + num(io.fof2 * nc[pp.id].factor / base, 3);
+      }).join(", ")],
       ["Ekstra D-lagsdempning", ["nvis", "eu", "dx"].map(function (pid) {
         var kk = M.dlayerK(p.lat, p.lon, t, 0, kp, k.xray, k.protons) * M.DLAYER_PASSES[pid];
         return SHORT[pid] + " " + (kk > 0 ? num(kk / 49, 1) + " dB på 40 m" : "0");
@@ -265,14 +275,19 @@
   function renderNowcast() {
     var nc = state.data.nowcast, el = $("iono");
     if (state.override) { el.textContent = "Viser ren modell mens du overstyrer."; return; }
-    if (!nc.stations.length) { el.textContent = "Ingen ionosonde innen 2000 km har ferske målinger, så prognosen er ren modell."; return; }
-    var st = nc.stations[0], pct = Math.round((nc.factor - 1) * 100);
-    var age = Math.max(0, Math.round((Date.now() - Date.parse(/Z$/.test(st.time) ? st.time : st.time + "Z")) / 60000));
-    var names = nc.stations.slice(0, 3).map(function (x) { return x.name.split(",")[0]; });
-    el.textContent = "Justert mot målt foF2 fra " + listBands(names) + ". Nærmest: " + st.name.split(",")[0] + " " +
-      st.fof2.toFixed(1) + " MHz for " + age + " min siden (modellen sa " + st.model.toFixed(1) + "). " +
-      (pct === 0 ? "Ingen justering nå." : "MUF justert " + (pct > 0 ? "+" : "") + pct + " % nå, avtar mot ren modell de neste timene.");
+    var all = {};
+    M.PATHS.forEach(function (p) { nc[p.id].stations.forEach(function (s) { all[s.code] = s; }); });
+    if (!Object.keys(all).length) { el.textContent = "Ingen ionosonde har ferske målinger nær deg eller langs stiene, så prognosen er ren modell."; return; }
+    var parts = M.PATHS.map(function (p) {
+      var pct = Math.round((nc[p.id].factor - 1) * 100);
+      return SHORT[p.id] + " " + (nc[p.id].stations.length ? (pct > 0 ? "+" : "") + pct + " %" : "ingen data");
+    });
+    var near = nc.nvis.stations[0];
+    el.textContent = "MUF justert mot målt foF2 der signalet reflekteres: " + parts.join(", ") + ". " +
+      (near ? "Nærmeste ionosonde: " + near.name.split(",")[0] + " " + near.fof2.toFixed(1) + " MHz (modellen sa " + near.model.toFixed(1) + "). " : "") +
+      "Justeringen avtar mot ren modell de neste timene.";
   }
+
 
   function renderIndices() {
     var d = state.data;

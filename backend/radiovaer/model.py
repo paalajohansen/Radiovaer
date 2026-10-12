@@ -10,7 +10,7 @@ logikken finnes i frontend-prototypen, så tallene skal stemme overens.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
@@ -166,36 +166,83 @@ def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * 6371.0 * math.asin(math.sqrt(_clamp(a, 0, 1)))
 
 
+def destination(lat: float, lon: float, az: float, km: float) -> tuple[float, float]:
+    """Punktet `km` unna i retning `az` (grader fra nord) langs storsirkel."""
+    d = km / 6371.0
+    p1, l1, a = lat * RAD, lon * RAD, az * RAD
+    p2 = math.asin(math.sin(p1) * math.cos(d) + math.cos(p1) * math.sin(d) * math.cos(a))
+    l2 = l1 + math.atan2(math.sin(a) * math.sin(d) * math.cos(p1), math.cos(d) - math.sin(p1) * math.sin(p2))
+    return p2 / RAD, (l2 / RAD + 540) % 360 - 180
+
+
+AZ8 = [0, 45, 90, 135, 180, 225, 270, 315]
+# Der signalet reflekteres i F2-laget (midt på hvert hopp), per avstandsklasse:
+# (avstand fra stedet i km, retninger). Samme avstander som VOACAP-tabellene.
+CONTROL_POINTS = {
+    "nvis": [(0.0, [0])],
+    "eu": [(650.0, AZ8)],
+    "dx": [(1625.0, AZ8), (4875.0, AZ8)],
+}
+# Hvor mye ren modell teller når stien har få ionosonder i nærheten (som én
+# fersk måling med full kvalitet rundt 750 km unna).
+NOWCAST_PRIOR = 0.3
+
+
+def control_points(lat: float, lon: float, pid: str) -> list[tuple[float, float]]:
+    pts = []
+    for km, azs in CONTROL_POINTS[pid]:
+        pts += [(lat, lon)] if km == 0 else [destination(lat, lon, az, km) for az in azs]
+    return pts
+
+
 def nowcast(
-    lat: float, lon: float, now: datetime, stations: list[dict], sfi: float, kp_at: Callable[[datetime], float]
+    lat: float, lon: float, now: datetime, stations: list[dict], sfi: float, kp_at: Callable[[datetime], float],
+    points: list[tuple[float, float]] | None = None, prior: float = 0.0,
 ) -> dict:
-    """Korreksjonsfaktor for foF2 fra nærliggende ionosonder.
+    """Korreksjonsfaktor for foF2 fra ionosonder nær stedet eller nær `points`.
 
     For hver måling sammenlignes målt foF2 med modellens foF2 over ionosonden
-    på måletidspunktet. Forholdene vektes etter avstand, alder og kvalitet (cs),
-    og snittet (i log) blir faktoren som ganges inn i prognosen.
+    på måletidspunktet. Forholdene vektes etter avstand til hvert punkt, alder og
+    kvalitet (cs), og snittet (i log) blir faktoren som ganges inn i prognosen.
+    `prior` trekker faktoren mot 1 når dekningen er tynn.
     """
+    points = points or [(lat, lon)]
     num = den = 0.0
-    used = []
+    used = {}
     for st in stations:
         t = datetime.fromisoformat(st["time"].replace("Z", "+00:00"))
         if t.tzinfo is None:
             t = t.replace(tzinfo=timezone.utc)
         age_h = (now - t).total_seconds() / 3600
-        d = distance_km(lat, lon, st["lat"], st["lon"])
-        if st.get("fof2") is None or d > NOWCAST_MAX_KM or not (-0.25 <= age_h <= NOWCAST_MAX_AGE_H):
+        if st.get("fof2") is None or not (-0.25 <= age_h <= NOWCAST_MAX_AGE_H):
+            continue
+        dists = [distance_km(plat, plon, st["lat"], st["lon"]) for plat, plon in points]
+        if min(dists) > NOWCAST_MAX_KM:
             continue
         modelled = iono(st["lat"], st["lon"], t, sfi, kp_at(t)).fof2
-        w = (st.get("cs", 50) / 100) * math.exp(-max(0.0, age_h) / 2) / (1 + (d / 500) ** 2)
-        num += w * math.log(st["fof2"] / modelled)
-        den += w
-        used.append({"code": st["code"], "name": st["name"], "km": round(d), "fof2": st["fof2"],
-                     "model": round(modelled, 2), "time": st["time"]})
+        q = (st.get("cs", 50) / 100) * math.exp(-max(0.0, age_h) / 2)
+        for d in dists:
+            if d <= NOWCAST_MAX_KM:
+                w = q / (1 + (d / 500) ** 2)
+                num += w * math.log(st["fof2"] / modelled)
+                den += w
+        used[st["code"]] = {"code": st["code"], "name": st["name"], "km": round(min(dists)), "fof2": st["fof2"],
+                            "model": round(modelled, 2), "time": st["time"]}
     if den == 0:
         return {"factor": 1.0, "stations": []}
-    factor = _clamp(math.exp(num / den), 0.5, 1.8)
-    used.sort(key=lambda u: u["km"])
-    return {"factor": round(factor, 3), "stations": used}
+    factor = _clamp(math.exp(num / (den + prior)), 0.5, 1.8)
+    return {"factor": round(factor, 3), "stations": sorted(used.values(), key=lambda u: u["km"])}
+
+
+def nowcast_paths(
+    lat: float, lon: float, now: datetime, stations: list[dict], sfi: float, kp_at: Callable[[datetime], float]
+) -> dict:
+    """Én korreksjon per avstandsklasse, regnet der signalet reflekteres."""
+    return {
+        pid: nowcast(lat, lon, now, stations, sfi, kp_at, control_points(lat, lon, pid),
+                     0.0 if pid == "nvis" else NOWCAST_PRIOR)
+        for pid in CONTROL_POINTS
+    }
 
 
 # ---------- VOACAP-tabeller ----------
@@ -369,15 +416,16 @@ def forecast(
     hours: int,
     sfi: float,
     kp_at: Callable[[datetime], float],
-    correction: float = 1.0,
+    correction: float | dict = 1.0,
     voacap: dict | None = None,
     voacap_sfi: float | None = None,
     events: dict | None = None,
 ) -> list[dict]:
     """Time-for-time prognose. `kp_at` gir forventet Kp for et tidspunkt.
 
-    `correction` er foF2-faktoren fra `nowcast`; den gjelder fullt ut den første
-    timen og klinger av mot ren modell med tidskonstant NOWCAST_TAU_H.
+    `correction` er foF2-faktoren fra `nowcast`, eller én per avstandsklasse fra
+    `nowcast_paths`; den gjelder fullt ut den første timen og klinger av mot ren
+    modell med tidskonstant NOWCAST_TAU_H.
     `voacap` er tabellene fra `voacap_at`; uten dem brukes bare den enkle modellen.
     `voacap_sfi` er solfluksen tabellene ble regnet for, slik at en annen SFI
     (live eller «hva hvis») flytter MUF tilsvarende.
@@ -389,10 +437,12 @@ def forecast(
     for i in range(hours):
         t = start + timedelta(hours=i)
         kp = kp_at(t)
-        io = iono(lat, lon, t, sfi, kp)
-        io.fof2 *= correction ** math.exp(-i / NOWCAST_TAU_H)
+        raw = iono(lat, lon, t, sfi, kp)
+        decay = math.exp(-i / NOWCAST_TAU_H)
         paths = {}
         for p in PATHS:
+            c = correction[p.id] if isinstance(correction, dict) else correction
+            io = replace(raw, fof2=raw.fof2 * c ** decay)
             muf, luf = path_freqs(io, p)
             bands = {}
             for b in BANDS:
@@ -412,8 +462,8 @@ def forecast(
         out.append({
             "time": t.isoformat().replace("+00:00", "Z"),
             "kp": kp,
-            "fof2": round(io.fof2, 2),
-            "sun_cos": round(io.sun_cos, 3),
+            "fof2": round(raw.fof2 * (correction["nvis"] if isinstance(correction, dict) else correction) ** decay, 2),
+            "sun_cos": round(raw.sun_cos, 3),
             "paths": paths,
         })
     return out

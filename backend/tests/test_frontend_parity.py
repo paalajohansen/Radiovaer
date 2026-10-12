@@ -130,3 +130,39 @@ process.stdout.write(JSON.stringify([
                     pa, pb = a["paths"][pid], b["paths"][pid]
                     assert abs(pa["muf"] - pb["muf"]) < 0.02 and abs(pa["luf"] - pb["luf"]) < 0.02, (lat, a["time"], pid)
                     assert pa["bands"] == pb["bands"], (lat, lon, a["time"], pid)
+
+
+def test_js_path_nowcast_matches_python():
+    from radiovaer.ionosondes import parse_stations
+
+    now = datetime(2026, 10, 11, 5, 0, tzinfo=timezone.utc)
+    stations = parse_stations(json.loads((Path(__file__).parent / "fixtures" / "kc2g_stations.json").read_text()), now)
+    stations += [
+        {"code": "X1", "name": "X1", "lat": 50.0, "lon": 4.6, "cs": 80, "time": "2026-10-11T04:45:00Z", "fof2": 5.1},
+        {"code": "X2", "name": "X2", "lat": 37.9, "lon": 23.6, "cs": -1, "time": "2026-10-11T04:15:00", "fof2": 6.4},
+    ]
+    fx = Path(__file__).parent / "fixtures"
+    rows = [json.loads((fx / f"voacap_lat{lat}.json").read_text()) for lat in (55, 60)]
+    for lat, lon in ((59.91, 10.75), (69.65, 18.96), (52.52, 13.4)):
+        py = model.nowcast_paths(lat, lon, now, stations, 145, lambda _t: 2)
+        corr = {k: v["factor"] for k, v in py.items()}
+        vc = model.voacap_at(lat, lon, rows)
+        py_fc = model.forecast(lat, lon, now, 12, 145, lambda _t: 2, correction=corr, voacap=vc, voacap_sfi=140)
+        script = f"""
+const m = require({json.dumps(str(MODEL_JS))});
+const nc = m.nowcastPaths({lat}, {lon}, {int(now.timestamp() * 1000)}, {json.dumps(stations)}, 145, () => 2);
+const corr = {{}}; Object.keys(nc).forEach(k => corr[k] = nc[k].factor);
+const vc = m.voacapAt({lat}, {lon}, {json.dumps(rows)});
+const fc = m.forecast({lat}, {lon}, {int(now.timestamp() * 1000)}, 12, 145, () => 2, corr, vc, 140);
+process.stdout.write(JSON.stringify({{nc, fc}}));
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        js = json.loads(res.stdout)
+        for pid in py:
+            assert abs(js["nc"][pid]["factor"] - py[pid]["factor"]) < 0.0015, (lat, pid)
+            assert [s["code"] for s in js["nc"][pid]["stations"]] == [s["code"] for s in py[pid]["stations"]]
+        for a, b in zip(py_fc, js["fc"]):
+            assert abs(a["fof2"] - b["fof2"]) < 0.011
+            for pid in a["paths"]:
+                assert abs(a["paths"][pid]["muf"] - b["paths"][pid]["muf"]) < 0.02
+                assert a["paths"][pid]["bands"] == b["paths"][pid]["bands"], (lat, a["time"], pid)

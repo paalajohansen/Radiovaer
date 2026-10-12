@@ -19,7 +19,8 @@ Europa og DX.
 - **Solutbrudd og protonhendelser**: røntgen- og protonfluks fra GOES (NOAA SWPC)
   gir ekstra D-lagsdempning på dagsiden og over polkalotten (`backend/radiovaer/events.py`
   og `dlayer_k` i modellen). Kp for inneværende time er estimert fra minuttdata.
-- **Ionosonder**: målt foF2 innen 2000 km (GIRO/INGV via prop.kc2g.com) justerer
+- **Ionosonder**: målt foF2 (GIRO/INGV via prop.kc2g.com) der signalet reflekteres,
+  midt på hvert hopp for hver avstand (`nowcast_paths`), justerer
   prognosen nå, og justeringen klinger av de neste timene.
 - **Stedssøk** tar stedsnavn (Open-Meteo geokoding), Maidenhead-lokator (JO59jv)
   eller koordinater (59.9, 10.7).
