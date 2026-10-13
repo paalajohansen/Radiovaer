@@ -43,6 +43,9 @@ PATH_KM = {"nvis": (50, 400), "eu": (500, 2500), "dx": (3000, 10000)}
 MIN_SPOTS = 3
 MAX_GROUPS = 400
 HISTORY_HOURS = 24 * 7
+# GitHub kjører timesjobben ujevnt, så timer som ble hoppet over tas igjen,
+# men høyst så mange (wspr.live tåler 20 spørringer i minuttet).
+MAX_BACKFILL = 12
 
 
 def query(start: datetime, end: datetime) -> str:
@@ -153,6 +156,10 @@ def summarize(groups: list[dict], hour: datetime) -> dict:
     }
 
 
+def _iso(t: datetime) -> str:
+    return t.isoformat().replace("+00:00", "Z")
+
+
 def merge_history(old: dict | None, entry: dict, now: datetime) -> list[dict]:
     hist = [h for h in (old or {}).get("history", []) if h.get("hour") != entry["hour"]] + [entry]
     cutoff = now - timedelta(hours=HISTORY_HOURS)
@@ -215,9 +222,19 @@ def run(data_dir: Path, previous_url: str | None, now: datetime | None = None,
     indices = json.loads((data_dir / "indices.json").read_text(encoding="utf-8"))
     stations = (_read(data_dir / "ionosondes.json", {}) or {}).get("stations", [])
     rows, meta = load_voacap_rows(data_dir)
-    groups = compare(fetch_groups(hour, client), hour, indices, stations, rows, meta)
-    entry = summarize(groups, hour)
-    history = merge_history(old, entry, now)
+    done = {h.get("hour") for h in (old or {}).get("history", [])}
+    hours = [hour - timedelta(hours=k) for k in range(MAX_BACKFILL)]
+    hours = [h for h in hours if h == hour or _iso(h) not in done]
+    if done:
+        last = max(done)
+        hours = [h for h in hours if h == hour or _iso(h) > last]
+    else:
+        hours = [hour]
+    history = (old or {}).get("history", [])
+    for h in sorted(hours):
+        groups = compare(fetch_groups(h, client), h, indices, stations, rows, meta)
+        entry = summarize(groups, h)
+        history = merge_history({"history": history}, entry, now)
     return {
         "generated_at": now.isoformat().replace("+00:00", "Z"),
         "source": "WSPR-spotter fra wspr.live",
