@@ -395,7 +395,7 @@
     $("grid").innerHTML = out + '</tbody>';
   }
   function renderChart() {
-    var d = state.data, W = 980, H = 300, L = 54, Rm = 40, T = 14, B = 34;
+    var d = state.data, W = 980, H = 318, L = 54, Rm = 40, T = 14, B = 52;
     var fmin = 1.5, fmax = 60, n = d.hours.length, cw = (W - L - Rm) / n;
     function x(i) { return L + (i + 0.5) * cw; }
     function y(f) { f = clamp(f, fmin, fmax); return T + (Math.log(fmax) - Math.log(f)) / (Math.log(fmax) - Math.log(fmin)) * (H - T - B); }
@@ -438,13 +438,20 @@
     s += '<circle cx="' + x(0) + '" cy="' + top[0][1].toFixed(1) + '" r="4" fill="var(--accent)"/>';
     s += '<text x="' + (x(0) + 8) + '" y="' + (top[0][1] - 8).toFixed(1) + '" style="fill:var(--ink)">' + d.hours[0].paths[state.path].muf.toFixed(1) + ' MHz</text>';
     d.hours.forEach(function (h, i) {
-      if (i % 3 === 0) s += '<text x="' + x(i).toFixed(1) + '" y="' + (H - B + 18) + '" text-anchor="middle">' + hourOf(h.time) + '</text>';
+      if (i % 3 === 0) s += '<text x="' + x(i).toFixed(1) + '" y="' + (H - B + 34) + '" text-anchor="middle">' + hourOf(h.time) + '</text>';
     });
-    s += '<text x="' + L + '" y="' + (H - 2) + '">Lokal tid · tall i MHz: MUF oransje, LUF lilla</text>';
+    s += '<text x="' + L + '" y="' + (H - 1) + '">Lokal tid · tall i MHz: MUF oransje, LUF lilla</text>';
     $("chart").innerHTML = s + '</svg>';
   }
+  // ---------- Klokke ----------
+  function two(n) { return (n < 10 ? "0" : "") + n; }
+  function renderClock() {
+    var now = Date.now(), u = new Date(now);
+    $("clockLocal").textContent = fmt(now, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    $("clockUtc").textContent = two(u.getUTCHours()) + ":" + two(u.getUTCMinutes());
+  }
   function render() {
-    renderPlace(); renderAlerts(); renderIndices(); renderModel(); renderNowcast(); renderRaw(); renderNow(); renderTabs(); renderGrid(); renderChart();
+    renderPlace(); renderClock(); renderAlerts(); renderIndices(); renderModel(); renderNowcast(); renderRaw(); renderNow(); renderTabs(); renderGrid(); renderChart();
   }
 
   // ---------- Søk ----------
@@ -533,4 +540,5 @@
   loadAll();
   loadValidation();
   setInterval(loadAll, 15 * 60 * 1000);
+  setInterval(function () { if (state.place) renderClock(); }, 10 * 1000);
 })();

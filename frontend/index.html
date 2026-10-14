@@ -49,7 +49,10 @@ h1 { font-size: 2.4rem; line-height: 1; }
 h2 { font-size: 1.45rem; }
 .top { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end; justify-content: space-between; }
 .brand small { display: block; color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
-form.search { display: flex; gap: 8px; flex: 1 1 340px; max-width: 520px; }
+.finder { flex: 1 1 340px; max-width: 520px; display: grid; gap: 8px; }
+form.search { display: flex; gap: 8px; }
+.clock { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 24px; font-family: var(--f-display); font-size: 2rem; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.clock small { font-family: var(--f-body); font-size: 0.8rem; font-weight: 400; color: var(--muted); }
 input, button { font: inherit; color: var(--ink); }
 input[type="text"] { flex: 1; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 button { padding: 10px 16px; border-radius: 8px; border: 1px solid var(--ink); background: var(--ink); color: var(--bg); font-weight: 600; cursor: pointer; }
@@ -130,10 +133,13 @@ table.raw small { color: var(--muted); }
       <h1>Radiovær</h1>
       <small>Time for time HF-utbredelse per amatørbånd</small>
     </div>
+    <div class="finder">
     <form class="search" id="search" autocomplete="off">
       <input type="text" id="q" placeholder="By, lokator (JP20) eller 59.9, 10.7" aria-label="Søk etter sted">
             <button type="submit">Vis</button>
     </form>
+    <p class="clock" aria-label="Klokke"><span><span id="clockLocal">--:--</span> <small>lokal tid</small></span><span><span id="clockUtc">--:--</span> <small>UTC</small></span></p>
+    </div>
   </header>
   <p class="err" id="err" hidden></p>
   <ul class="results" id="results" hidden></ul>
