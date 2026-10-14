@@ -395,7 +395,7 @@
     $("grid").innerHTML = out + '</tbody>';
   }
   function renderChart() {
-    var d = state.data, W = 980, H = 300, L = 54, Rm = 14, T = 14, B = 34;
+    var d = state.data, W = 980, H = 300, L = 54, Rm = 40, T = 14, B = 34;
     var fmin = 1.5, fmax = 60, n = d.hours.length, cw = (W - L - Rm) / n;
     function x(i) { return L + (i + 0.5) * cw; }
     function y(f) { f = clamp(f, fmin, fmax); return T + (Math.log(fmax) - Math.log(f)) / (Math.log(fmax) - Math.log(fmin)) * (H - T - B); }
@@ -418,13 +418,29 @@
     s += '<polygon points="' + pts(top.concat(bot.slice().reverse())) + '" fill="var(--r2)" fill-opacity="0.18"/>';
     s += '<polyline points="' + pts(top) + '" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round"/>';
     s += '<polyline points="' + pts(luf) + '" fill="none" stroke="var(--luf)" stroke-width="2.5" stroke-linejoin="round"/>';
+    // MHz-skala til høyre, så kurvene kan leses av hele veien bortover.
+    [2, 3, 5, 7, 10, 14, 20, 30, 50].forEach(function (f) {
+      s += '<text x="' + (W - Rm + 6) + '" y="' + (y(f) + 4).toFixed(1) + '">' + f + '</text>';
+    });
+    s += '<text x="' + (W - Rm + 6) + '" y="' + (T - 2) + '">MHz</text>';
+    // MUF og LUF skrevet ut hver sjette time (LUF bare når den ligger godt under MUF).
+    d.hours.forEach(function (h, i) {
+      if (i === 0 || i % 6 !== 0 || i > n - 2) return;
+      var pd = h.paths[state.path];
+      s += '<circle cx="' + x(i).toFixed(1) + '" cy="' + top[i][1].toFixed(1) + '" r="3" fill="var(--accent)"/>';
+      s += '<text class="val" x="' + x(i).toFixed(1) + '" y="' + (top[i][1] - 8).toFixed(1) + '" text-anchor="middle" style="fill:var(--ink)">' + pd.muf.toFixed(1) + '</text>';
+      if (pd.luf < pd.muf * 0.8) {
+        s += '<circle cx="' + x(i).toFixed(1) + '" cy="' + luf[i][1].toFixed(1) + '" r="3" fill="var(--luf)"/>';
+        s += '<text class="val" x="' + x(i).toFixed(1) + '" y="' + (luf[i][1] + 16).toFixed(1) + '" text-anchor="middle" style="fill:var(--luf)">' + pd.luf.toFixed(1) + '</text>';
+      }
+    });
     s += '<line x1="' + x(0) + '" x2="' + x(0) + '" y1="' + T + '" y2="' + (H - B) + '" stroke="var(--accent)" stroke-width="1"/>';
     s += '<circle cx="' + x(0) + '" cy="' + top[0][1].toFixed(1) + '" r="4" fill="var(--accent)"/>';
     s += '<text x="' + (x(0) + 8) + '" y="' + (top[0][1] - 8).toFixed(1) + '" style="fill:var(--ink)">' + d.hours[0].paths[state.path].muf.toFixed(1) + ' MHz</text>';
     d.hours.forEach(function (h, i) {
       if (i % 3 === 0) s += '<text x="' + x(i).toFixed(1) + '" y="' + (H - B + 18) + '" text-anchor="middle">' + hourOf(h.time) + '</text>';
     });
-    s += '<text x="' + L + '" y="' + (H - 2) + '">Lokal tid · frekvens i log-skala</text>';
+    s += '<text x="' + L + '" y="' + (H - 2) + '">Lokal tid · tall i MHz: MUF oransje, LUF lilla</text>';
     $("chart").innerHTML = s + '</svg>';
   }
   function render() {
