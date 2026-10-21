@@ -97,6 +97,25 @@ def test_forecast_with_voacap_follows_tables_and_corrections():
     assert noon["muf"] < 50 and noon["bands"]["6m"]["rating"] == 0
 
 
+def test_measured_fof2_anchors_near_path_voacap_muf():
+    # Kvelden 21.10.2026: VOACAP-medianen ga 60 m «meget godt» nær Oslo kl. 20 lokal tid,
+    # mens ionosondene målte foF2 rundt 4,6 MHz og 60 m var stengt på kort hold.
+    start = datetime(2026, 10, 21, 18, tzinfo=timezone.utc)
+    vc = model.voacap_at(59.91, 10.75, rows())
+    plain = model.forecast(59.91, 10.75, start, 12, 115, lambda _t: 3, voacap=vc)
+    anchored = model.forecast(59.91, 10.75, start, 12, 115, lambda _t: 3, voacap=vc, measured=["nvis", "eu"])
+    simple = model.forecast(59.91, 10.75, start, 1, 115, lambda _t: 3)[0]["paths"]["nvis"]
+    first = anchored[0]["paths"]["nvis"]
+    # Første time følger målingen (her den enkle modellen uten korreksjon), ikke medianen.
+    assert first["muf"] == pytest.approx(simple["muf"], abs=0.02)
+    assert first["muf"] < plain[0]["paths"]["nvis"]["muf"]
+    assert first["bands"]["60m"]["rating"] <= 1 < plain[0]["paths"]["nvis"]["bands"]["60m"]["rating"]
+    # Festet klinger av mot tabellene, og Europa-avstanden festes ikke.
+    gap = [abs(a["paths"]["nvis"]["muf"] / b["paths"]["nvis"]["muf"] - 1) for a, b in zip(anchored, plain)]
+    assert gap[-1] < gap[0]
+    assert [h["paths"]["eu"] for h in anchored] == [h["paths"]["eu"] for h in plain]
+
+
 @pytest.mark.skipif(shutil.which("voacapl") is None, reason="voacapl er ikke installert")
 def test_compute_row_with_real_voacapl(tmp_path):  # pragma: no cover - kjøres i CI der voacapl finnes
     import os
