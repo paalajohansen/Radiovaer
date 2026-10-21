@@ -17,4 +17,4 @@ jobs:
       - run: pip install -q -r requirements.txt
       - run: python -m radiovaer.static_build ../frontend/data
       - run: python -m radiovaer.voacap "$HOME/itshfbc" ../frontend/data/voacap 65
-      - run: python ../diag/backtest.py ../frontend/data 48
+      - run: PYTHONPATH=. python ../diag/backtest.py ../frontend/data 48
