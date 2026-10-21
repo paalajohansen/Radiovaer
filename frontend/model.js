@@ -119,6 +119,8 @@
   var AZ8 = [0, 45, 90, 135, 180, 225, 270, 315];
   var CONTROL_POINTS = { nvis: [[0, [0]]], eu: [[650, AZ8]], dx: [[1625, AZ8], [4875, AZ8]] };
   var NOWCAST_PRIOR = 0.3;
+  // Nær-avstanden: VOACAP-MUF festes til målt foF2 (som ANCHORED_PATHS i model.py).
+  var ANCHORED_PATHS = ["nvis"], ANCHOR_LIMITS = [0.5, 1.5];
 
   function controlPoints(lat, lon, pid) {
     var pts = [];
@@ -298,8 +300,8 @@
    * voacap er tabellene fra voacapAt; uten dem brukes bare den enkle modellen.
    * voacapSfi er solfluksen tabellene ble regnet for.
    * events er {xray: W/m², protons: pfu} målt nå; de gir ekstra D-lagsdempning. */
-  function forecast(lat, lon, startMs, hours, sfi, kpAt, correction, voacap, voacapSfi, events) {
-    var start = Math.floor(startMs / 3600e3) * 3600e3, out = [];
+  function forecast(lat, lon, startMs, hours, sfi, kpAt, correction, voacap, voacapSfi, events, measured) {
+    var start = Math.floor(startMs / 3600e3) * 3600e3, out = [], anchor = {};
     function corr(pid) { return correction == null ? 1 : typeof correction === "object" ? correction[pid] : correction; }
     for (var i = 0; i < hours; i++) {
       var t = start + i * 3600e3, kp = kpAt(t), raw = iono(lat, lon, t, sfi, kp), paths = {};
@@ -311,8 +313,12 @@
         BANDS.forEach(function (b) { bands[b.name] = { rating: rate(b.mhz, fr.muf, fr.luf), es: false }; });
         var pd = { muf: round2(fr.muf), luf: round2(fr.luf), bands: bands };
         if (voacap) {
-          var ratio = io.fof2 / iono(lat, lon, t, voacapSfi == null ? sfi : voacapSfi, 0).fof2;
-          pd = voacapPath(voacap[p.id], new Date(t).getUTCHours(), ratio, pd, io.aurora > 0);
+          var ratio = io.fof2 / iono(lat, lon, t, voacapSfi == null ? sfi : voacapSfi, 0).fof2, h = new Date(t).getUTCHours();
+          if (ANCHORED_PATHS.indexOf(p.id) >= 0 && (measured || []).indexOf(p.id) >= 0) {
+            if (!(p.id in anchor)) anchor[p.id] = clamp(fr.muf / (voacap[p.id].muf[h] * ratio), ANCHOR_LIMITS[0], ANCHOR_LIMITS[1]);
+            ratio *= Math.pow(anchor[p.id], decay);
+          }
+          pd = voacapPath(voacap[p.id], h, ratio, pd, io.aurora > 0);
         }
         BANDS.forEach(function (b) {
           if (pd.bands[b.name].rating < 1 && esPossible(lat, lon, t, p, b.mhz)) pd.bands[b.name] = { rating: 1, es: true };

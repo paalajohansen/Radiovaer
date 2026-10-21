@@ -211,6 +211,11 @@ CONTROL_POINTS = {
 # Hvor mye ren modell teller når stien har få ionosonder i nærheten (som én
 # fersk måling med full kvalitet rundt 750 km unna).
 NOWCAST_PRIOR = 0.3
+# Nær-avstanden reflekteres rett over stedet, så der kan VOACAP-tabellenes MUF
+# festes til målt foF2 (begge regner MUF ≈ foF2 × 1,05 for et kort hopp). VOACAP er
+# et månedsmedian og bommer ellers lett på kvelden, når foF2 faller raskt.
+ANCHORED_PATHS = ("nvis",)
+ANCHOR_LIMITS = (0.5, 1.5)
 
 
 def control_points(lat: float, lon: float, pid: str) -> list[tuple[float, float]]:
@@ -445,6 +450,7 @@ def forecast(
     voacap: dict | None = None,
     voacap_sfi: float | None = None,
     events: dict | None = None,
+    measured: tuple[str, ...] | list[str] = (),
 ) -> list[dict]:
     """Time-for-time prognose. `kp_at` gir forventet Kp for et tidspunkt.
 
@@ -457,9 +463,13 @@ def forecast(
     `events` er {"xray": W/m², "protons": pfu} målt nå; de gir ekstra D-lagsdempning
     som klinger av utover i prognosen. `events["es"]` er cellene fra `es.py`; de
     åpner 12–6 m for Europa-avstanden noen timer der sporadisk E er sett.
+    `measured` er avstandsklassene der `correction` bygger på ionosonder i nærheten;
+    for dem i ANCHORED_PATHS festes VOACAP-MUF til målt foF2 den første timen,
+    og festet klinger av mot tabellene med samme tidskonstant.
     """
     start = start.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
     out = []
+    anchor: dict[str, float] = {}
     for i in range(hours):
         t = start + timedelta(hours=i)
         kp = kp_at(t)
@@ -477,6 +487,11 @@ def forecast(
             if voacap:
                 base = iono(lat, lon, t, sfi if voacap_sfi is None else voacap_sfi, 0).fof2
                 ratio = io.fof2 / base
+                if p.id in ANCHORED_PATHS and p.id in measured:
+                    if p.id not in anchor:
+                        a = muf / (voacap[p.id]["muf"][t.hour] * ratio)
+                        anchor[p.id] = _clamp(a, *ANCHOR_LIMITS)
+                    ratio *= anchor[p.id] ** decay
                 pd = voacap_path(voacap[p.id], t.hour, ratio, pd, io.aurora > 0)
             for b in BANDS:
                 if pd["bands"][b.name]["rating"] < 1 and es_possible(lat, lon, t, p, b.mhz):

@@ -93,11 +93,12 @@
     var nc = state.override || !state.ionosondes ? { nvis: none, eu: none, dx: none }
       : M.nowcastPaths(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt);
     var corr = { nvis: nc.nvis.factor, eu: nc.eu.factor, dx: nc.dx.factor };
+    function measuredPaths(nc) { return Object.keys(nc).filter(function (k) { return nc[k].stations.length > 0; }); }
     var vc = voacapHere(), meta = state.voacap.meta, vsfi = vc ? M.sfiFromSsn(meta.ssn) : null;
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
       locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc, voacap: !!vc,
-      hours: M.forecast(p.lat, p.lon, now, HOURS, sfi, kpAt, corr, vc, vsfi, events),
+      hours: M.forecast(p.lat, p.lon, now, HOURS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc)),
       raw: { now: now, kpAt: kpAt, events: events, vc: vc, vsfi: vsfi }
     };
     render();
