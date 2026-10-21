@@ -13,8 +13,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: ./.github/actions/voacapl
+
       - run: pip install -q -r requirements.txt
-      - run: python -m radiovaer.static_build ../frontend/data
-      - run: python -m radiovaer.voacap "$HOME/itshfbc" ../frontend/data/voacap 65
-      - run: PYTHONPATH=. python ../diag/backtest.py ../frontend/data 48
+
+
+      - run: python ../diag/didb.py
