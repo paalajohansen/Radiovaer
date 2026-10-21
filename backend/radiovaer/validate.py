@@ -121,7 +121,8 @@ def compare(groups: list[dict], hour: datetime, indices: dict, stations: list[di
             corr = model.nowcast_paths(g["lat"], g["lon"], hour + timedelta(minutes=30), stations, sfi, kp_at)
             f = cache[g["loc"]] = model.forecast(
                 g["lat"], g["lon"], hour, 1, sfi, kp_at, {p: c["factor"] for p, c in corr.items()},
-                voacap=vc, voacap_sfi=vsfi, events=events)[0]
+                voacap=vc, voacap_sfi=vsfi, events=events,
+                measured=[p for p, c in corr.items() if c["stations"]])[0]
         g["model"] = f["paths"][g["path"]]["bands"][g["band"]]["rating"]
         g["measured"] = model.snr_rate(g["snr"])
     return groups
