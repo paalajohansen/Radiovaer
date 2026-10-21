@@ -27,10 +27,9 @@ for label, paths in (("før", ()), ("nå", ("nvis",))):
     print(label, [(h["time"][11:16], h["paths"]["nvis"]["muf"], h["paths"]["nvis"]["bands"]["60m"]["rating"], h["paths"]["nvis"]["bands"]["40m"]["rating"], h["paths"]["nvis"]["bands"]["80m"]["rating"]) for h in fc])
 
 tot = defaultdict(lambda: [0, 0, 0, 0.0, 0.0])
-for k in (3, 2, 1):
+for k in (2, 1, 0):
     hour = start - timedelta(hours=k)
-    st = ionosondes.parse_stations(raw, hour + timedelta(minutes=30))
-    st = [s for s in st if s["time"] <= (hour + timedelta(minutes=30)).isoformat()[:19] + "Z"]
+    st = [dict(s, time=(hour + timedelta(minutes=30)).isoformat().replace("+00:00", "Z")) for s in stations]  # siste måling, lånt bakover
     groups = [g for g in validate.fetch_groups(hour, c) if g["path"] == "nvis"]
     model.ANCHORED_PATHS = ()
     old = [g["model"] for g in validate.compare([dict(g) for g in groups], hour, indices, st, rows, vmeta)]
