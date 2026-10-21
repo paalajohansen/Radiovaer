@@ -17,4 +17,7 @@ jobs:
       - run: pip install -q -r requirements.txt
 
 
-      - run: python ../diag/didb.py
+      - uses: ./.github/actions/voacapl
+      - run: python -m radiovaer.static_build ../frontend/data
+      - run: python -m radiovaer.voacap "$HOME/itshfbc" ../frontend/data/voacap 65
+      - run: PYTHONPATH=. python ../diag/backtest2.py ../frontend/data
