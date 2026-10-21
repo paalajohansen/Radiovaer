@@ -1,0 +1,10 @@
+name: diag
+on:
+  pull_request:
+    paths: ["diag/**", ".github/workflows/diag.yml"]
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q httpx && python diag/diag_60m.py
