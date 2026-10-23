@@ -1,6 +1,7 @@
 """VOACAP-tabellene: inndatafil, lesing av utdata, sammenslåing og bruk i prognosen."""
 
 import json
+import math
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -109,7 +110,15 @@ def test_measured_fof2_anchors_near_path_voacap_muf():
     # Første time følger målingen (her den enkle modellen uten korreksjon), ikke medianen.
     assert first["muf"] == pytest.approx(simple["muf"], abs=0.02)
     assert first["muf"] < plain[0]["paths"]["nvis"]["muf"]
-    assert first["bands"]["60m"]["rating"] <= 1 < plain[0]["paths"]["nvis"]["bands"]["60m"]["rating"]
+    assert first["bands"]["60m"]["rating"] == 0 < plain[0]["paths"]["nvis"]["bands"]["60m"]["rating"]
+    # Over målt MUF er båndene stengt så lenge festet veier tungt, deretter høyst «svakt» igjen.
+    for h in anchored:
+        nv = h["paths"]["nvis"]
+        weight = math.exp(-anchored.index(h) / model.NOWCAST_TAU_H)
+        for b in model.BANDS:
+            if b.mhz > nv["muf"] and not nv["bands"][b.name]["es"]:
+                assert nv["bands"][b.name]["rating"] == (0 if weight >= model.ANCHOR_CLOSED_MIN else nv["bands"][b.name]["rating"])
+                assert nv["bands"][b.name]["rating"] <= 1
     # Festet klinger av mot tabellene, og Europa-avstanden festes ikke.
     gap = [abs(a["paths"]["nvis"]["muf"] / b["paths"]["nvis"]["muf"] - 1) for a, b in zip(anchored, plain)]
     assert gap[-1] < gap[0]

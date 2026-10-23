@@ -120,7 +120,7 @@
   var CONTROL_POINTS = { nvis: [[0, [0]]], eu: [[650, AZ8]], dx: [[1625, AZ8], [4875, AZ8]] };
   var NOWCAST_PRIOR = 0.3;
   // Nær-avstanden: VOACAP-MUF festes til målt foF2 (som ANCHORED_PATHS i model.py).
-  var ANCHORED_PATHS = ["nvis"], ANCHOR_LIMITS = [0.5, 1.5];
+  var ANCHORED_PATHS = ["nvis"], ANCHOR_LIMITS = [0.5, 1.5], ANCHOR_CLOSED_MIN = 0.5;
 
   function controlPoints(lat, lon, pid) {
     var pts = [];
@@ -319,6 +319,9 @@
             ratio *= Math.pow(anchor[p.id], decay);
           }
           pd = voacapPath(voacap[p.id], h, ratio, pd, io.aurora > 0);
+          if (p.id in anchor && decay >= ANCHOR_CLOSED_MIN) {
+            BANDS.forEach(function (b) { if (b.mhz > pd.muf) pd.bands[b.name] = { rating: 0, es: false }; });
+          }
         }
         BANDS.forEach(function (b) {
           if (pd.bands[b.name].rating < 1 && esPossible(lat, lon, t, p, b.mhz)) pd.bands[b.name] = { rating: 1, es: true };

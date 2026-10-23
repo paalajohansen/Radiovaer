@@ -216,6 +216,9 @@ NOWCAST_PRIOR = 0.3
 # et månedsmedian og bommer ellers lett på kvelden, når foF2 faller raskt.
 ANCHORED_PATHS = ("nvis",)
 ANCHOR_LIMITS = (0.5, 1.5)
+# Så lenge festet veier minst så mye, er MUF målt og ikke en median: bånd over den
+# er da stengt på kort hold (signalet går rett gjennom), ikke bare «svakt».
+ANCHOR_CLOSED_MIN = 0.5
 
 
 def control_points(lat: float, lon: float, pid: str) -> list[tuple[float, float]]:
@@ -493,6 +496,10 @@ def forecast(
                         anchor[p.id] = _clamp(a, *ANCHOR_LIMITS)
                     ratio *= anchor[p.id] ** decay
                 pd = voacap_path(voacap[p.id], t.hour, ratio, pd, io.aurora > 0)
+                if p.id in anchor and decay >= ANCHOR_CLOSED_MIN:
+                    for b in BANDS:
+                        if b.mhz > pd["muf"]:
+                            pd["bands"][b.name] = {"rating": 0, "es": False}
             for b in BANDS:
                 if pd["bands"][b.name]["rating"] < 1 and es_possible(lat, lon, t, p, b.mhz):
                     pd["bands"][b.name] = {"rating": 1, "es": True}
