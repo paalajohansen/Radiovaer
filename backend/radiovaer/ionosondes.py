@@ -37,6 +37,7 @@ def parse_stations(data: list, now: datetime) -> list[dict]:
             "time": t.isoformat().replace("+00:00", "Z"),
             "fof2": float(fof2),
             "mufd": float(row["mufd"]) if row.get("mufd") is not None else None,
+            "hmf2": round(float(row["hmf2"]), 1) if row.get("hmf2") is not None else None,
             "cs": cs if cs is not None and cs >= 0 else 50,
         }
         prev = latest.get(item["code"])

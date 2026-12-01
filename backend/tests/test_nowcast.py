@@ -86,3 +86,8 @@ def test_forecast_accepts_one_correction_per_path():
     assert mixed["paths"]["nvis"] == plain["paths"]["nvis"]
     assert mixed["paths"]["eu"]["muf"] > plain["paths"]["eu"]["muf"] > 0
     assert mixed["paths"]["dx"]["muf"] < plain["paths"]["dx"]["muf"]
+
+
+def test_parse_stations_keeps_hmf2():
+    st = {s["code"]: s for s in stations()}
+    assert st["JR055"]["hmf2"] == 266.4 and st["TR169"]["hmf2"] == 177.9

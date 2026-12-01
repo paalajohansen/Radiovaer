@@ -118,6 +118,7 @@ table.raw th, table.raw td { text-align: left; padding: 3px 14px 3px 0; vertical
 table.raw th { color: var(--muted); font-weight: 500; white-space: nowrap; }
 table.raw td { color: var(--ink); }
 table.raw.bands td, table.raw.bands thead th { text-align: right; white-space: nowrap; }
+table.raw.layers td:nth-child(2) { white-space: nowrap; }
 table.raw small { color: var(--muted); }
 .loading { opacity: 0.55; transition: opacity 0.2s; }
 </style>
@@ -190,6 +191,11 @@ table.raw small { color: var(--muted); }
       </div>
     </div>
     <div class="scroll chart" id="chart"></div>
+  </section>
+
+  <section class="panel rawpanel">
+    <div class="panel-head"><h2>Ionosfærelagene</h2><span class="meta">høyde over bakken og tilstand nå</span></div>
+    <div class="scroll" id="layers"></div>
   </section>
 
   <section class="panel rawpanel">

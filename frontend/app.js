@@ -249,12 +249,16 @@
   function num(x, d) { return x == null || isNaN(x) ? "–" : (+x).toFixed(d == null ? 1 : d); }
   function sci(x) { return x == null ? "–" : x.toExponential(1).replace("e", "·10^").replace("^+", "^").replace(/\^(-?\d+)/, "<sup>$1</sup>"); }
   // Celler med Es-spotter nær refleksjonspunktene for Europa-avstanden.
-  function esSeen(p, cells, es) {
-    if (!es) return "ingen data";
-    var pts = null, near = (cells || []).filter(function (c) {
+  function esNear(p, cells) {
+    var pts = null;
+    return (cells || []).filter(function (c) {
       pts = pts || M.controlPoints(p.lat, p.lon, "eu");
       return pts.some(function (q) { return M.distanceKm(q[0], q[1], c.lat, c.lon) <= M.ES_RADIUS_KM; });
     });
+  }
+  function esSeen(p, cells, es) {
+    if (!es) return "ingen data";
+    var near = esNear(p, cells);
     var all = (es.cells || []).length;
     if (!near.length) return "ingen nær stedet (" + all + " steder i verden siste " + es.window_min + " min)";
     return near.map(function (c) {
@@ -314,6 +318,44 @@
       }).join("") + "</tr>";
     });
     $("raw").innerHTML = html + "</tbody></table>";
+  }
+
+  // Nærmeste ionosonde med ferskt målt hmF2 (høyden på F2-toppen).
+  var HMF2_MAX_KM = 1500, HMF2_MAX_AGE_H = 3;
+  function nearestHmf2(p, now) {
+    var best = null;
+    ((state.ionosondes && state.ionosondes.stations) || []).forEach(function (st) {
+      if (st.hmf2 == null) return;
+      var km = M.distanceKm(p.lat, p.lon, st.lat, st.lon), age = (now - Date.parse(st.time)) / 3600e3;
+      if (km > HMF2_MAX_KM || !(age >= -0.25 && age <= HMF2_MAX_AGE_H)) return;
+      if (!best || km < best.km) best = { st: st, km: km };
+    });
+    return best;
+  }
+
+  // Høyden på lagene over stedet akkurat nå: typiske høyder, kritiske frekvenser fra enkle
+  // formler (foE og foF1 etter solhøyde og solflekktall), foF2 fra prognosen og hmF2 målt.
+  function renderLayers() {
+    var d = state.data, p = state.place, l = state.live || FALLBACK, h0 = d.hours[0];
+    var t = Date.now(), io = M.iono(p.lat, p.lon, t, d.sfi, d.raw.kpAt(t)), c = io.sunCos, r = d.ssn;
+    var day = c > 0, hm = nearestHmf2(p, t);
+    var foE = day ? 0.9 * Math.pow((180 + 1.44 * r) * c, 0.25) : null;
+    var foF1 = c > 0.3 ? (4.3 + 0.01 * r) * Math.pow(c, 0.2) : null;
+    var es = esNear(p, d.raw.events.es), esBands = es.map(function (x) { return bandLabel(x.band); })
+      .filter(function (b, i, a) { return a.indexOf(b) === i; });
+    var f2 = hm
+      ? "Toppen ≈ " + Math.round(hm.st.hmf2) + " km, målt " + esc(hm.st.name.split(",")[0]) + " " + hm.st.time.slice(11, 16) + " UTC"
+      : "Toppen typisk " + (day ? "250–300" : "300–350") + " km";
+    var rows = [
+      ["D", "60–90 km", day ? "Til stede, demper de lave båndene" : "Borte om natta"],
+      ["E", "90–130 km", day ? "foE ≈ " + num(foE) + " MHz" : "Svakt, foE under 1 MHz"],
+      ["Es", "95–125 km", !l.es ? "Ingen data" : es.length ? "Sett siste time (" + esBands.join(", ") + ")" : "Ikke sett nær deg siste time"],
+      ["F1", "150–220 km", foF1 ? "foF1 ≈ " + num(foF1) + " MHz" : "Ikke til stede, går i ett med F2"],
+      ["F2", "220–400 km", f2 + " · foF2 " + num(h0.fof2) + " MHz"]
+    ];
+    $("layers").innerHTML = '<table class="raw layers"><thead><tr><th>Lag</th><th>Høyde</th><th>Nå over stedet</th></tr></thead><tbody>' +
+      rows.map(function (x) { return '<tr><th scope="row">' + x[0] + "</th><td>" + x[1] + "</td><td>" + x[2] + "</td></tr>"; }).join("") +
+      "</tbody></table>";
   }
 
   function renderNowcast() {
@@ -438,7 +480,7 @@
     $("clockUtc").textContent = two(u.getUTCHours()) + ":" + two(u.getUTCMinutes());
   }
   function render() {
-    renderPlace(); renderClock(); renderAlerts(); renderIndices(); renderModel(); renderNowcast(); renderRaw(); renderNow(); renderTabs(); renderGrid(); renderChart();
+    renderPlace(); renderClock(); renderAlerts(); renderIndices(); renderModel(); renderNowcast(); renderLayers(); renderRaw(); renderNow(); renderTabs(); renderGrid(); renderChart();
   }
 
   // ---------- Søk ----------
