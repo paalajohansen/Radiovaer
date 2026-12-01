@@ -106,3 +106,37 @@ def test_long_paths_need_more_hops_and_low_angles():
     r = run_js([CASES[5]])[0]
     f2 = [m for m in r["modes"] if m["layer"] == "F2"]
     assert f2[0]["hops"] >= 2 and f2[0]["elevation"] < 15
+
+
+LOCATORS = ["JO59", "jo59jw", "JO59JW12", "JP99xx", "RR99xx", "AA00aa", "FN20xr", "QF56od"]
+
+
+@pytest.mark.skipif(shutil.which("php") is None, reason="php mangler")
+def test_locator_php_matches_js():
+    pts = [(59.91, 10.75), (69.65, 18.96), (-33.87, 151.21), (40.71, -74.0)]
+    js = json.loads(subprocess.run(["node", "-e", f"""
+const a = require({json.dumps(str(ANGLE_JS))});
+const L = {json.dumps(LOCATORS)}, P = {json.dumps(pts)};
+process.stdout.write(JSON.stringify({{ ll: L.map(a.locatorToLatLon), loc: P.map(p => a.toLocator(p[0], p[1])),
+  br: P.map(p => a.bearing(59.91, 10.75, p[0], p[1])) }}));
+"""], capture_output=True, text=True, check=True).stdout)
+    php = json.loads(subprocess.run(["php", "-r", f"""
+require {json.dumps(str(ANGLE_PHP))};
+$L = json_decode({json.dumps(json.dumps(LOCATORS))}, true); $P = json_decode({json.dumps(json.dumps(pts))}, true);
+echo json_encode(['ll' => array_map('locator_to_latlon', $L), 'loc' => array_map(fn($p) => to_locator($p[0], $p[1]), $P),
+  'br' => array_map(fn($p) => bearing(59.91, 10.75, $p[0], $p[1]), $P)]);
+"""], capture_output=True, text=True, check=True, env={"RADIOVAER_ANGLE_TEST": "1", "PATH": "/usr/bin:/bin"}).stdout)
+    close(js, php)
+    assert js["loc"][0] == "JO59jv"
+    lat, lon = js["ll"][1]
+    assert abs(lat - 59.9375) < 1e-6 and abs(lon - 10.7917) < 1e-3
+    assert js["ll"][2] is not None and js["ll"][4] is not None
+    assert 285 < js["br"][3] < 300   # Oslo → New York går mot vest-nordvest
+
+
+def test_invalid_locators_rejected():
+    out = json.loads(subprocess.run(["node", "-e", f"""
+const a = require({json.dumps(str(ANGLE_JS))});
+process.stdout.write(JSON.stringify(["", "JO5", "SS00", "JO59yy", "JO59jw1", "59.9,10.7"].map(a.locatorToLatLon)));
+"""], capture_output=True, text=True, check=True).stdout)
+    assert out == [None] * 6

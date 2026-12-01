@@ -25,16 +25,50 @@
     if (keep && sel.querySelector('option[value="' + keep + '"]')) sel.value = keep;
   }
 
+  // Ditt sted: lokatoren i feltet, ellers stedet øverst på siden.
+  function origin() {
+    var v = $("angFrom").value.trim(), pl = app().place || { name: "Oslo", lat: 59.91, lon: 10.75 };
+    if (!v) return { name: pl.name, lat: pl.lat, lon: pl.lon };
+    var q = A.locatorToLatLon(v);
+    return q ? { name: v.toUpperCase(), lat: q[0], lon: q[1] } : null;
+  }
+
+  // Med motstasjonens lokator regnes avstand og asimut ut og vises i feltene (låst).
+  function syncTarget(p) {
+    var to = $("angTo").value.trim(), q = to ? A.locatorToLatLon(to) : null, km = $("angKm"), az = $("angAz");
+    var locked = !!(q && p);
+    if (locked) {
+      km.value = nb(A.distanceKm(p.lat, p.lon, q[0], q[1]), 0);
+      az.value = nb(A.bearing(p.lat, p.lon, q[0], q[1]), 0);
+    } else if (km.disabled) { km.value = ""; az.value = ""; }
+    km.disabled = az.disabled = locked;
+    return { bad: !!to && !q };
+  }
+
   function run() {
-    var out = $("angOut"), km = num($("angKm").value), mhz = num($("angMhz").value), az = num($("angAz").value);
-    if (km == null || km < 10 || km > 20000) { out.innerHTML = '<p class="src warn">Skriv inn en avstand mellom 10 og 20 000 km.</p>'; return; }
-    if (mhz == null || mhz < 0.5 || mhz > 60) { out.innerHTML = '<p class="src warn">Skriv inn en frekvens mellom 0,5 og 60 MHz.</p>'; return; }
-    var s = app(), p = s.place || { name: "Oslo", lat: 59.91, lon: 10.75 }, now = Date.now(), tv = $("angTime").value;
+    var out = $("angOut"), p = origin();
+    if (!p) { out.innerHTML = '<p class="src warn">Ditt sted må være en lokator med 4, 6 eller 8 tegn, f.eks. JO59 eller JO59jw.</p>'; return; }
+    $("angFrom").placeholder = A.toLocator(p.lat, p.lon);
+    if (syncTarget(p).bad) { out.innerHTML = '<p class="src warn">Motstasjonen må være en lokator med 4, 6 eller 8 tegn, f.eks. JO49 eller JO49hx.</p>'; return; }
+    var kmS = $("angKm").value.trim(), mhzS = $("angMhz").value.trim(), azS = $("angAz").value.trim();
+    if (!kmS || !mhzS) { out.innerHTML = '<p class="src">Fyll inn motstasjonens lokator eller avstanden, og frekvensen.</p>'; return; }
+    var km = num(kmS), mhz = num(mhzS), az = azS ? num(azS) : null;
+    if (km == null || km < 10 || km > 20000) { out.innerHTML = '<p class="src warn">Avstanden må være mellom 10 og 20 000 km.</p>'; return; }
+    if (mhz == null || mhz < 0.5 || mhz > 60) { out.innerHTML = '<p class="src warn">Frekvensen må være mellom 0,5 og 60 MHz.</p>'; return; }
+    if (azS && (az == null || az < 0 || az > 360)) { out.innerHTML = '<p class="src warn">Asimut må være mellom 0 og 360°.</p>'; return; }
+    var s = app(), now = Date.now(), tv = $("angTime").value;
     var r = A.takeoff({
       lat: p.lat, lon: p.lon, az: az, km: km, mhz: mhz, t: tv === "now" ? now : +tv, now: now,
       live: s.live || { sfi: 140, kp_now: 2, kp_series: [] }, stations: s.ionosondes && s.ionosondes.stations
     });
     out.innerHTML = render(r, p, az);
+  }
+
+  function apiUrl(r, p, az) {
+    var to = $("angTo").value.trim(), from = $("angFrom").value.trim();
+    var q = "api/v1/angle.php?" + (from ? "locator=" + encodeURIComponent(from.toUpperCase()) : "lat=" + p.lat.toFixed(2) + "&lon=" + p.lon.toFixed(2));
+    q += to ? "&to=" + encodeURIComponent(to.toUpperCase()) : "&km=" + encodeURIComponent(r.km) + (az != null ? "&az=" + az : "");
+    return q + "&mhz=" + encodeURIComponent(r.mhz);
   }
 
   function render(r, p, az) {
@@ -62,8 +96,7 @@
     html += '<p class="src">Lag over ' + (az != null ? "midtpunktet (" + nb(r.reflection_point.lat, 1) + ", " + nb(r.reflection_point.lon, 1) + ")" : esc(p.name)) +
       " " + esc(hourLabel(Date.parse(r.time))) + ": " + lay + "." +
       (r.ionosondes.length ? " foF2 justert mot ionosonder (" + r.ionosondes.join(", ") + ")" + (r.hmf2_measured ? ", F2-toppen målt." : ".") : " Ingen ferske ionosonder i nærheten, så foF2 og høyden er modellverdier.") +
-      ' Samme utregning i API-et: <a href="api/v1/angle.php?km=' + encodeURIComponent(r.km) + "&amp;mhz=" + encodeURIComponent(r.mhz) +
-      "&amp;lat=" + p.lat.toFixed(2) + "&amp;lon=" + p.lon.toFixed(2) + (az != null ? "&amp;az=" + az : "") + '">angle.php</a>.</p>';
+      ' Samme utregning i API-et: <a href="' + esc(apiUrl(r, p, az)) + '">angle.php</a>.</p>';
     return html;
   }
 
@@ -71,7 +104,7 @@
     if (!A || !$("angForm")) return;
     fillTimes();
     $("angForm").addEventListener("submit", function (e) { e.preventDefault(); run(); });
-    ["angKm", "angMhz", "angAz", "angTime"].forEach(function (id) { $(id).addEventListener("change", run); });
+    ["angFrom", "angTo", "angKm", "angMhz", "angAz", "angTime"].forEach(function (id) { $(id).addEventListener("change", run); });
     document.addEventListener("radiovaer:data", function () { fillTimes(); run(); });
     run();
   }

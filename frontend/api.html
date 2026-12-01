@@ -175,15 +175,18 @@ for step in d["forecast"][:12]:
     <div class="scroll"><table>
       <thead><tr><th>Parameter</th><th>Betydning</th></tr></thead>
       <tbody>
-        <tr><td><code>km</code></td><td>Avstand til motstasjonen, 10–20000 km. Påkrevd.</td></tr>
+        <tr><td><code>km</code></td><td>Avstand til motstasjonen, 10–20000 km. Påkrevd, med mindre <code>to</code> er oppgitt.</td></tr>
         <tr><td><code>mhz</code></td><td>Frekvens i MHz, 0,5–60 (komma eller punktum). Påkrevd.</td></tr>
         <tr><td><code>lat</code>, <code>lon</code></td><td>Ditt sted i grader. Valgfritt, standard Oslo.</td></tr>
-        <tr><td><code>az</code></td><td>Retning mot motstasjonen i grader fra nord. Valgfritt; da brukes midtpunktet på stien som refleksjonspunkt, ellers stedet ditt.</td></tr>
+        <tr><td><code>locator</code></td><td>Ditt sted som Maidenhead-lokator med 4, 6 eller 8 tegn (for eksempel <code>JO59jw</code>), i stedet for <code>lat</code>/<code>lon</code>. Midten av ruta brukes.</td></tr>
+        <tr><td><code>to</code></td><td>Motstasjonens lokator. Da regnes avstand og asimut ut langs storsirkelen, så <code>km</code> og <code>az</code> kan sløyfes (oppgitte verdier vinner).</td></tr>
+        <tr><td><code>az</code></td><td>Asimut mot motstasjonen i grader fra nord. Valgfritt; da brukes midtpunktet på stien som refleksjonspunkt, ellers stedet ditt.</td></tr>
         <tr><td><code>time</code></td><td>Tidspunkt i ISO-format (for eksempel <code>2026-12-01T20:00Z</code>), innen ±72 timer. Valgfritt, standard nå.</td></tr>
       </tbody>
     </table></div>
-<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>angle.php?km=418&amp;mhz=1.853"</code></pre>
-    <p>Svaret har <code>layers</code> (navn, kritisk frekvens <code>fo</code>, høyde <code>hm</code> og halvtykkelse <code>ym</code> i km), og <code>modes</code> med én rad per lag og antall hopp: <code>status</code> (<code>ok</code>, <code>screened</code> når et lavere lag stenger, eller <code>penetrates</code> når frekvensen går gjennom), <code>elevation</code> i grader, refleksjonshøyden (virtuell og reell) og MUF for hoppet. <code>best</code> er den beste moden, eller <code>null</code> når ingen går. Ugyldige parametre gir HTTP 400 med <code>{"api_version": 1, "error": "…"}</code>.</p>
+<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>angle.php?km=418&amp;mhz=1.853"
+curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>angle.php?locator=JO59jw&amp;to=JO49hx&amp;mhz=1.853"</code></pre>
+    <p>Svaret har <code>from</code> (ditt sted med lokator), <code>az</code>, <code>to</code> når motstasjonens lokator er oppgitt, <code>layers</code> (navn, kritisk frekvens <code>fo</code>, høyde <code>hm</code> og halvtykkelse <code>ym</code> i km), og <code>modes</code> med én rad per lag og antall hopp: <code>status</code> (<code>ok</code>, <code>screened</code> når et lavere lag stenger, eller <code>penetrates</code> når frekvensen går gjennom), <code>elevation</code> i grader, refleksjonshøyden (virtuell og reell) og MUF for hoppet. <code>best</code> er den beste moden, eller <code>null</code> når ingen går. Ugyldige parametre gir HTTP 400 med <code>{"api_version": 1, "error": "…"}</code>.</p>
   </section>
 
   <section>
