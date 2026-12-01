@@ -539,3 +539,108 @@ def forecast(
             "paths": paths,
         })
     return out
+
+
+# ---------- Justering mot WSPR-spotter siste time ----------
+
+# Celler fra `wsprnow.py` inntil så langt fra stedet teller, mer jo nærmere.
+WSPR_RADIUS_KM = 500.0
+WSPR_SCALE_KM = 250.0
+# Så mange stasjoner (vektet etter avstand) med spotter på en avstand før
+# båndet regnes som åpent der.
+WSPR_OPEN_MIN = 2.0
+# Så mange aktive stasjoner (vektet) på båndet uten én eneste spot på en avstand
+# før den avstanden regnes som stengt. Bare for Europa og DX: på nær-avstand er
+# det for få mottakere til at stillhet betyr noe.
+WSPR_ACTIVE_MIN = 4.0
+WSPR_CLOSED_PATHS = ("eu", "dx")
+# Justeringen gjelder fullt ut nå og klinger av mot modellen med denne tidskonstanten.
+WSPR_TAU_H = 2.0
+WSPR_MAX_AGE_H = 2.0
+
+
+def wspr_nowcast(lat: float, lon: float, cells: list[dict]) -> dict:
+    """Hva WSPR-spottene rundt stedet sier om hvert bånd og hver avstand.
+
+    Svarer med {avstand: {bånd: {"st", "act", "snr", "obs"}}}, der `obs` er
+    den observerte ratingen (1–3 når båndet går, 0 når det er stille tross
+    aktivitet) eller None når spottene ikke sier noe sikkert.
+    """
+    acc: dict[str, dict] = {}
+    for c in cells:
+        d = distance_km(lat, lon, c["lat"], c["lon"])
+        if d > WSPR_RADIUS_KM:
+            continue
+        w = 1 / (1 + (d / WSPR_SCALE_KM) ** 2)
+        for p in PATHS:
+            a = acc.setdefault(p.id, {}).setdefault(c["band"], {"st": 0.0, "act": 0.0, "raw": 0, "snr": 0.0})
+            a["act"] += w * c["act"]
+            s = c.get(p.id)
+            if s:
+                a["st"] += w * s[0]
+                a["raw"] += s[0]
+                a["snr"] += w * s[0] * s[1]
+    out: dict[str, dict] = {}
+    for pid, bands in acc.items():
+        for band, a in bands.items():
+            snr = a["snr"] / a["st"] if a["st"] > 0 else None
+            obs = None
+            if a["st"] >= WSPR_OPEN_MIN:
+                obs = max(1, snr_rate(snr))
+            elif pid in WSPR_CLOSED_PATHS and a["raw"] == 0 and a["act"] >= WSPR_ACTIVE_MIN:
+                obs = 0
+            out.setdefault(pid, {})[band] = {"st": round(a["st"], 2), "act": round(a["act"], 2),
+                                            "snr": None if snr is None else round(snr, 1), "obs": obs}
+    return out
+
+
+def wspr_target(model_rating: int, obs: int) -> int:
+    """Ratingen nå når WSPR har sagt sitt.
+
+    WSPR-stasjoner sender med noen få watt og enkle antenner, og bare spotter som
+    kom gjennom telles, så målingene flytter ratingen høyst ett trinn: et bånd som
+    går kan ikke være stengt, og et bånd som er stille tross aktivitet kan være
+    høyst svakt (med 100 W og bedre antenne kan det likevel gå litt).
+    """
+    if obs == 0:
+        return min(model_rating, 1)
+    return max(1, _clamp(obs, model_rating - 1, model_rating + 1))
+
+
+def _round_away(x: float) -> int:
+    return int(math.floor(abs(x) + 0.5)) * (1 if x >= 0 else -1)
+
+
+def apply_wspr(hours: list[dict], obs: dict, obs_time: datetime) -> list[dict]:
+    """Flytter ratingen mot det WSPR viser nå, og lar justeringen klinge av.
+
+    Forskjellen mellom observert og modellert rating i første steg legges til de
+    neste stegene, ganget med exp(−timer / WSPR_TAU_H) og avrundet. Slik følger
+    prognosen fortsatt modellens døgnrytme (et bånd som stenger, stenger), bare
+    forskjøvet mot det som faktisk skjer. Endrede bånd får "wspr": endringen.
+    """
+    if not hours or not obs:
+        return hours
+    t0 = datetime.fromisoformat(hours[0]["time"].replace("Z", "+00:00"))
+    if abs((t0 - obs_time).total_seconds()) > WSPR_MAX_AGE_H * 3600:
+        return hours
+    for pid, bands in obs.items():
+        for band, o in bands.items():
+            if o["obs"] is None:
+                continue
+            delta = wspr_target(hours[0]["paths"][pid]["bands"][band]["rating"], o["obs"]) \
+                - hours[0]["paths"][pid]["bands"][band]["rating"]
+            if delta == 0:
+                continue
+            for h in hours:
+                t = datetime.fromisoformat(h["time"].replace("Z", "+00:00"))
+                ahead = max(0.0, (t - obs_time).total_seconds() / 3600)
+                d = _round_away(delta * math.exp(-ahead / WSPR_TAU_H))
+                if d == 0:
+                    break
+                old = h["paths"][pid]["bands"][band]
+                r = int(_clamp(old["rating"] + d, 0, 3))
+                if r != old["rating"]:
+                    h["paths"][pid]["bands"][band] = {"rating": r, "es": old["es"] and r > 0,
+                                                      "wspr": r - old["rating"]}
+    return hours
