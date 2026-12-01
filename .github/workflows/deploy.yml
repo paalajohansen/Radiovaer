@@ -131,6 +131,15 @@ jobs:
           if [ -s "$RUNNER_TEMP/validation.json" ]; then PREV="$RUNNER_TEMP/validation.json"; fi
           python -m radiovaer.validate ../frontend/data "$PREV"
 
+      # Lese-API-et: den samme prognosen som siden viser, ferdig utregnet som JSON for
+      # et rutenett over kloden og noen faste steder (se frontend/api.html).
+      - name: Bygg lese-API
+        if: steps.data.outcome == 'success'
+        id: api
+        continue-on-error: true
+        working-directory: backend
+        run: python -m radiovaer.api_build ../frontend/data ../frontend/api/v1
+
       - name: Last opp med FTP
         if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ftp'
         env:
@@ -144,13 +153,15 @@ jobs:
           if [ "${{ steps.data.outcome }}" != "success" ]; then EXCLUDE="--exclude ^data/"
           elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXCLUDE="--exclude ^data/voacap/"; fi
           if [ ! -f frontend/data/validation.json ]; then EXCLUDE="$EXCLUDE --exclude ^data/validation.json$"; fi
+          # Uten nytt lese-API beholder serveren de forrige API-filene (men ikke filer som ligger i repoet).
+          if [ "${{ steps.api.outcome }}" != "success" ]; then EXCLUDE="$EXCLUDE --exclude ^api/v1/forecast/ --exclude ^api/v1/places/ --exclude ^api/v1/index.json$ --exclude ^api/v1/spaceweather.json$"; fi
           lftp -c "
             set ftp:ssl-allow yes
             set ssl:verify-certificate $VERIFY
             set net:max-retries 3
             open --env-password -u \"$LOGIN\" -p $FTP_PORT \"$HOST\"
             mkdir -p -f \"$DIR\"
-            mirror --reverse --delete --verbose $EXCLUDE frontend/ \"$DIR\"
+            mirror --reverse --delete --parallel=8 --verbose $EXCLUDE frontend/ \"$DIR\"
           "
 
       - name: Sett opp SSH
@@ -173,5 +184,6 @@ jobs:
           if [ "${{ steps.data.outcome }}" != "success" ]; then EXTRA="--exclude data/"
           elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXTRA="--exclude data/voacap/"; fi
           if [ ! -f frontend/data/validation.json ]; then EXTRA="$EXTRA --exclude data/validation.json"; fi
+          if [ "${{ steps.api.outcome }}" != "success" ]; then EXTRA="$EXTRA --exclude /api/v1/forecast/ --exclude /api/v1/places/ --exclude /api/v1/index.json --exclude /api/v1/spaceweather.json"; fi
           $SSH "$LOGIN@$HOST" "mkdir -p \"$DIR\""
           rsync -rltz --delete $EXTRA -e "$SSH" frontend/ "$LOGIN@$HOST:$DIR/"

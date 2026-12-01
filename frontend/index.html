@@ -211,6 +211,10 @@ table.raw small { color: var(--muted); }
     <p>Sporadisk E følges også direkte: hver time hentes WSPR-spotter på 12, 10 og 6 m mellom 700 og 2300 km fra siste time (via <a href="https://wspr.live/">wspr.live</a>), og midtpunktet på hver forbindelse er der signalet reflekteres. Ligger et slikt midtpunkt inntil 500 km fra et av refleksjonspunktene for Europa-avstanden, vises båndet som godt i timen etter og svakt timen deretter. Spotter på 6 m åpner også 12 og 10 m, siden en Es-sky som reflekterer 6 m også reflekterer de lavere båndene.</p>
     <p>Hver time sjekkes prognosen for timen før mot spotter fra <a href="https://wspr.live/">WSPR</a> (WSPRnet-data via wspr.live). Spottene grupperes etter senderens lokator, bånd og avstand, SNR regnes om til dB-Hz ved 100 W, og den målte ratingen sammenlignes med det modellen sa for samme sted og time. WSPR hører signaler ned til omtrent −28 dB, og bare spotter som kom gjennom telles, så svake åpninger ser litt bedre ut i målingene enn de er. Resultatene brukes til å justere tersklene og dempningen i modellen.</p>
   </section>
+
+  <footer class="notes">
+    <p><a href="api.html">Lese-API</a>: hent prognosen, båndratingene og romværet som JSON til egne skript og nettsider. Forklaring og eksempler med curl og JavaScript.</p>
+  </footer>
 </div>
 
 <script src="model.js"></script>

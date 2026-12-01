@@ -3,3 +3,6 @@ __pycache__/
 .pytest_cache/
 .venv/
 frontend/data/
+frontend/api/v1/*.json
+frontend/api/v1/forecast/
+frontend/api/v1/places/

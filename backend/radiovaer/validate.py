@@ -91,6 +91,17 @@ def load_voacap_rows(data_dir: Path) -> tuple[list[dict], dict | None]:
     return rows, meta
 
 
+def voacap_rows_around(lat: float, rows: list[dict]) -> list[dict]:
+    """De to breddegradsradene rundt `lat` (eller én ved kanten), slik `model.voacap_at` vil ha dem."""
+    rows = sorted(rows, key=lambda r: r["lat"])
+    if lat <= rows[0]["lat"]:
+        return [rows[0]]
+    if lat >= rows[-1]["lat"]:
+        return [rows[-1]]
+    hi = next(k for k, r in enumerate(rows) if r["lat"] >= lat)
+    return [rows[hi]] if rows[hi]["lat"] == lat else [rows[hi - 1], rows[hi]]
+
+
 def kp_function(indices: dict):
     series = sorted((datetime.fromisoformat(s["time"].replace("Z", "+00:00")), s["kp"])
                     for s in indices.get("kp_series", []))
@@ -117,7 +128,7 @@ def compare(groups: list[dict], hour: datetime, indices: dict, stations: list[di
     for g in groups:
         f = cache.get(g["loc"])
         if f is None:
-            vc = model.voacap_at(g["lat"], g["lon"], rows) if rows else None
+            vc = model.voacap_at(g["lat"], g["lon"], voacap_rows_around(g["lat"], rows)) if rows else None
             corr = model.nowcast_paths(g["lat"], g["lon"], hour + timedelta(minutes=30), stations, sfi, kp_at)
             f = cache[g["loc"]] = model.forecast(
                 g["lat"], g["lon"], hour, 1, sfi, kp_at, {p: c["factor"] for p, c in corr.items()},
