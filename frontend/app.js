@@ -22,6 +22,7 @@
     path: "dx", live: null, data: null,
     voacap: { meta: null, rows: {} }
   };
+  window.RadiovaerApp = { state: state };  // leses av angle-ui.js
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
@@ -98,6 +99,7 @@
       raw: { now: now, kpAt: kpAt, events: events, vc: vc, vsfi: vsfi }
     };
     render();
+    try { document.dispatchEvent(new Event("radiovaer:data")); } catch (e) {}
   }
 
   // ---------- VOACAP-tabeller ----------
