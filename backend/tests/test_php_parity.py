@@ -1,0 +1,213 @@
+"""Sjekker at modellen i PHP (frontend/api/v1/lib/model.php) regner likt som Python-modellen."""
+
+import json
+import shutil
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from radiovaer import es, model
+from radiovaer.ionosondes import parse_stations
+from tests.test_wsprnow import NOW as WSPR_TIME, cells as wspr_cells
+
+RUNNER = Path(__file__).parent / "php" / "run_forecast.php"
+FX = Path(__file__).parent / "fixtures"
+
+pytestmark = pytest.mark.skipif(shutil.which("php") is None, reason="php er ikke installert")
+
+
+def _iso(t: datetime) -> str:
+    return t.isoformat().replace("+00:00", "Z")
+
+
+def run_php(job: dict) -> dict:
+    res = subprocess.run(["php", str(RUNNER)], input=json.dumps(job), capture_output=True, text=True, check=True)
+    return json.loads(res.stdout)
+
+
+def python(job: dict) -> dict:
+    start = datetime.fromisoformat(job["start"].replace("Z", "+00:00"))
+    kp_at = model.kp_with_estimate(lambda _t: job["kp"], job.get("est"))
+    out = {}
+    corr = job.get("corr", 1.0)
+    if "stations" in job:
+        nc = model.nowcast_paths(job["lat"], job["lon"], start, job["stations"], job["sfi"], kp_at)
+        corr = {k: v["factor"] for k, v in nc.items()}
+        out["nc"] = nc
+    vc = model.voacap_at(job["lat"], job["lon"], job["rows"]) if "rows" in job else None
+    fc = model.forecast(job["lat"], job["lon"], start, job["hours"], job["sfi"], kp_at, correction=corr,
+                        voacap=vc, voacap_sfi=job.get("vsfi"), events=job.get("events"),
+                        measured=job.get("measured", []))
+    if "wspr" in job:
+        wn = model.wspr_nowcast(job["lat"], job["lon"], job["wspr"])
+        fc = model.apply_wspr(fc, wn, datetime.fromisoformat(job["wspr_time"].replace("Z", "+00:00")))
+        out["wn"] = wn
+    out["fc"] = fc
+    return out
+
+
+def compare(job: dict) -> None:
+    py, php = python(job), run_php(job)
+    if "nc" in py:
+        for pid in py["nc"]:
+            assert abs(php["nc"][pid]["factor"] - py["nc"][pid]["factor"]) < 0.0015, pid
+            assert [s["code"] for s in php["nc"][pid]["stations"]] == [s["code"] for s in py["nc"][pid]["stations"]]
+    if "wn" in py:
+        assert php["wn"] == json.loads(json.dumps(py["wn"]))
+    assert len(py["fc"]) == len(php["fc"])
+    for a, b in zip(py["fc"], php["fc"]):
+        assert a["time"] == b["time"] and a["kp"] == b["kp"]
+        assert abs(a["fof2"] - b["fof2"]) < 0.011
+        for pid, pa in a["paths"].items():
+            pb = b["paths"][pid]
+            assert abs(pa["muf"] - pb["muf"]) < 0.02 and abs(pa["luf"] - pb["luf"]) < 0.02, (a["time"], pid)
+            assert pa["bands"] == pb["bands"], (job["lat"], job["lon"], a["time"], pid)
+
+
+ROWS = None
+
+
+def rows():
+    global ROWS
+    ROWS = ROWS or [json.loads((FX / f"voacap_lat{lat}.json").read_text()) for lat in (55, 60)]
+    return ROWS
+
+
+@pytest.mark.parametrize("lat,lon,start,sfi,kp", [
+    (59.91, 10.75, "2026-10-11T00:00:00Z", 145, 2),
+    (69.65, 18.96, "2026-01-15T06:00:00Z", 180, 6),
+    (60.39, 5.32, "2026-06-20T03:00:00Z", 75, 1),
+    (-33.87, 151.21, "2026-12-21T12:00:00Z", 120, 4),
+])
+def test_simple_model(lat, lon, start, sfi, kp):
+    compare({"lat": lat, "lon": lon, "start": start, "hours": 48, "sfi": sfi, "kp": kp})
+
+
+@pytest.mark.parametrize("lat,lon,kp,corr,measured", [
+    (59.91, 10.75, 1, 1.0, []), (58.0, 22.0, 7, 0.75, ["nvis"]),
+    (55.0, 3.0, 4, 1.3, ["nvis", "eu"]), (68.0, 20.0, 7, 0.9, []),
+])
+def test_voacap(lat, lon, kp, corr, measured):
+    compare({"lat": lat, "lon": lon, "start": "2026-10-11T00:00:00Z", "hours": 30, "sfi": 130, "kp": kp,
+             "corr": corr, "rows": rows(), "measured": measured})
+
+
+@pytest.mark.parametrize("lat,lon", [(59.91, 10.75), (69.65, 18.96), (52.5, 13.4)])
+def test_events_and_kp_estimate(lat, lon):
+    base = {"lat": lat, "lon": lon, "start": "2026-10-12T09:00:00Z", "hours": 30, "sfi": 150, "kp": 3,
+            "est": {"time": "2026-10-12T09:20:00Z", "kp": 6.33}, "events": {"xray": 3e-5, "protons": 250.0}}
+    compare(base)
+    compare({**base, "rows": rows(), "vsfi": 140})
+
+
+@pytest.mark.parametrize("lat,lon", [(59.91, 10.75), (69.65, 18.96), (52.52, 13.4)])
+def test_ionosonde_nowcast(lat, lon):
+    now = datetime(2026, 10, 11, 5, 0, tzinfo=timezone.utc)
+    stations = parse_stations(json.loads((FX / "kc2g_stations.json").read_text()), now)
+    stations += [
+        {"code": "X1", "name": "X1", "lat": 50.0, "lon": 4.6, "cs": 80, "time": "2026-10-11T04:45:00Z", "fof2": 5.1},
+        {"code": "X2", "name": "X2", "lat": 37.9, "lon": 23.6, "cs": -1, "time": "2026-10-11T04:15:00", "fof2": 6.4},
+    ]
+    compare({"lat": lat, "lon": lon, "start": _iso(now), "hours": 12, "sfi": 145, "kp": 2,
+             "stations": stations, "rows": rows(), "vsfi": 140, "measured": ["nvis"]})
+
+
+@pytest.mark.parametrize("lat,lon", [(59.9, 10.7), (57.5, 15.0), (40.4, -3.7)])
+def test_observed_es(lat, lon):
+    cells = es.cells(json.loads((FX / "wspr_es.json").read_text()))
+    job = {"lat": lat, "lon": lon, "start": "2026-10-12T11:00:00Z", "hours": 4, "sfi": 90, "kp": 2,
+           "events": {"xray": None, "protons": None, "es": cells}}
+    if lat > 50:
+        job.update(rows=rows(), vsfi=110)
+    compare(job)
+
+
+def test_wspr_correction():
+    compare({"lat": 59.91, "lon": 10.75, "start": "2026-12-01T18:00:00Z", "hours": 8, "sfi": 150, "kp": 2,
+             "rows": rows(), "vsfi": 140, "wspr": wspr_cells(), "wspr_time": _iso(WSPR_TIME)})
+
+
+def test_wspr_query_and_cells_match_python():
+    from datetime import timedelta
+
+    from radiovaer import wsprnow
+    from tests.test_wsprnow import RAW
+
+    until = WSPR_TIME
+    since = until - timedelta(minutes=wsprnow.WINDOW_MIN)
+    job = {"since": int(since.timestamp()), "until": int(until.timestamp()), "raw": RAW}
+    res = subprocess.run(["php", str(RUNNER.parent / "run_wspr.php")], input=json.dumps(job),
+                         capture_output=True, text=True, check=True)
+    php = json.loads(res.stdout)
+    assert php["query"] == wsprnow.query(since, until)
+    assert php["cells"] == wsprnow.cells(RAW)
+
+
+def test_forecast_endpoint_matches_python(tmp_path):
+    """Hele forecast.php mot samme regnestykke i Python, med testdata i en kopi av nettstedet."""
+    import os
+    import socket
+    import time
+    import urllib.request
+    from datetime import timedelta
+
+    from radiovaer import validate
+
+    site = tmp_path / "site"
+    shutil.copytree(Path(__file__).resolve().parents[2] / "frontend" / "api", site / "api")
+    data = site / "data"
+    (data / "voacap").mkdir(parents=True)
+    for lat in (55, 60):
+        shutil.copy(FX / f"voacap_lat{lat}.json", data / "voacap" / f"lat{lat}.json")
+    (data / "voacap" / "meta.json").write_text(json.dumps({"lats": [55, 60], "ssn": 90, "generated_at": "x"}))
+    now = datetime.now(timezone.utc)
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    indices = {"sfi": 150.0, "kp_now": 2.33, "ssn": 120,
+               "kp_series": [{"time": _iso(hour + timedelta(hours=3 * k)), "kp": 2 + k} for k in range(4)],
+               "kp_estimate": {"time": _iso(now), "kp": 3.0},
+               "xray": {"flux": 2e-6}, "protons": {"flux": 0.5}, "es": None}
+    (data / "indices.json").write_text(json.dumps(indices))
+    stations = [{"code": "JR055", "name": "Juliusruh", "lat": 54.6, "lon": 13.4, "cs": 90,
+                 "time": _iso(now - timedelta(minutes=20)), "fof2": 4.1}]
+    (data / "ionosondes.json").write_text(json.dumps({"stations": stations}))
+    wspr = {"time": _iso(now - timedelta(minutes=10)), "window_min": 60, "cells": wspr_cells()}
+    (data / "wspr.json").write_text(json.dumps(wspr))
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    proc = subprocess.Popen(["php", "-S", f"127.0.0.1:{port}", "-t", str(site)],
+                            env={**os.environ, "RADIOVAER_NO_LIVE_WSPR": "1"},
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        url = f"http://127.0.0.1:{port}/api/v1/forecast.php?lat=59.91&lon=10.75&hours=24"
+        for _ in range(50):
+            try:
+                body = urllib.request.urlopen(url, timeout=10).read()
+                break
+            except OSError:
+                time.sleep(0.1)
+        php = json.loads(body)
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/forecast.php?lat=95&lon=0", timeout=10)
+    finally:
+        proc.terminate()
+
+    lat, lon = 59.91, 10.75
+    kp_at = validate.kp_function(indices)
+    nc = model.nowcast_paths(lat, lon, now, stations, 150.0, kp_at)
+    rows_ = [json.loads((FX / f"voacap_lat{x}.json").read_text()) for x in (55, 60)]
+    fc = model.forecast(lat, lon, now, 24, 150.0, kp_at, {p: c["factor"] for p, c in nc.items()},
+                        voacap=model.voacap_at(lat, lon, rows_), voacap_sfi=model.sfi_from_ssn(90),
+                        events={"xray": 2e-6, "protons": 0.5}, measured=[p for p, c in nc.items() if c["stations"]])
+    fc = model.apply_wspr(fc, model.wspr_nowcast(lat, lon, wspr["cells"]),
+                          datetime.fromisoformat(wspr["time"].replace("Z", "+00:00")))
+    assert php["wspr"]["source"] == "hourly" and php["voacap"] is True
+    assert abs(php["nowcast"]["nvis"]["factor"] - nc["nvis"]["factor"]) < 0.002
+    assert len(php["hours"]) == 24
+    for a, b in zip(fc, php["hours"]):
+        assert a["time"] == b["time"] and a["kp"] == b["kp"]
+        for pid in a["paths"]:
+            assert a["paths"][pid]["bands"] == b["paths"][pid]["bands"], (a["time"], pid)

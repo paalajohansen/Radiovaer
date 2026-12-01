@@ -96,10 +96,30 @@
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
       locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc, voacap: !!vc,
-      hours: hours, wspr: wn,
+      hours: hours, wspr: wn, wsprTime: ws ? ws.time : null, server: false,
       raw: { now: now, kpAt: kpAt, events: events, vc: vc, vsfi: vsfi }
     };
     render();
+    fetchServerForecast(p, state.data);
+  }
+
+  // Prognosen regnes også på serveren (api/v1/forecast.php), med WSPR-spotter som er
+  // høyst 10 minutter gamle. Svarer den, erstatter den utregningen i nettleseren;
+  // ellers blir nettleserens prognose stående.
+  function fetchServerForecast(place, local) {
+    var url = "api/v1/forecast.php?lat=" + place.lat.toFixed(4) + "&lon=" + place.lon.toFixed(4) + "&hours=" + HOURS;
+    fetch(url).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (f) {
+      if (state.place !== place || state.data !== local || !f.hours || f.hours.length !== local.hours.length) return;
+      local.hours = f.hours;
+      local.nowcast = f.nowcast;
+      local.wspr = f.wspr ? f.wspr.obs : null;
+      local.wsprTime = f.wspr ? f.wspr.time : null;
+      local.server = true;
+      render();
+    }).catch(function () { /* nettleserens prognose gjelder */ });
   }
 
   // ---------- VOACAP-tabeller ----------
@@ -223,7 +243,8 @@
     var m = state.voacap.meta, el = $("model");
     if (state.data.voacap) {
       var month = new Intl.DateTimeFormat("nb-NO", { month: "long" }).format(new Date(Date.UTC(m.year, m.month - 1, 15)));
-      el.textContent = "Prognose fra VOACAP (median for " + month + ", solflekktall " + m.ssn + "), justert for Kp og målt foF2.";
+      el.textContent = "Prognose fra VOACAP (median for " + month + ", solflekktall " + m.ssn + "), justert for Kp, målt foF2 og WSPR-spotter" +
+        (state.data.server ? ", regnet på serveren." : ".");
       el.className = "src";
     } else {
       el.textContent = m ? "Henter VOACAP-tabeller …" : "VOACAP-tabellene mangler, så prognosen bruker den enkle modellen.";
@@ -275,7 +296,7 @@
 
   // Det WSPR-spottene rundt stedet sier per avstand: bånd som går (med SNR) og bånd som er stille.
   function wsprSeen(wn) {
-    if (!state.wspr) return "ingen data";
+    if (!state.data.wsprTime) return "ingen data";
     if (!wn || !Object.keys(wn).length) return "ingen WSPR-stasjoner inntil " + M.WSPR_RADIUS_KM + " km";
     return M.PATHS.map(function (pp) {
       var bs = wn[pp.id] || {}, open = [], quiet = [];
@@ -286,7 +307,7 @@
         else quiet.push(bandLabel(b.name));
       });
       return SHORT[pp.id] + ": " + (open.length ? open.join(", ") : "ingen") + (quiet.length ? " · stille: " + quiet.join(", ") : "");
-    }).join(" · ") + " <small>åpne bånd med SNR i dB-Hz ved 100 W, hentet " + esc(state.wspr.time.slice(11, 16)) + " UTC</small>";
+    }).join(" · ") + " <small>åpne bånd med SNR i dB-Hz ved 100 W, hentet " + esc(state.data.wsprTime.slice(11, 16)) + " UTC</small>";
   }
 
   function renderRaw() {
