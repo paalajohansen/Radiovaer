@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lese-API · Radiovær</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root {
+  --bg: #eef2f3; --surface: #ffffff; --ink: #13222c; --muted: #5a6b75; --line: #d3dcdf;
+  --accent: #c2571a; --code: #f5f7f8; --focus: #c2571a;
+  --f-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1a20; --surface: #16242c; --ink: #e2ebee; --muted: #93a6ae; --line: #2a3b44;
+          --accent: #f08a4b; --code: #0f1a20; --focus: #f08a4b; color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--f-body); font-size: 15px; line-height: 1.55; }
+.wrap { max-width: 860px; margin: 0 auto; padding: 20px 16px 56px; display: grid; gap: 18px; }
+h1, h2, h3 { font-family: var(--f-display); font-weight: 600; letter-spacing: 0.01em; margin: 0; }
+h1 { font-size: 2.4rem; line-height: 1; }
+h2 { font-size: 1.5rem; margin-top: 8px; }
+h3 { font-size: 1.15rem; }
+p { margin: 0; }
+a { color: var(--accent); }
+.lead { color: var(--muted); }
+section { display: grid; gap: 10px; }
+code, pre { font-family: var(--f-mono); font-size: 0.85rem; }
+:not(pre) > code { background: var(--code); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+pre { margin: 0; background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; overflow-x: auto; line-height: 1.45; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+th, td { text-align: left; vertical-align: top; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; white-space: nowrap; }
+tr:last-child > * { border-bottom: 0; }
+.scroll { overflow-x: auto; }
+.try { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: grid; gap: 10px; }
+.try form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.try label { display: grid; gap: 2px; font-size: 0.8rem; color: var(--muted); }
+input, select, button { font: inherit; color: var(--ink); }
+input, select { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); width: 9em; }
+select { width: 12em; }
+button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); background: var(--ink); color: var(--bg); font-weight: 600; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#out { max-height: 420px; }
+.muted { color: var(--muted); font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <p><a href="./">← Tilbake til Radiovær</a></p>
+    <h1>Lese-API</h1>
+  </header>
+
+  <p class="lead">Den samme prognosen som siden viser, som JSON til egne skript, widgeter og nettsider. API-et er åpent, krever ingen nøkkel og kan hentes fra andre nettsider (CORS). Filene oppdateres hver time, rundt ti over hel. Hent gjerne sjeldnere enn hvert femte minutt.</p>
+
+  <section>
+    <h2>Adresse</h2>
+    <p>Alle adressene under er relative til</p>
+    <pre><code class="base">https://lb7pj.no/radiovaer/api/v1/</code></pre>
+    <p>v1 betyr at formatet er stabilt: nye felt kan dukke opp, men felt blir ikke fjernet eller endrer betydning. Kommer det endringer som bryter med dette, blir de lagt under v2.</p>
+  </section>
+
+  <section>
+    <h2>Endepunkter</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Fil</th><th>Innhold</th></tr></thead>
+      <tbody>
+        <tr><td><code>index.json</code></td><td>Beskrivelse av API-et: bånd og frekvenser, avstandsklasser, hva ratingene betyr, rutenettet og listen over faste steder.</td></tr>
+        <tr><td><code>places/{id}.json</code></td><td>Prognose for et fast sted, regnet for stedets eksakte koordinater. For eksempel <code>places/oslo.json</code>, <code>places/tromso.json</code>, <code>places/new-york.json</code>. Alle id-ene står i <code>index.json</code>.</td></tr>
+        <tr><td><code>forecast/{lat}_{lon}.json</code></td><td>Prognose for et punkt i et rutenett over hele kloden, hver 5. breddegrad (−70 til 80) og hver 10. lengdegrad (−180 til 170). For eksempel <code>forecast/60_10.json</code> eller <code>forecast/-35_150.json</code>.</td></tr>
+        <tr><td><code>angle.php?km=…&amp;mhz=…</code></td><td>Utstrålingsvinkel: regner ut hvilken vinkel som treffer et punkt et gitt antall km unna på en gitt frekvens, med reell refleksjonshøyde og jordkrumning. Se <a href="#vinkel">under</a>.</td></tr>
+        <tr><td><code>spaceweather.json</code></td><td>Romværet prognosen bygger på: solfluks (SFI), solflekktall, Kp nå og Kp-prognosen fra NOAA, røntgen- og protonfluks fra GOES.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>Finn nærmeste rutepunkt</h2>
+    <p>Rund breddegraden til nærmeste 5 og lengdegraden til nærmeste 10. Breddegrader over 80 eller under −70 bruker kanten av rutenettet, og 180° blir −180°. Bor du nær et av de faste stedene, gir <code>places/</code> en mer presis prognose.</p>
+<pre><code>function gridUrl(lat, lon) {
+  var la = Math.min(80, Math.max(-70, Math.round(lat / 5) * 5));
+  var lo = ((Math.round(lon / 10) * 10 + 180) % 360 + 360) % 360 - 180;
+  return "forecast/" + la + "_" + lo + ".json";
+}
+gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
+  </section>
+
+  <section>
+    <h2>Format</h2>
+    <p>En prognosefil (forkortet):</p>
+<pre><code>{
+  "api_version": 1,
+  "generated_at": "2026-12-01T19:05:12Z",
+  "place": { "type": "place", "id": "oslo", "name": "Oslo",
+             "lat": 59.91, "lon": 10.75, "locator": "JO59jv" },
+  "step_minutes": 60,
+  "bands": ["6m", "10m", "12m", "15m", "17m", "20m", "30m", "40m", "60m", "80m", "160m"],
+  "model": { "voacap": true, "voacap_month": "2026-12", "voacap_ssn": 110, "sfi": 152.3,
+             "ionosonde_factor": { "nvis": 0.93, "eu": 0.97, "dx": 1.0 },
+             "ionosondes": ["JR055", "RO041"], "wspr": false },
+  "forecast": [
+    { "time": "2026-12-01T19:00:00Z", "kp": 2.33, "fof2": 4.12, "sun_cos": -0.41,
+      "paths": {
+        "nvis": { "muf": 4.3,  "luf": 1.9, "ratings": [0,0,0,0,0,0,0,0,2,3,2] },
+        "eu":   { "muf": 11.2, "luf": 2.4, "ratings": [0,0,0,0,0,0,2,3,3,2,1] },
+        "dx":   { "muf": 16.8, "luf": 3.1, "ratings": [0,0,0,1,1,2,3,2,1,0,0],
+                  "es": ["10m"] }
+      } },
+    ...
+  ]
+}</code></pre>
+    <div class="scroll"><table>
+      <tbody>
+        <tr><th>forecast</th><td>Ett steg per <code>step_minutes</code> (60 eller 30) de neste 48 timene, fra inneværende time. <code>time</code> er starten på steget i UTC.</td></tr>
+        <tr><th>paths</th><td>Én prognose per avstandsklasse: <code>nvis</code> nær (0–400 km), <code>eu</code> Europa (500–2500 km) og <code>dx</code> (3000 km og lenger).</td></tr>
+        <tr><th>ratings</th><td>Rating per bånd, i samme rekkefølge som <code>bands</code>: 0 stengt, 1 svakt (CW og FT8), 2 godt, 3 meget godt (god SSB). Gjelder 100 W og enkel antenne.</td></tr>
+        <tr><th>muf, luf</th><td>Høyeste og laveste brukbare frekvens i MHz for avstandsklassen.</td></tr>
+        <tr><th>es</th><td>Bånd der ratingen skyldes mulig sporadisk E. Feltet er med bare når listen ikke er tom.</td></tr>
+        <tr><th>wspr</th><td>Bånd der ratingen er flyttet etter WSPR-spotter siste time, med hvor mange trinn (for eksempel <code>{"20m": -1}</code>). Feltet er med bare når noe er flyttet, og bare når siden selv bruker WSPR-justeringen.</td></tr>
+        <tr><th>kp, fof2, sun_cos</th><td>Kp brukt i steget, foF2 i MHz over stedet etter justering mot ionosonder, og cosinus til solens senitvinkel (under 0 er natt).</td></tr>
+        <tr><th>model</th><td>Hva prognosen bygger på: VOACAP-tabellene (måned og solflekktall), solfluksen, justeringen mot målt foF2 per avstandsklasse og hvilke ionosonder som ble brukt.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>Eksempler</h2>
+    <h3>curl og jq</h3>
+<pre><code># Hele prognosen for Oslo
+curl -s <span class="base">https://lb7pj.no/radiovaer/api/v1/</span>places/oslo.json
+
+# Ratingen per bånd for DX akkurat nå
+curl -s <span class="base">https://lb7pj.no/radiovaer/api/v1/</span>places/oslo.json \
+  | jq '[.bands, .forecast[0].paths.dx.ratings] | transpose | map({(.[0]): .[1]}) | add'
+
+# Timene de neste to døgnene der 20 m er godt eller bedre på Europa-avstand
+curl -s <span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast/60_10.json \
+  | jq -r '(.bands | index("20m")) as $i | .forecast[] | select(.paths.eu.ratings[$i] >= 2) | .time'
+
+# Solfluks og Kp nå
+curl -s <span class="base">https://lb7pj.no/radiovaer/api/v1/</span>spaceweather.json | jq '{sfi, kp_now, ssn}'</code></pre>
+
+    <h3>JavaScript</h3>
+<pre><code>var API = "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>";
+var LABELS = ["Stengt", "Svakt", "Godt", "Meget godt"];
+
+fetch(API + "places/bergen.json")
+  .then(function (r) { return r.json(); })
+  .then(function (d) {
+    var now = d.forecast[0].paths.dx;
+    d.bands.forEach(function (band, i) {
+      console.log(band, LABELS[now.ratings[i]]);
+    });
+    console.log("MUF " + now.muf + " MHz, LUF " + now.luf + " MHz");
+  });</code></pre>
+
+    <h3>Python</h3>
+<pre><code>import json, urllib.request
+
+API = "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>"
+d = json.load(urllib.request.urlopen(API + "forecast/60_10.json"))
+i = d["bands"].index("40m")
+for step in d["forecast"][:12]:
+    print(step["time"], step["paths"]["eu"]["ratings"][i], step["paths"]["eu"]["muf"])</code></pre>
+  </section>
+
+  <section id="vinkel">
+    <h2>Utstrålingsvinkel</h2>
+    <p>Det eneste endepunktet som regnes ut ved hvert kall, så det tar parametre. Det bruker samme beregning som kalkulatoren på forsiden: lagshøydene (E, F1, F2) fra modellen justert mot ionosondene, og geometrien med jordkrumning.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Parameter</th><th>Betydning</th></tr></thead>
+      <tbody>
+        <tr><td><code>km</code></td><td>Avstand til motstasjonen, 10–20000 km. Påkrevd.</td></tr>
+        <tr><td><code>mhz</code></td><td>Frekvens i MHz, 0,5–60 (komma eller punktum). Påkrevd.</td></tr>
+        <tr><td><code>lat</code>, <code>lon</code></td><td>Ditt sted i grader. Valgfritt, standard Oslo.</td></tr>
+        <tr><td><code>az</code></td><td>Retning mot motstasjonen i grader fra nord. Valgfritt; da brukes midtpunktet på stien som refleksjonspunkt, ellers stedet ditt.</td></tr>
+        <tr><td><code>time</code></td><td>Tidspunkt i ISO-format (for eksempel <code>2026-12-01T20:00Z</code>), innen ±72 timer. Valgfritt, standard nå.</td></tr>
+      </tbody>
+    </table></div>
+<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>angle.php?km=418&amp;mhz=1.853"</code></pre>
+    <p>Svaret har <code>layers</code> (navn, kritisk frekvens <code>fo</code>, høyde <code>hm</code> og halvtykkelse <code>ym</code> i km), og <code>modes</code> med én rad per lag og antall hopp: <code>status</code> (<code>ok</code>, <code>screened</code> når et lavere lag stenger, eller <code>penetrates</code> når frekvensen går gjennom), <code>elevation</code> i grader, refleksjonshøyden (virtuell og reell) og MUF for hoppet. <code>best</code> er den beste moden, eller <code>null</code> når ingen går. Ugyldige parametre gir HTTP 400 med <code>{"api_version": 1, "error": "…"}</code>.</p>
+  </section>
+
+  <section>
+    <h2>Prøv</h2>
+    <div class="try">
+      <form id="tryForm">
+        <label>Fast sted<select id="place"><option value="">(bruk koordinater)</option></select></label>
+        <label>Breddegrad<input id="lat" inputmode="decimal" value="59.91"></label>
+        <label>Lengdegrad<input id="lon" inputmode="decimal" value="10.75"></label>
+        <button type="submit">Hent</button>
+      </form>
+      <p class="muted" id="url"></p>
+      <pre id="out">Velg et sted eller skriv koordinater.</pre>
+    </div>
+  </section>
+
+  <section>
+    <h2>Vilkår</h2>
+    <p>Prognosen er en modell (VOACAP justert mot målinger) og kan ta feil. Data fra NOAA SWPC, ionosonder via GIRO/INGV og <a href="https://prop.kc2g.com/">prop.kc2g.com</a>, og WSPR-spotter via <a href="https://wspr.live/">wspr.live</a>. Bruk den gjerne, men oppgi Radiovær som kilde og hold antall kall moderat. Mer om hvordan prognosen regnes ut står nederst på <a href="./">forsiden</a>.</p>
+  </section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  // Adressene i eksemplene følger siden de leses fra.
+  var base = new URL("api/v1/", location.href).href;
+  if (/^https?:/.test(location.protocol)) {
+    document.querySelectorAll(".base").forEach(function (el) { el.textContent = base; });
+  }
+  function $(id) { return document.getElementById(id); }
+  function gridUrl(lat, lon) {
+    var la = Math.min(80, Math.max(-70, Math.round(lat / 5) * 5));
+    var lo = ((Math.round(lon / 10) * 10 + 180) % 360 + 360) % 360 - 180;
+    return "forecast/" + la + "_" + lo + ".json";
+  }
+  function show(path) {
+    $("url").textContent = base + path;
+    $("out").textContent = "Henter …";
+    fetch(base + path, { cache: "no-cache" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (d) {
+      // Bare de tre første stegene, så svaret blir lesbart.
+      if (d.forecast) d.forecast = d.forecast.slice(0, 3).concat(["… " + (d.forecast.length - 3) + " steg til"]);
+      $("out").textContent = JSON.stringify(d, null, 2);
+    }).catch(function (e) { $("out").textContent = "Fikk ikke hentet filen (" + e.message + ")."; });
+  }
+  fetch(base + "index.json", { cache: "no-cache" }).then(function (r) { return r.json(); }).then(function (idx) {
+    idx.places.forEach(function (p) {
+      var o = document.createElement("option");
+      o.value = p.id; o.textContent = p.name;
+      $("place").appendChild(o);
+    });
+  }).catch(function () {});
+  $("tryForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var id = $("place").value;
+    if (id) return show("places/" + id + ".json");
+    var lat = parseFloat($("lat").value.replace(",", ".")), lon = parseFloat($("lon").value.replace(",", "."));
+    if (isNaN(lat) || isNaN(lon)) { $("out").textContent = "Skriv breddegrad og lengdegrad som tall."; return; }
+    show(gridUrl(lat, lon));
+  });
+})();
+</script>
+</body>
+</html>

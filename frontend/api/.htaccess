@@ -1,0 +1,10 @@
+# Lese-API-et skal kunne hentes fra andre nettsider (CORS) og er ferskt i inntil en time.
+# Kjører serveren noe annet enn Apache, eller mangler modulene, ignoreres dette uten feil.
+<IfModule mod_headers.c>
+  Header set Access-Control-Allow-Origin "*"
+  Header set Cache-Control "public, max-age=300"
+</IfModule>
+<IfModule mod_mime.c>
+  AddType application/json .json
+  AddCharset utf-8 .json
+</IfModule>

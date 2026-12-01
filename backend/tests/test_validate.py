@@ -140,3 +140,21 @@ def test_run_backfills_hours_the_schedule_skipped(tmp_path):
                        httpx.Client(transport=httpx.MockTransport(handler)))
     assert asked == ["2026-10-12 08", "2026-10-12 09", "2026-10-12 10", "2026-10-12 11"]
     assert out["total"]["hours"] == 5 and out["last"]["hour"] == "2026-10-12T11:00:00Z"
+
+
+def test_compare_picks_rows_around_each_group(tmp_path):
+    """Med hele rutenettet lastet skal sammenligningen bruke radene rundt stedet, ikke de sørligste."""
+    rows, meta = validate.load_voacap_rows(data_dir(tmp_path))
+    south = json.loads(json.dumps(rows[0]))
+    south["lat"] = -70
+    for p in south["points"]:
+        for v in p["paths"].values():
+            v["snr"] = [[-10] * len(r) for r in v["snr"]]
+            v["muf"] = [2.0] * len(v["muf"])
+    south2 = json.loads(json.dumps(south))
+    south2["lat"] = -65
+    full = [south, south2] + rows
+    assert validate.voacap_rows_around(59.6, full) == rows
+    want = [g["model"] for g in validate.compare(groups(), HOUR, INDICES, [], rows, meta)]
+    got = [g["model"] for g in validate.compare(groups(), HOUR, INDICES, [], full, meta)]
+    assert got == want and any(want)
