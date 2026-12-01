@@ -33,3 +33,17 @@ jobs:
           print(f"{len(groups)} grupper for {hour:%Y-%m-%d %H} UTC, f.eks. {groups[:3]}")
           assert groups, "ingen WSPR-grupper"
           PY
+      # Det samme for justeringen etter WSPR: siste time, begge ender av hver spot.
+      - name: Hent WSPR-celler for justeringen
+        run: |
+          python - <<'PY'
+          import json
+          from radiovaer import model, wsprnow
+          data = wsprnow.fetch_wspr()
+          size = len(json.dumps(data, separators=(",", ":")))
+          print(f"{wsprnow.summary(data)}, {size // 1024} kB")
+          for name, lat, lon in [("Oslo", 59.91, 10.75), ("Tromsø", 69.65, 18.96), ("München", 48.14, 11.58)]:
+              wn = model.wspr_nowcast(lat, lon, data["cells"])
+              print(name, {p: {b: o["obs"] for b, o in bs.items() if o["obs"] is not None} for p, bs in wn.items()})
+          assert data["cells"], "ingen WSPR-celler"
+          PY

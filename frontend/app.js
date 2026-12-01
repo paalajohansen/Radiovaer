@@ -89,10 +89,14 @@
     var corr = { nvis: nc.nvis.factor, eu: nc.eu.factor, dx: nc.dx.factor };
     function measuredPaths(nc) { return Object.keys(nc).filter(function (k) { return nc[k].stations.length > 0; }); }
     var vc = voacapHere(), meta = state.voacap.meta, vsfi = vc ? M.sfiFromSsn(meta.ssn) : null;
+    // Til slutt flyttes de nærmeste timene mot det WSPR-spottene rundt stedet viste siste time.
+    var ws = state.wspr, wn = ws ? M.wsprNowcast(p.lat, p.lon, ws.cells) : null;
+    var hours = M.forecast(p.lat, p.lon, now, HOURS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc));
+    if (wn) M.applyWspr(hours, wn, Date.parse(ws.time));
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
       locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc, voacap: !!vc,
-      hours: M.forecast(p.lat, p.lon, now, HOURS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc)),
+      hours: hours, wspr: wn,
       raw: { now: now, kpAt: kpAt, events: events, vc: vc, vsfi: vsfi }
     };
     render();
@@ -140,8 +144,15 @@
     }).then(function (d) { state.ionosondes = d; }).catch(function () { state.ionosondes = null; });
   }
 
+  function loadWspr() {
+    return fetch("data/wspr.json", { cache: "no-cache" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (d) { state.wspr = d; }).catch(function () { state.wspr = null; });
+  }
+
   function loadAll() {
-    return loadIonosondes().then(loadVoacapMeta).then(loadVoacapRows).then(loadIndices);
+    return loadIonosondes().then(loadWspr).then(loadVoacapMeta).then(loadVoacapRows).then(loadIndices);
   }
 
   function loadIndices() {
@@ -262,6 +273,22 @@
     }).join(" · ") + " <small>midtpunkter fra WSPR</small>";
   }
 
+  // Det WSPR-spottene rundt stedet sier per avstand: bånd som går (med SNR) og bånd som er stille.
+  function wsprSeen(wn) {
+    if (!state.wspr) return "ingen data";
+    if (!wn || !Object.keys(wn).length) return "ingen WSPR-stasjoner inntil " + M.WSPR_RADIUS_KM + " km";
+    return M.PATHS.map(function (pp) {
+      var bs = wn[pp.id] || {}, open = [], quiet = [];
+      M.BANDS.forEach(function (b) {
+        var o = bs[b.name];
+        if (!o || o.obs == null) return;
+        if (o.obs > 0) open.push(bandLabel(b.name) + " " + num(o.snr, 0));
+        else quiet.push(bandLabel(b.name));
+      });
+      return SHORT[pp.id] + ": " + (open.length ? open.join(", ") : "ingen") + (quiet.length ? " · stille: " + quiet.join(", ") : "");
+    }).join(" · ") + " <small>åpne bånd med SNR i dB-Hz ved 100 W, hentet " + esc(state.wspr.time.slice(11, 16)) + " UTC</small>";
+  }
+
   function renderRaw() {
     var d = state.data, r = d.raw, p = state.place, l = state.live || FALLBACK, h0 = d.hours[0];
     var t = Date.parse(h0.time), kp = r.kpAt(t), io = M.iono(p.lat, p.lon, t, d.sfi, kp);
@@ -295,6 +322,7 @@
         return SHORT[pid] + " " + (kk > 0 ? num(kk / 49, 1) + " dB på 40 m" : "0");
       }).join(" · ")],
       ["Sporadisk E sett", esSeen(p, k.es, l.es)],
+      ["WSPR siste time", wsprSeen(d.wspr)],
       ["VOACAP", m ? (d.voacap ? "median for " + m.year + "-" + String(m.month).padStart(2, "0") + ", regnet " + esc(m.generated_at.replace("T", " ").slice(0, 16)) + " UTC" : "tabeller ikke lastet") : "mangler"]
     ];
     var html = '<table class="raw"><tbody>' + rows.map(function (x) { return "<tr><th scope=\"row\">" + x[0] + "</th><td>" + x[1] + "</td></tr>"; }).join("") + "</tbody></table>";
@@ -310,7 +338,7 @@
       var vi = M.VOACAP_BANDS.indexOf(b);
       html += '<tr><th scope="row">' + bandLabel(b.name) + "</th>" + M.PATHS.map(function (pp) {
         var snr = r.vc && vi >= 0 ? num(r.vc[pp.id].snr[hour][vi], 0) : "–", br = h0.paths[pp.id].bands[b.name];
-        return "<td>" + snr + "</td><td>" + br.rating + (br.es ? " Es" : "") + "</td>";
+        return "<td>" + snr + "</td><td>" + br.rating + (br.es ? " Es" : "") + (br.wspr ? " W" + (br.wspr > 0 ? "+" : "") + br.wspr : "") + "</td>";
       }).join("") + "</tr>";
     });
     $("raw").innerHTML = html + "</tbody></table>";
@@ -331,6 +359,21 @@
       "Justeringen avtar mot ren modell de neste timene.";
   }
 
+
+  function renderWsprNote() {
+    var wn = state.data.wspr, el = $("wsprnote"), n = 0, up = 0, down = 0;
+    if (!el) return;
+    if (!wn) { el.textContent = ""; return; }
+    state.data.hours.slice(0, 1).forEach(function (h) {
+      M.PATHS.forEach(function (p) {
+        M.BANDS.forEach(function (b) { var w = h.paths[p.id].bands[b.name].wspr; if (w > 0) up++; if (w < 0) down++; });
+      });
+    });
+    M.PATHS.forEach(function (p) { Object.keys(wn[p.id] || {}).forEach(function (b) { if (wn[p.id][b].obs != null) n++; }); });
+    el.textContent = !n ? "For få WSPR-stasjoner nær deg siste time til å justere prognosen." :
+      "WSPR-spotter nær deg siste time: " + (up || down ? (up ? up + " bånd hevet" : "") + (up && down ? " og " : "") + (down ? down + " senket" : "") +
+        " nå (merket ↑ ↓), og justeringen avtar de neste par timene." : "prognosen stemmer med det som går nå.");
+  }
 
   function renderIndices() {
     var d = state.data;
@@ -375,7 +418,8 @@
       out += '<tr><th scope="row"><b>' + bandLabel(b.name) + '</b><i>' + (b.mhz < 10 ? b.mhz.toFixed(1) : Math.round(b.mhz)) + '</i></th>';
       d.hours.forEach(function (h, i) {
         var c = h.paths[state.path].bands[b.name];
-        out += '<td class="r' + c.rating + (i === 0 ? " nowcol" : "") + '" title="' + bandLabel(b.name) + " kl. " + hourOf(h.time) + ": " + RLABEL[c.rating] + (c.es ? " (sporadisk E)" : "") + '">' + (c.es ? "Es" : "") + '</td>';
+        out += '<td class="r' + c.rating + (i === 0 ? " nowcol" : "") + '" title="' + bandLabel(b.name) + " kl. " + hourOf(h.time) + ": " + RLABEL[c.rating] + (c.es ? " (sporadisk E)" : "") +
+          (c.wspr ? " (" + (c.wspr > 0 ? "hevet" : "senket") + " etter WSPR-spotter)" : "") + '">' + (c.es ? "Es" : c.wspr ? (c.wspr > 0 ? "↑" : "↓") : "") + '</td>';
       });
       out += '</tr>';
     });
@@ -438,7 +482,7 @@
     $("clockUtc").textContent = two(u.getUTCHours()) + ":" + two(u.getUTCMinutes());
   }
   function render() {
-    renderPlace(); renderClock(); renderAlerts(); renderIndices(); renderModel(); renderNowcast(); renderRaw(); renderNow(); renderTabs(); renderGrid(); renderChart();
+    renderPlace(); renderClock(); renderAlerts(); renderIndices(); renderModel(); renderNowcast(); renderWsprNote(); renderRaw(); renderNow(); renderTabs(); renderGrid(); renderChart();
   }
 
   // ---------- Søk ----------

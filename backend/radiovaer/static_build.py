@@ -4,7 +4,8 @@ Kjøres av GitHub Actions hver time før filene publiseres:
 
     python -m radiovaer.static_build ../frontend/data
 
-Skriver `indices.json` (NOAA SWPC) og `ionosondes.json` (målt foF2). Avslutter
+Skriver `indices.json` (NOAA SWPC), `ionosondes.json` (målt foF2) og
+`wspr.json` (hvilke bånd som gikk siste time, fra WSPR-spotter). Avslutter
 med feilkode hvis NOAA ikke svarte i det hele tatt, slik at publiseringen
 hopper over datafilene og serveren beholder forrige gode versjon. Feiler bare
 ionosondene, skrives indeksene likevel, og siden viser ren modell.
@@ -22,6 +23,7 @@ from .es import fetch_es
 from .events import fetch_events
 from .ionosondes import fetch_stations
 from .swpc import SwpcClient
+from .wsprnow import fetch_wspr, summary
 
 
 def indices_json(client: SwpcClient) -> dict:
@@ -71,6 +73,14 @@ def main(argv: list[str]) -> int:
         print(f"Skrev ionosondes.json: {len(stations)} ionosonder")
     except Exception as e:  # noqa: BLE001 - siden virker uten ionosondedata
         print(f"Fikk ikke hentet ionosondedata: {e}", file=sys.stderr)
+    # Feiler WSPR, skrives ingen fil; publiseringen sletter da den gamle, så
+    # siden aldri justerer etter spotter som er flere timer gamle.
+    try:
+        wspr = fetch_wspr()
+        (out / "wspr.json").write_text(json.dumps(wspr, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        print(f"Skrev wspr.json: {summary(wspr)}, {(out / 'wspr.json').stat().st_size // 1024} kB")
+    except Exception as e:  # noqa: BLE001 - siden virker uten WSPR-justering
+        print(f"Fikk ikke hentet WSPR-spotter: {e}", file=sys.stderr)
     return 0
 
 

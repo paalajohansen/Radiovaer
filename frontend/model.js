@@ -343,6 +343,65 @@
     return out;
   }
 
+  // ---------- Justering mot WSPR-spotter siste time (som wspr_nowcast og apply_wspr i model.py) ----------
+  var WSPR_RADIUS_KM = 500, WSPR_SCALE_KM = 250, WSPR_OPEN_MIN = 2, WSPR_ACTIVE_MIN = 4;
+  var WSPR_CLOSED_PATHS = ["eu", "dx"], WSPR_TAU_H = 2, WSPR_MAX_AGE_H = 2;
+
+  function wsprNowcast(lat, lon, cells) {
+    var acc = {}, out = {};
+    (cells || []).forEach(function (c) {
+      var d = distanceKm(lat, lon, c.lat, c.lon);
+      if (d > WSPR_RADIUS_KM) return;
+      var w = 1 / (1 + Math.pow(d / WSPR_SCALE_KM, 2));
+      PATHS.forEach(function (p) {
+        acc[p.id] = acc[p.id] || {};
+        var a = acc[p.id][c.band] = acc[p.id][c.band] || { st: 0, act: 0, raw: 0, snr: 0 };
+        a.act += w * c.act;
+        var s = c[p.id];
+        if (s) { a.st += w * s[0]; a.raw += s[0]; a.snr += w * s[0] * s[1]; }
+      });
+    });
+    Object.keys(acc).forEach(function (pid) {
+      Object.keys(acc[pid]).forEach(function (band) {
+        var a = acc[pid][band], snr = a.st > 0 ? a.snr / a.st : null, obs = null;
+        if (a.st >= WSPR_OPEN_MIN) obs = Math.max(1, snrRate(snr));
+        else if (WSPR_CLOSED_PATHS.indexOf(pid) >= 0 && a.raw === 0 && a.act >= WSPR_ACTIVE_MIN) obs = 0;
+        out[pid] = out[pid] || {};
+        out[pid][band] = { st: round2(a.st), act: round2(a.act), snr: snr == null ? null : Math.round(snr * 10) / 10, obs: obs };
+      });
+    });
+    return out;
+  }
+
+  function wsprTarget(model, obs) {
+    if (obs === 0) return Math.min(model, 1);
+    return Math.max(1, clamp(obs, model - 1, model + 1));
+  }
+
+  function roundAway(x) { return Math.floor(Math.abs(x) + 0.5) * (x >= 0 ? 1 : -1); }
+
+  /* Flytter ratingen mot det WSPR viser nå (se apply_wspr i model.py). obsMs er når spottene ble hentet. */
+  function applyWspr(hours, obs, obsMs) {
+    if (!hours || !hours.length || !obs) return hours;
+    if (Math.abs(Date.parse(hours[0].time) - obsMs) > WSPR_MAX_AGE_H * 3600e3) return hours;
+    Object.keys(obs).forEach(function (pid) {
+      Object.keys(obs[pid]).forEach(function (band) {
+        var o = obs[pid][band];
+        if (o.obs == null) return;
+        var m0 = hours[0].paths[pid].bands[band].rating, delta = wsprTarget(m0, o.obs) - m0;
+        if (delta === 0) return;
+        for (var i = 0; i < hours.length; i++) {
+          var h = hours[i], ahead = Math.max(0, (Date.parse(h.time) - obsMs) / 3600e3);
+          var d = roundAway(delta * Math.exp(-ahead / WSPR_TAU_H));
+          if (d === 0) break;
+          var old = h.paths[pid].bands[band], r = clamp(old.rating + d, 0, 3);
+          if (r !== old.rating) h.paths[pid].bands[band] = { rating: r, es: old.es && r > 0, wspr: r - old.rating };
+        }
+      });
+    });
+    return hours;
+  }
+
   /* Kp for 3-timersblokka som inneholder t, ellers siste kjente verdi (som Indices.kp_at). */
   function kpFromSeries(series, kpNow) {
     var rows = (series || []).map(function (s) { return { t: Date.parse(s.time), kp: s.kp }; })
@@ -359,7 +418,8 @@
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
     nowcast: nowcast, nowcastPaths: nowcastPaths, distanceKm: distanceKm, destination: destination,
     VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapPath: voacapPath,
-    kpWithEstimate: kpWithEstimate, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esObserved: esObserved, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN
+    kpWithEstimate: kpWithEstimate, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esObserved: esObserved, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
+    wsprNowcast: wsprNowcast, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RadiovaerModel = api;
