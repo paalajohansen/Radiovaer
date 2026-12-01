@@ -1,7 +1,8 @@
 <?php
 /* Radiovær API v1: utstrålingsvinkel for en avstand og frekvens.
  *
- *   GET angle.php?km=418&mhz=1.853[&lat=59.91&lon=10.75][&az=45][&time=2026-12-01T22:00Z]
+ *   GET angle.php?km=418&mhz=1.853[&lat=59.91&lon=10.75 | &locator=JO59jw][&az=45][&time=2026-12-01T22:00Z]
+ *   GET angle.php?locator=JO59jw&to=JO49hx&mhz=1.853   (avstand og retning regnes ut fra lokatorene)
  *
  * Speiler frontend/angle.js (og de delene av frontend/model.js den bruker) linje for linje;
  * backend/tests/test_angle_parity.py sjekker at de svarer likt. Leser romvær og ionosonder
@@ -222,10 +223,35 @@ function takeoff($o) {
     $res = compute_modes($o['km'], $o['mhz'], $lay['layers']);
     return [
         'km' => $o['km'] + 0, 'mhz' => $o['mhz'] + 0, 'time' => gmdate('Y-m-d\TH:i:s\Z', (int)floor($o['t'] / 1000)),
+        'from' => ['lat' => r2($o['lat']), 'lon' => r2($o['lon']), 'locator' => to_locator($o['lat'], $o['lon'])],
+        'az' => isset($o['az']) && $o['az'] !== null ? r1($o['az']) : null,
         'reflection_point' => ['lat' => r2($mid[0]), 'lon' => r2($mid[1])], 'sfi' => $sfi, 'kp' => $kp,
         'layers' => $lay['layers'], 'sun_cos' => $lay['sun_cos'], 'absorption' => $lay['absorption'], 'ionosondes' => $lay['ionosondes'],
         'hmf2_measured' => $lay['hmf2_measured'], 'modes' => $res['modes'], 'best' => $res['best'],
     ];
+}
+
+function locator_to_latlon($loc) {
+    $u = strtoupper(trim((string)$loc));
+    if (!preg_match('/^[A-R]{2}[0-9]{2}([A-X]{2}([0-9]{2})?)?$/', $u)) return null;
+    $lon = (ord($u[0]) - 65) * 20 - 180 + (int)$u[2] * 2; $lat = (ord($u[1]) - 65) * 10 - 90 + (int)$u[3];
+    $dlon = 2; $dlat = 1;
+    if (strlen($u) >= 6) { $dlon = 2 / 24; $dlat = 1 / 24; $lon += (ord($u[4]) - 65) * $dlon; $lat += (ord($u[5]) - 65) * $dlat; }
+    if (strlen($u) === 8) { $dlon /= 10; $dlat /= 10; $lon += (int)$u[6] * $dlon; $lat += (int)$u[7] * $dlat; }
+    return [$lat + $dlat / 2, $lon + $dlon / 2];
+}
+
+function to_locator($lat, $lon) {
+    $lo = clampf($lon + 180, 0, 359.9999); $la = clampf($lat + 90, 0, 179.9999);
+    return chr(65 + (int)floor($lo / 20)) . chr(65 + (int)floor($la / 10)) .
+        (int)floor(fmod($lo, 20) / 2) . (int)floor(fmod($la, 10)) .
+        chr(97 + (int)floor(fmod($lo, 2) * 12)) . chr(97 + (int)floor(fmod($la, 1) * 24));
+}
+
+function bearing($lat1, $lon1, $lat2, $lon2) {
+    $p1 = $lat1 * RAD; $p2 = $lat2 * RAD; $dl = ($lon2 - $lon1) * RAD;
+    $b = atan2(sin($dl) * cos($p2), cos($p1) * sin($p2) - sin($p1) * cos($p2) * cos($dl)) / RAD;
+    return fmod($b + 360, 360);
 }
 
 // ---------- HTTP ----------
@@ -256,12 +282,30 @@ if (!(PHP_SAPI === 'cli' && getenv('RADIOVAER_ANGLE_TEST'))) {
     header('Content-Type: application/json; charset=utf-8');
     header('Access-Control-Allow-Origin: *');
     header('Cache-Control: public, max-age=300');
-    $km = num_param('km', 10, 20000, true);
     $mhz = num_param('mhz', 0.5, 60, true);
     $lat = num_param('lat', -90, 90, false);
     $lon = num_param('lon', -180, 180, false);
-    $az = num_param('az', 0, 360, false);
     if (($lat === null) !== ($lon === null)) fail(400, 'Oppgi både lat og lon, eller ingen av dem.');
+    if (isset($_GET['locator']) && $_GET['locator'] !== '') {
+        if ($lat !== null) fail(400, 'Oppgi enten locator eller lat/lon, ikke begge.');
+        $p = locator_to_latlon($_GET['locator']);
+        if ($p === null) fail(400, 'locator må være en Maidenhead-lokator med 4, 6 eller 8 tegn, f.eks. JO59 eller JO59jw.');
+        [$lat, $lon] = $p;
+    }
+    $lat = $lat ?? 59.91; $lon = $lon ?? 10.75;
+    $km = num_param('km', 10, 20000, false);
+    $az = num_param('az', 0, 360, false);
+    $to = null;
+    if (isset($_GET['to']) && $_GET['to'] !== '') {
+        $q = locator_to_latlon($_GET['to']);
+        if ($q === null) fail(400, 'to må være en Maidenhead-lokator med 4, 6 eller 8 tegn, f.eks. JO49 eller JO49hx.');
+        $to = ['lat' => r2($q[0]), 'lon' => r2($q[1]), 'locator' => strtoupper(trim($_GET['to']))];
+        if ($km === null) $km = distance_km($lat, $lon, $q[0], $q[1]);
+        if ($az === null) $az = bearing($lat, $lon, $q[0], $q[1]);
+    }
+    if ($km === null) fail(400, 'Mangler parameteren km (eller to med motstasjonens lokator).');
+    if ($km < 10 || $km > 20000) fail(400, 'Avstanden må være mellom 10 og 20000 km.');
+    $km = r1($km);
     $now = floor(microtime(true) * 1000);
     $t = $now;
     if (isset($_GET['time']) && $_GET['time'] !== '') {
@@ -273,9 +317,10 @@ if (!(PHP_SAPI === 'cli' && getenv('RADIOVAER_ANGLE_TEST'))) {
     $live = read_json($data . 'indices.json') ?? ['sfi' => 140, 'kp_now' => 2, 'kp_series' => []];
     $iono = read_json($data . 'ionosondes.json');
     $out = takeoff([
-        'lat' => $lat ?? 59.91, 'lon' => $lon ?? 10.75, 'az' => $az, 'km' => $km, 'mhz' => $mhz,
+        'lat' => $lat, 'lon' => $lon, 'az' => $az, 'km' => $km, 'mhz' => $mhz,
         't' => $t, 'now' => $now, 'live' => $live, 'stations' => $iono['stations'] ?? [],
     ]);
+    if ($to !== null) $out['to'] = $to;
     echo json_encode(['api_version' => 1, 'generated_at' => gmdate('Y-m-d\TH:i:s\Z')] + $out,
         JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
 }

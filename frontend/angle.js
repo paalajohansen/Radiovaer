@@ -160,13 +160,41 @@
     var res = compute(opts.km, opts.mhz, lay.layers);
     return {
       km: opts.km, mhz: opts.mhz, time: new Date(opts.t).toISOString().replace(/\.\d{3}Z$/, "Z"),
+      from: { lat: r2(lat), lon: r2(lon), locator: toLocator(lat, lon) }, az: opts.az != null && !isNaN(opts.az) ? r1(opts.az) : null,
       reflection_point: { lat: r2(mid[0]), lon: r2(mid[1]) }, sfi: sfi, kp: kp,
       layers: lay.layers, sun_cos: lay.sun_cos, absorption: lay.absorption, ionosondes: lay.ionosondes,
       hmf2_measured: lay.hmf2_measured, modes: res.modes, best: res.best
     };
   }
 
-  var api = { compute: compute, layersAt: layersAt, takeoff: takeoff, kpAt: kpAt, elevation: elevation, MIN_ELEV: MIN_ELEV };
+  /* Maidenhead-lokator (4, 6 eller 8 tegn, f.eks. JO59 / JO59jw / JO59jw12) til midten av ruta.
+   * Returnerer [lat, lon] eller null. */
+  function locatorToLatLon(loc) {
+    var u = String(loc || "").trim().toUpperCase();
+    if (!/^[A-R]{2}[0-9]{2}([A-X]{2}([0-9]{2})?)?$/.test(u)) return null;
+    var lon = (u.charCodeAt(0) - 65) * 20 - 180 + (+u[2]) * 2, lat = (u.charCodeAt(1) - 65) * 10 - 90 + (+u[3]);
+    var dlon = 2, dlat = 1;
+    if (u.length >= 6) { dlon = 2 / 24; dlat = 1 / 24; lon += (u.charCodeAt(4) - 65) * dlon; lat += (u.charCodeAt(5) - 65) * dlat; }
+    if (u.length === 8) { dlon /= 10; dlat /= 10; lon += (+u[6]) * dlon; lat += (+u[7]) * dlat; }
+    return [lat + dlat / 2, lon + dlon / 2];
+  }
+
+  /* Lokator med 6 tegn for et punkt. */
+  function toLocator(lat, lon) {
+    var lo = clamp(lon + 180, 0, 359.9999), la = clamp(lat + 90, 0, 179.9999);
+    return String.fromCharCode(65 + Math.floor(lo / 20), 65 + Math.floor(la / 10)) +
+      Math.floor((lo % 20) / 2) + Math.floor(la % 10) +
+      String.fromCharCode(97 + Math.floor((lo % 2) * 12), 97 + Math.floor((la % 1) * 24));
+  }
+
+  /* Retning (grader fra nord) langs storsirkelen fra punkt 1 mot punkt 2. */
+  function bearing(lat1, lon1, lat2, lon2) {
+    var p1 = lat1 * RAD, p2 = lat2 * RAD, dl = (lon2 - lon1) * RAD;
+    var b = Math.atan2(Math.sin(dl) * Math.cos(p2), Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl)) / RAD;
+    return (b + 360) % 360;
+  }
+
+  var api = { locatorToLatLon: locatorToLatLon, toLocator: toLocator, bearing: bearing, distanceKm: M.distanceKm, compute: compute, layersAt: layersAt, takeoff: takeoff, kpAt: kpAt, elevation: elevation, MIN_ELEV: MIN_ELEV };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RadiovaerAngle = api;
 })(this);
