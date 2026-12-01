@@ -120,6 +120,15 @@ table.raw td { color: var(--ink); }
 table.raw.bands td, table.raw.bands thead th { text-align: right; white-space: nowrap; }
 table.raw small { color: var(--muted); }
 .loading { opacity: 0.55; transition: opacity 0.2s; }
+.ang-form { display: flex; flex-wrap: wrap; gap: 10px 14px; padding-inline: 14px; align-items: end; }
+.ang-form label { display: grid; gap: 3px; font-size: 0.8rem; color: var(--muted); }
+.ang-form input, .ang-form select { width: 8.5em; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; }
+#angOut { padding-inline: 14px; display: grid; gap: 8px; }
+#angOut p { margin: 0; }
+.ang-best { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.ang-deg { font-family: var(--f-display); font-size: 2rem; font-weight: 600; color: var(--accent); }
+table.raw.ang td { white-space: nowrap; }
+table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -202,6 +211,19 @@ table.raw small { color: var(--muted); }
     <div class="scroll" id="check"></div>
   </section>
 
+  <section class="panel" id="angle">
+    <div class="panel-head"><h2>Utstrålingsvinkel</h2><span class="meta">vinkelen som når en stasjon på gitt avstand, med jordkrumning</span></div>
+    <form class="ang-form" id="angForm" autocomplete="off">
+      <label>Avstand (km)<input id="angKm" inputmode="decimal" value="418"></label>
+      <label>Frekvens (MHz)<input id="angMhz" inputmode="decimal" value="1,853"></label>
+      <label>Retning (°, valgfri)<input id="angAz" inputmode="decimal" placeholder="f.eks. 45"></label>
+      <label>Tid<select id="angTime"></select></label>
+      <button type="submit">Regn ut</button>
+    </form>
+    <div id="angOut"></div>
+    <p class="src" style="padding-inline:14px;margin:0">Vinkelen regnes fra den virtuelle høyden, ikke den reelle. I ionosfæren går signalet saktere og bøyer gradvis av, men etter Breit–Tuves og Martyns teoremer treffer det samme sted som et speil i den virtuelle høyden en ionosonde måler rett opp på frekvensen f·cos(innfallsvinkel). Den reelle høyden der signalet snur, ligger lavere, og en trekant tegnet til den gir for lav vinkel, mest nær MUF. Lagene er parabolske med kritisk frekvens fra modellen og ionosonder (foE og foF1 etter solhøyden, foF2 og F2-toppen målt når det finnes ionosonder inntil 1500 km unna). Uten retning brukes lagene over ditt sted; med retning brukes midtpunktet. Kalkulatoren velger færrest mulige hopp, og vinkler under 3° regnes som urealistiske.</p>
+  </section>
+
   <section class="notes">
     <h2>Om prognosen</h2>
     <p>Romværet hentes fra NOAA SWPC (solfluks F10.7 og Kp med 3-døgnsprognose). Grunnlaget for prognosen på 80–10 m er <a href="https://www.voacap.com/">VOACAP</a>, regnet ut med <a href="https://github.com/jawatson/voacapl">voacapl</a> for et rutenett over hele kloden hver gang måneden eller solflekktallet endrer seg. For hvert rutepunkt regnes kretser i flere retninger: 200 km (nær), 1300 km (Europa) og 6500 km (DX), og hver avstand får snittet av de beste halvparten av retningene. Stasjonen er tenkt som 100 W SSB med enkel antenne i boligstrøk.</p>
@@ -215,5 +237,7 @@ table.raw small { color: var(--muted); }
 
 <script src="model.js"></script>
 <script src="app.js"></script>
+<script src="angle.js"></script>
+<script src="angle-ui.js"></script>
 </body>
 </html>
