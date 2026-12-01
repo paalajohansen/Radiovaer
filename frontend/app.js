@@ -6,7 +6,7 @@
   var M = window.RadiovaerModel;
   var RLABEL = ["Stengt", "Svakt", "Godt", "Meget godt"];
   var SHORT = { nvis: "Nær", eu: "Europa", dx: "DX" };
-  var HOURS = 48;
+  var HOURS = 48, STEP_MIN = 30, STEPS = HOURS * 60 / STEP_MIN;
   var FALLBACK = { sfi: 140, kp_now: 2, kp_series: [], source: "reserve", fetched_at: null };
   var CITIES = [
     ["Oslo", 59.91, 10.75, "Europe/Oslo"], ["Bergen", 60.39, 5.32, "Europe/Oslo"], ["Trondheim", 63.43, 10.39, "Europe/Oslo"],
@@ -22,6 +22,7 @@
     path: "dx", live: null, data: null,
     voacap: { meta: null, rows: {} }
   };
+  window.RadiovaerApp = { state: state };  // leses av angle-ui.js
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
@@ -33,6 +34,8 @@
     catch (e) { return new Intl.DateTimeFormat("nb-NO", Object.assign({ timeZone: "UTC" }, opts)).format(new Date(t)); }
   }
   function hourOf(t) { return fmt(t, { hour: "2-digit", hourCycle: "h23" }); }
+  function timeOf(t) { return fmt(t, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }); }
+  function fullHour(t) { return new Date(t).getUTCMinutes() === 0; }
   function dayOf(t) { return fmt(t, { weekday: "long", day: "numeric", month: "short" }); }
   function listBands(arr) {
     if (arr.length === 1) return arr[0];
@@ -91,7 +94,7 @@
     var vc = voacapHere(), meta = state.voacap.meta, vsfi = vc ? M.sfiFromSsn(meta.ssn) : null;
     // Til slutt flyttes de nærmeste timene mot det WSPR-spottene rundt stedet viste siste time.
     var ws = state.wspr, wn = ws ? M.wsprNowcast(p.lat, p.lon, ws.cells) : null;
-    var hours = M.forecast(p.lat, p.lon, now, HOURS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc));
+    var hours = M.forecast(p.lat, p.lon, now, STEPS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc), STEP_MIN);
     if (wn) M.applyWspr(hours, wn, Date.parse(ws.time));
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
@@ -100,6 +103,7 @@
       raw: { now: now, kpAt: kpAt, events: events, vc: vc, vsfi: vsfi }
     };
     render();
+    try { document.dispatchEvent(new Event("radiovaer:data")); } catch (e) {}
     fetchServerForecast(p, state.data);
   }
 
@@ -107,7 +111,7 @@
   // høyst 10 minutter gamle. Svarer den, erstatter den utregningen i nettleseren;
   // ellers blir nettleserens prognose stående.
   function fetchServerForecast(place, local) {
-    var url = "api/v1/forecast.php?lat=" + place.lat.toFixed(4) + "&lon=" + place.lon.toFixed(4) + "&hours=" + HOURS;
+    var url = "api/v1/forecast.php?lat=" + place.lat.toFixed(4) + "&lon=" + place.lon.toFixed(4) + "&steps=" + STEPS + "&step=" + STEP_MIN;
     fetch(url).then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
@@ -119,6 +123,7 @@
       local.wsprTime = f.wspr ? f.wspr.time : null;
       local.server = true;
       render();
+      try { document.dispatchEvent(new Event("radiovaer:data")); } catch (e) {}
     }).catch(function () { /* nettleserens prognose gjelder */ });
   }
 
@@ -281,12 +286,16 @@
   function num(x, d) { return x == null || isNaN(x) ? "–" : (+x).toFixed(d == null ? 1 : d); }
   function sci(x) { return x == null ? "–" : x.toExponential(1).replace("e", "·10^").replace("^+", "^").replace(/\^(-?\d+)/, "<sup>$1</sup>"); }
   // Celler med Es-spotter nær refleksjonspunktene for Europa-avstanden.
-  function esSeen(p, cells, es) {
-    if (!es) return "ingen data";
-    var pts = null, near = (cells || []).filter(function (c) {
+  function esNear(p, cells) {
+    var pts = null;
+    return (cells || []).filter(function (c) {
       pts = pts || M.controlPoints(p.lat, p.lon, "eu");
       return pts.some(function (q) { return M.distanceKm(q[0], q[1], c.lat, c.lon) <= M.ES_RADIUS_KM; });
     });
+  }
+  function esSeen(p, cells, es) {
+    if (!es) return "ingen data";
+    var near = esNear(p, cells);
     var all = (es.cells || []).length;
     if (!near.length) return "ingen nær stedet (" + all + " steder i verden siste " + es.window_min + " min)";
     return near.map(function (c) {
@@ -365,6 +374,47 @@
     $("raw").innerHTML = html + "</tbody></table>";
   }
 
+  // Nærmeste ionosonde med ferskt målt hmF2 (høyden på F2-toppen).
+  var HMF2_MAX_KM = 1500, HMF2_MAX_AGE_H = 3;
+  function nearestHmf2(p, now) {
+    var best = null;
+    ((state.ionosondes && state.ionosondes.stations) || []).forEach(function (st) {
+      if (st.hmf2 == null) return;
+      var km = M.distanceKm(p.lat, p.lon, st.lat, st.lon), age = (now - Date.parse(st.time)) / 3600e3;
+      if (km > HMF2_MAX_KM || !(age >= -0.25 && age <= HMF2_MAX_AGE_H)) return;
+      if (!best || km < best.km) best = { st: st, km: km };
+    });
+    return best;
+  }
+
+  // Høyden på lagene over stedet akkurat nå: typiske høyder, kritiske frekvenser fra enkle
+  // formler (foE og foF1 etter solhøyde og solflekktall), foF2 fra prognosen og hmF2 målt.
+  function renderLayers() {
+    var d = state.data, p = state.place, l = state.live || FALLBACK, h0 = d.hours[0];
+    var t = Date.now(), io = M.iono(p.lat, p.lon, t, d.sfi, d.raw.kpAt(t)), c = io.sunCos, r = d.ssn;
+    var day = c > 0, hm = nearestHmf2(p, t);
+    var foE = day ? 0.9 * Math.pow((180 + 1.44 * r) * c, 0.25) : null;
+    var foF1 = c > 0.3 ? (4.3 + 0.01 * r) * Math.pow(c, 0.2) : null;
+    var es = esNear(p, d.raw.events.es), esBands = es.map(function (x) { return bandLabel(x.band); })
+      .filter(function (b, i, a) { return a.indexOf(b) === i; });
+    var f2 = hm
+      ? "Toppen ≈ " + Math.round(hm.st.hmf2) + " km (hmF2" + (hm.st.hf2 != null ? "; bunnen h'F " + Math.round(hm.st.hf2) + " km virtuelt" : "") +
+        "), målt " + esc(hm.st.name.split(",")[0]) + " " + hm.st.time.slice(11, 16) + " UTC"
+      : "Toppen typisk " + (day ? "250–300" : "300–350") + " km";
+    var rows = [
+      ["D", "60–90 km", day ? "Til stede, demper de lave båndene" : "Borte om natta"],
+      ["E", "90–130 km", day ? "foE ≈ " + num(foE) + " MHz" : "Svakt, foE under 1 MHz"],
+      ["Es", "95–125 km", !l.es ? "Ingen data" : es.length ? "Sett siste time (" + esBands.join(", ") + ")" : "Ikke sett nær deg siste time"],
+      ["F1", "150–220 km", foF1 ? "foF1 ≈ " + num(foF1) + " MHz" : "Ikke til stede, går i ett med F2"],
+      ["F2", "220–400 km", f2 + " · foF2 " + num(h0.fof2) + " MHz"]
+    ];
+    $("layers").innerHTML = '<table class="raw layers"><thead><tr><th>Lag</th><th>Reell høyde</th><th>Nå over stedet</th></tr></thead><tbody>' +
+      rows.map(function (x) { return '<tr><th scope="row">' + x[0] + "</th><td>" + x[1] + "</td><td>" + x[2] + "</td></tr>"; }).join("") +
+      "</tbody></table>" +
+      '<p class="src">Høydene er reelle høyder. En ionosonde måler ekkotiden og regner som om signalet gikk med lysfart, men i ionosfæren går pulsen saktere (gruppehastigheten faller mot null der den reflekteres). ' +
+      "Den virtuelle høyden (h') blir derfor høyere enn den reelle for samme refleksjonspunkt, ofte 20–100 km for F2-laget. hmF2 er regnet om til reell høyde fra hele ionogrammet. h'F er den virtuelle høyden der F-laget begynner, så den kan likevel ligge under hmF2.</p>";
+  }
+
   function renderNowcast() {
     var nc = state.data.nowcast, el = $("iono");
     var all = {};
@@ -420,7 +470,7 @@
   }
   function renderGrid() {
     var d = state.data, p = M.PATHS.filter(function (x) { return x.id === state.path; })[0];
-    $("gridTitle").textContent = "Neste 48 timer · " + p.name;
+    $("gridTitle").textContent = "Neste 48 timer, per halvtime · " + p.name;
     var days = [], cur = null;
     d.hours.forEach(function (h) {
       var dd = dayOf(h.time);
@@ -428,18 +478,27 @@
       cur.n++;
     });
     var out = '<thead><tr class="days"><th></th>' + days.map(function (x) {
-      return '<th colspan="' + x.n + '">' + (x.n >= 3 ? x.d : "") + '</th>';
-    }).join("") + '</tr><tr><th></th>' + d.hours.map(function (h, i) {
-      return '<th class="' + (i === 0 ? "nowcol" : "") + '">' + hourOf(h.time) + '</th>';
-    }).join("") + '</tr></thead><tbody>';
-    out += '<tr class="kp"><th scope="row"><b>Kp</b></th>' + d.hours.map(function (h) {
-      return '<td class="' + (h.kp >= 5 ? "storm" : "") + '" title="Kp ' + h.kp + '">' + Math.round(h.kp) + '</td>';
+      return '<th colspan="' + x.n + '">' + (x.n >= 6 ? x.d : "") + '</th>';
+    }).join("") + '</tr><tr class="hrs"><th></th>';
+    // Ett klokkeslett per time over begge halvtimene; en halv time først står alene.
+    for (var i = 0; i < d.hours.length; ) {
+      var span = fullHour(d.hours[i].time) && i + 1 < d.hours.length ? 2 : 1;
+      out += '<th colspan="' + span + '">' + (span === 2 ? hourOf(d.hours[i].time) : "") + '</th>';
+      i += span;
+    }
+    out += '</tr></thead><tbody>';
+    function cls(h, i, extra) {
+      var c = (extra ? [extra] : []).concat(i === 0 ? ["nowcol"] : [], fullHour(h.time) ? [] : ["half"]);
+      return c.length ? ' class="' + c.join(" ") + '"' : "";
+    }
+    out += '<tr class="kp"><th scope="row"><b>Kp</b></th>' + d.hours.map(function (h, i) {
+      return '<td' + cls(h, i, h.kp >= 5 ? "storm" : "") + ' title="Kp ' + h.kp + '">' + (fullHour(h.time) ? Math.round(h.kp) : "") + '</td>';
     }).join("") + '</tr>';
     M.BANDS.forEach(function (b) {
       out += '<tr><th scope="row"><b>' + bandLabel(b.name) + '</b><i>' + (b.mhz < 10 ? b.mhz.toFixed(1) : Math.round(b.mhz)) + '</i></th>';
       d.hours.forEach(function (h, i) {
         var c = h.paths[state.path].bands[b.name];
-        out += '<td class="r' + c.rating + (i === 0 ? " nowcol" : "") + '" title="' + bandLabel(b.name) + " kl. " + hourOf(h.time) + ": " + RLABEL[c.rating] + (c.es ? " (sporadisk E)" : "") +
+        out += '<td' + cls(h, i, "r" + c.rating) + ' title="' + bandLabel(b.name) + " kl. " + timeOf(h.time) + ": " + RLABEL[c.rating] + (c.es ? " (sporadisk E)" : "") +
           (c.wspr ? " (" + (c.wspr > 0 ? "hevet" : "senket") + " etter WSPR-spotter)" : "") + '">' + (c.es ? "Es" : c.wspr ? (c.wspr > 0 ? "↑" : "↓") : "") + '</td>';
       });
       out += '</tr>';
@@ -448,7 +507,9 @@
   }
   function renderChart() {
     var d = state.data, W = 980, H = 318, L = 54, Rm = 40, T = 14, B = 52;
-    var fmin = 1.5, fmax = 60, n = d.hours.length, cw = (W - L - Rm) / n;
+    var fmin = 1.5, fmax = 60, n = d.hours.length, cw = (W - L - Rm) / n, per = 60 / STEP_MIN;
+    var f0 = fullHour(d.hours[0].time) ? 0 : 1;  // første hele time
+    function every(i, hrs) { return i >= f0 && (i - f0) % (hrs * per) === 0; }
     function x(i) { return L + (i + 0.5) * cw; }
     function y(f) { f = clamp(f, fmin, fmax); return T + (Math.log(fmax) - Math.log(f)) / (Math.log(fmax) - Math.log(fmin)) * (H - T - B); }
     function pts(a) { return a.map(function (q) { return q[0].toFixed(1) + "," + q[1].toFixed(1); }).join(" "); }
@@ -475,9 +536,9 @@
       s += '<text x="' + (W - Rm + 6) + '" y="' + (y(f) + 4).toFixed(1) + '">' + f + '</text>';
     });
     s += '<text x="' + (W - Rm + 6) + '" y="' + (T - 2) + '">MHz</text>';
-    // MUF og LUF skrevet ut hver sjette time (LUF bare når den ligger godt under MUF).
+    // MUF og LUF skrevet ut hver sjette hele time (LUF bare når den ligger godt under MUF).
     d.hours.forEach(function (h, i) {
-      if (i === 0 || i % 6 !== 0 || i > n - 2) return;
+      if (i < 3 * per || !every(i, 6) || i > n - 2) return;
       var pd = h.paths[state.path];
       s += '<circle cx="' + x(i).toFixed(1) + '" cy="' + top[i][1].toFixed(1) + '" r="3" fill="var(--accent)"/>';
       s += '<text class="val" x="' + x(i).toFixed(1) + '" y="' + (top[i][1] - 8).toFixed(1) + '" text-anchor="middle" style="fill:var(--ink)">' + pd.muf.toFixed(1) + '</text>';
@@ -490,7 +551,7 @@
     s += '<circle cx="' + x(0) + '" cy="' + top[0][1].toFixed(1) + '" r="4" fill="var(--accent)"/>';
     s += '<text x="' + (x(0) + 8) + '" y="' + (top[0][1] - 8).toFixed(1) + '" style="fill:var(--ink)">' + d.hours[0].paths[state.path].muf.toFixed(1) + ' MHz</text>';
     d.hours.forEach(function (h, i) {
-      if (i % 3 === 0) s += '<text x="' + x(i).toFixed(1) + '" y="' + (H - B + 34) + '" text-anchor="middle">' + hourOf(h.time) + '</text>';
+      if (every(i, 3)) s += '<text x="' + x(i).toFixed(1) + '" y="' + (H - B + 34) + '" text-anchor="middle">' + hourOf(h.time) + '</text>';
     });
     s += '<text x="' + L + '" y="' + (H - 1) + '">Lokal tid · tall i MHz: MUF oransje, LUF lilla</text>';
     $("chart").innerHTML = s + '</svg>';
@@ -503,7 +564,7 @@
     $("clockUtc").textContent = two(u.getUTCHours()) + ":" + two(u.getUTCMinutes());
   }
   function render() {
-    renderPlace(); renderClock(); renderAlerts(); renderIndices(); renderModel(); renderNowcast(); renderWsprNote(); renderRaw(); renderNow(); renderTabs(); renderGrid(); renderChart();
+    renderPlace(); renderClock(); renderAlerts(); renderIndices(); renderModel(); renderNowcast(); renderWsprNote(); renderLayers(); renderRaw(); renderNow(); renderTabs(); renderGrid(); renderChart();
   }
 
   // ---------- Søk ----------

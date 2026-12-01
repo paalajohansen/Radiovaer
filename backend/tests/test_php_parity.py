@@ -39,7 +39,7 @@ def python(job: dict) -> dict:
     vc = model.voacap_at(job["lat"], job["lon"], job["rows"]) if "rows" in job else None
     fc = model.forecast(job["lat"], job["lon"], start, job["hours"], job["sfi"], kp_at, correction=corr,
                         voacap=vc, voacap_sfi=job.get("vsfi"), events=job.get("events"),
-                        measured=job.get("measured", []))
+                        measured=job.get("measured", []), step_minutes=job.get("step", 60))
     if "wspr" in job:
         wn = model.wspr_nowcast(job["lat"], job["lon"], job["wspr"])
         fc = model.apply_wspr(fc, wn, datetime.fromisoformat(job["wspr_time"].replace("Z", "+00:00")))
@@ -124,6 +124,12 @@ def test_observed_es(lat, lon):
     compare(job)
 
 
+@pytest.mark.parametrize("start", ["2026-10-11T00:40:00Z", "2026-10-11T17:10:00Z"])
+def test_half_hour_steps(start):
+    compare({"lat": 58.0, "lon": 22.0, "start": start, "hours": 20, "sfi": 130, "kp": 4, "corr": 0.8,
+             "rows": rows(), "measured": ["nvis"], "step": 30, "events": {"xray": 3e-5, "protons": None}})
+
+
 def test_wspr_correction():
     compare({"lat": 59.91, "lon": 10.75, "start": "2026-12-01T18:00:00Z", "hours": 8, "sfi": 150, "kp": 2,
              "rows": rows(), "vsfi": 140, "wspr": wspr_cells(), "wspr_time": _iso(WSPR_TIME)})
@@ -182,7 +188,7 @@ def test_forecast_endpoint_matches_python(tmp_path):
                             env={**os.environ, "RADIOVAER_NO_LIVE_WSPR": "1"},
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        url = f"http://127.0.0.1:{port}/api/v1/forecast.php?lat=59.91&lon=10.75&hours=24"
+        url = f"http://127.0.0.1:{port}/api/v1/forecast.php?lat=59.91&lon=10.75&steps=48&step=30"
         for _ in range(50):
             try:
                 body = urllib.request.urlopen(url, timeout=10).read()
@@ -199,14 +205,14 @@ def test_forecast_endpoint_matches_python(tmp_path):
     kp_at = validate.kp_function(indices)
     nc = model.nowcast_paths(lat, lon, now, stations, 150.0, kp_at)
     rows_ = [json.loads((FX / f"voacap_lat{x}.json").read_text()) for x in (55, 60)]
-    fc = model.forecast(lat, lon, now, 24, 150.0, kp_at, {p: c["factor"] for p, c in nc.items()},
+    fc = model.forecast(lat, lon, now, 48, 150.0, kp_at, {p: c["factor"] for p, c in nc.items()},
                         voacap=model.voacap_at(lat, lon, rows_), voacap_sfi=model.sfi_from_ssn(90),
-                        events={"xray": 2e-6, "protons": 0.5}, measured=[p for p, c in nc.items() if c["stations"]])
+                        events={"xray": 2e-6, "protons": 0.5}, measured=[p for p, c in nc.items() if c["stations"]], step_minutes=30)
     fc = model.apply_wspr(fc, model.wspr_nowcast(lat, lon, wspr["cells"]),
                           datetime.fromisoformat(wspr["time"].replace("Z", "+00:00")))
     assert php["wspr"]["source"] == "hourly" and php["voacap"] is True
     assert abs(php["nowcast"]["nvis"]["factor"] - nc["nvis"]["factor"]) < 0.002
-    assert len(php["hours"]) == 24
+    assert len(php["hours"]) == 48 and php["step_minutes"] == 30
     for a, b in zip(fc, php["hours"]):
         assert a["time"] == b["time"] and a["kp"] == b["kp"]
         for pid in a["paths"]:

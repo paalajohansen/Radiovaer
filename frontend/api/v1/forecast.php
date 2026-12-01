@@ -1,7 +1,9 @@
 <?php
 /* Prognose for ett sted, regnet på serveren.
  *
- *   GET forecast.php?lat=59.91&lon=10.75[&hours=48]
+ *   GET forecast.php?lat=59.91&lon=10.75[&steps=96&step=30]
+ *
+ * step er minutter per steg (60 eller 30, standard 30) og steps antall steg (standard 48 timer).
  *
  * Bruker de samme dataene som nettsiden (data/indices.json, ionosondes.json og
  * VOACAP-tabellene fra timesjobben), men WSPR-spotter som er høyst 10 minutter
@@ -32,11 +34,14 @@ function read_json(string $path): ?array
 
 $lat = filter_input(INPUT_GET, 'lat', FILTER_VALIDATE_FLOAT);
 $lon = filter_input(INPUT_GET, 'lon', FILTER_VALIDATE_FLOAT);
-$hours = filter_input(INPUT_GET, 'hours', FILTER_VALIDATE_INT, ['options' => ['default' => 48, 'min_range' => 1, 'max_range' => 72]]);
+$stepMin = filter_input(INPUT_GET, 'step', FILTER_VALIDATE_INT, ['options' => ['default' => 30]]);
+if ($stepMin !== 30 && $stepMin !== 60) fail(400, 'step må være 30 eller 60.');
+$steps = filter_input(INPUT_GET, 'steps', FILTER_VALIDATE_INT,
+    ['options' => ['default' => 48 * 60 / $stepMin, 'min_range' => 1, 'max_range' => 72 * 60 / $stepMin]]);
 if ($lat === null || $lat === false || $lon === null || $lon === false || abs($lat) > 90 || abs($lon) > 180) {
     fail(400, 'Oppgi lat (−90–90) og lon (−180–180).');
 }
-if ($hours === false) fail(400, 'hours må være 1–72.');
+if ($steps === false) fail(400, 'steps er for mange (høyst 72 timer).');
 
 $dataDir = realpath(__DIR__ . '/../../data') ?: __DIR__ . '/../../data';
 $live = read_json("$dataDir/indices.json");
@@ -70,7 +75,7 @@ if ($meta) {
     }
 }
 
-$fc = M\forecast($lat, $lon, $now, $hours, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured);
+$fc = M\forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin);
 
 // Til slutt: flytt de nærmeste timene mot det WSPR-spottene rundt stedet viser nå.
 [$wspr, $wsrc] = M\wspr_latest($dataDir, $now);
@@ -85,7 +90,7 @@ echo json_encode([
     'generated_at' => M\iso($now),
     'place' => ['lat' => $lat, 'lon' => $lon],
     'sfi' => $sfi, 'kp_now' => $live['kp_now'], 'ssn' => round(M\ssn_from_sfi($sfi)),
-    'voacap' => $vc !== null,
+    'voacap' => $vc !== null, 'step_minutes' => $stepMin,
     'nowcast' => $nc,
     'wspr' => $wspr ? ['time' => $wspr['time'], 'source' => $wsrc, 'obs' => $wn ?: new stdClass()] : null,
     'hours' => $fc,

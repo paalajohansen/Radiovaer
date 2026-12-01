@@ -191,3 +191,40 @@ process.stdout.write(JSON.stringify(m.forecast({lat}, {lon}, {int(start.timestam
             for pid in a["paths"]:
                 assert a["paths"][pid]["bands"] == b["paths"][pid]["bands"], (lat, a["time"], pid)
         assert any(h["paths"]["eu"]["bands"]["10m"]["rating"] >= 2 for h in py) or lat == 57.5
+
+
+def test_js_half_hour_forecast_matches_python():
+    """Halvtimesteg: VOACAP interpoleres mellom hele timer, likt i begge modellene."""
+    fx = Path(__file__).parent / "fixtures"
+    rows = [json.loads((fx / f"voacap_lat{lat}.json").read_text()) for lat in (55, 60)]
+    start = datetime(2026, 10, 12, 9, 47, tzinfo=timezone.utc)
+    ev = {"xray": 3e-5, "protons": 250.0}
+    for lat, lon, corr, measured in ((59.91, 10.75, 0.8, ["nvis"]), (69.65, 18.96, 1.2, ["nvis", "eu"])):
+        vc = model.voacap_at(lat, lon, rows)
+        py = model.forecast(lat, lon, start, 96, 150, lambda _t: 3, correction=corr, voacap=vc,
+                            voacap_sfi=140, events=ev, measured=measured, step_minutes=30)
+        script = f"""
+const m = require({json.dumps(str(MODEL_JS))});
+const vc = m.voacapAt({lat}, {lon}, {json.dumps(rows)});
+const fc = m.forecast({lat}, {lon}, {int(start.timestamp() * 1000)}, 96, 150, () => 3, {corr}, vc, 140,
+  {json.dumps(ev)}, {json.dumps(measured)}, 30);
+process.stdout.write(JSON.stringify(fc));
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        js = json.loads(res.stdout)
+        assert len(py) == len(js) == 96
+        assert py[0]["time"] == "2026-10-12T09:30:00Z" and py[1]["time"] == "2026-10-12T10:00:00Z"
+        for a, b in zip(py, js):
+            assert a["time"] == b["time"]
+            for pid in a["paths"]:
+                pa, pb = a["paths"][pid], b["paths"][pid]
+                assert abs(pa["muf"] - pb["muf"]) < 0.02 and abs(pa["luf"] - pb["luf"]) < 0.02
+                assert pa["bands"] == pb["bands"], (lat, lon, a["time"], pid)
+
+
+def test_half_hour_voacap_lies_between_hours():
+    vp = {"muf": [10.0] * 23 + [20.0], "snr": [[0.0, 10.0]] * 23 + [[10.0, 30.0]]}
+    half = model.voacap_hour(vp, datetime(2026, 1, 1, 23, 30, tzinfo=timezone.utc))
+    assert half == {"muf": [15.0], "snr": [[5.0, 20.0]]}
+    whole = model.voacap_hour(vp, datetime(2026, 1, 1, 23, 0, tzinfo=timezone.utc))
+    assert whole == {"muf": [20.0], "snr": [[10.0, 30.0]]}

@@ -269,6 +269,18 @@ function snr_at(array $freqs, array $snr, float $f): float
     return $snr[count($snr) - 1];
 }
 
+/** VOACAP-tabellen ved tidspunktet $t, interpolert lineært mellom hele UTC-timer (som voacap_hour i model.py). */
+function voacap_hour(array $vp, float $t): array
+{
+    $h = (int)gmdate('G', (int)$t);
+    $f = (int)gmdate('i', (int)$t) / 60;
+    $n = ($h + 1) % 24;
+    if ($f == 0) return ['muf' => [$vp['muf'][$h]], 'snr' => [$vp['snr'][$h]]];
+    $snr = [];
+    foreach ($vp['snr'][$h] as $k => $x) $snr[] = $x + ($vp['snr'][$n][$k] - $x) * $f;
+    return ['muf' => [$vp['muf'][$h] + ($vp['muf'][$n] - $vp['muf'][$h]) * $f], 'snr' => [$snr]];
+}
+
 function voacap_path(array $vp, int $hour, float $ratio, array $simple, bool $aurora): array
 {
     $vb = voacap_bands();
@@ -376,21 +388,23 @@ function apply_absorption(array $pd, float $k, float $passes): array
     return $pd;
 }
 
-/** Time-for-time prognose; se forecast() i model.py. $correction er tall eller [avstand => faktor]. */
+/** Prognose i steg på $stepMinutes (60 eller 30); se forecast() i model.py. $hours er antall steg.
+ * $correction er tall eller [avstand => faktor]. */
 function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, callable $kpAt,
                   $correction = 1.0, ?array $voacap = null, ?float $voacapSfi = null, ?array $events = null,
-                  array $measured = []): array
+                  array $measured = [], int $stepMinutes = 60): array
 {
-    $start = floor($start / 3600) * 3600;
+    $step = $stepMinutes * 60;
+    $start = floor($start / $step) * $step;
     $out = [];
     $anchor = [];
     $corr = fn(string $pid): float => is_array($correction) ? (float)$correction[$pid] : (float)$correction;
     for ($i = 0; $i < $hours; $i++) {
-        $t = $start + $i * 3600;
+        $t = $start + $i * $step;
+        $ahead = $i * $stepMinutes / 60;
         $kp = $kpAt($t);
         $raw = iono($lat, $lon, $t, $sfi, $kp);
-        $decay = exp(-$i / NOWCAST_TAU_H);
-        $hour = (int)gmdate('G', (int)$t);
+        $decay = exp(-$ahead / NOWCAST_TAU_H);
         $paths = [];
         foreach (PATHS as $p) {
             $io = $raw;
@@ -402,13 +416,14 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
             if ($voacap) {
                 $base = iono($lat, $lon, $t, $voacapSfi ?? $sfi, 0)['fof2'];
                 $ratio = $io['fof2'] / $base;
+                $vp = voacap_hour($voacap[$p['id']], $t);
                 if (in_array($p['id'], ANCHORED_PATHS, true) && in_array($p['id'], $measured, true)) {
                     if (!isset($anchor[$p['id']])) {
-                        $anchor[$p['id']] = clamp($muf / ($voacap[$p['id']]['muf'][$hour] * $ratio), ...ANCHOR_LIMITS);
+                        $anchor[$p['id']] = clamp($muf / ($vp['muf'][0] * $ratio), ...ANCHOR_LIMITS);
                     }
                     $ratio *= $anchor[$p['id']] ** $decay;
                 }
-                $pd = voacap_path($voacap[$p['id']], $hour, $ratio, $pd, $io['aurora'] > 0);
+                $pd = voacap_path($vp, 0, $ratio, $pd, $io['aurora'] > 0);
                 if (isset($anchor[$p['id']]) && $decay >= ANCHOR_CLOSED_MIN) {
                     foreach (BANDS as $b) if ($b['mhz'] > $pd['muf']) $pd['bands'][$b['name']] = ['rating' => 0, 'es' => false];
                 }
@@ -427,7 +442,7 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
                 }
             }
             if ($events) {
-                $k = dlayer_k($lat, $lon, $t, $i, $kp, $events['xray'] ?? null, $events['protons'] ?? null);
+                $k = dlayer_k($lat, $lon, $t, $ahead, $kp, $events['xray'] ?? null, $events['protons'] ?? null);
                 $pd = apply_absorption($pd, $k, DLAYER_PASSES[$p['id']]);
             }
             $paths[$p['id']] = $pd;

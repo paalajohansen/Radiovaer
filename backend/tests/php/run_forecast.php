@@ -18,7 +18,7 @@ if (isset($job['stations'])) {
 }
 $vc = isset($job['rows']) ? M\voacap_at($job['lat'], $job['lon'], $job['rows']) : null;
 $fc = M\forecast($job['lat'], $job['lon'], $start, (int)$job['hours'], (float)$job['sfi'], $kpAt, $corr, $vc,
-    isset($job['vsfi']) ? (float)$job['vsfi'] : null, $job['events'] ?? null, $measured);
+    isset($job['vsfi']) ? (float)$job['vsfi'] : null, $job['events'] ?? null, $measured, (int)($job['step'] ?? 60));
 if (isset($job['wspr'])) {
     $wn = M\wspr_nowcast($job['lat'], $job['lon'], $job['wspr']);
     $fc = M\apply_wspr($fc, $wn, M\parse_time($job['wspr_time']));
