@@ -91,3 +91,4 @@ def test_forecast_accepts_one_correction_per_path():
 def test_parse_stations_keeps_hmf2():
     st = {s["code"]: s for s in stations()}
     assert st["JR055"]["hmf2"] == 266.4 and st["TR169"]["hmf2"] == 177.9
+    assert st["JR055"]["hf2"] == 227.5

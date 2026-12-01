@@ -344,7 +344,8 @@
     var es = esNear(p, d.raw.events.es), esBands = es.map(function (x) { return bandLabel(x.band); })
       .filter(function (b, i, a) { return a.indexOf(b) === i; });
     var f2 = hm
-      ? "Toppen ≈ " + Math.round(hm.st.hmf2) + " km, målt " + esc(hm.st.name.split(",")[0]) + " " + hm.st.time.slice(11, 16) + " UTC"
+      ? "Toppen ≈ " + Math.round(hm.st.hmf2) + " km (hmF2" + (hm.st.hf2 != null ? "; bunnen h'F " + Math.round(hm.st.hf2) + " km virtuelt" : "") +
+        "), målt " + esc(hm.st.name.split(",")[0]) + " " + hm.st.time.slice(11, 16) + " UTC"
       : "Toppen typisk " + (day ? "250–300" : "300–350") + " km";
     var rows = [
       ["D", "60–90 km", day ? "Til stede, demper de lave båndene" : "Borte om natta"],
@@ -353,9 +354,11 @@
       ["F1", "150–220 km", foF1 ? "foF1 ≈ " + num(foF1) + " MHz" : "Ikke til stede, går i ett med F2"],
       ["F2", "220–400 km", f2 + " · foF2 " + num(h0.fof2) + " MHz"]
     ];
-    $("layers").innerHTML = '<table class="raw layers"><thead><tr><th>Lag</th><th>Høyde</th><th>Nå over stedet</th></tr></thead><tbody>' +
+    $("layers").innerHTML = '<table class="raw layers"><thead><tr><th>Lag</th><th>Reell høyde</th><th>Nå over stedet</th></tr></thead><tbody>' +
       rows.map(function (x) { return '<tr><th scope="row">' + x[0] + "</th><td>" + x[1] + "</td><td>" + x[2] + "</td></tr>"; }).join("") +
-      "</tbody></table>";
+      "</tbody></table>" +
+      '<p class="src">Høydene er reelle høyder. En ionosonde måler ekkotiden og regner som om signalet gikk med lysfart, men i ionosfæren går pulsen saktere (gruppehastigheten faller mot null der den reflekteres). ' +
+      "Den virtuelle høyden (h') blir derfor høyere enn den reelle for samme refleksjonspunkt, ofte 20–100 km for F2-laget. hmF2 er regnet om til reell høyde fra hele ionogrammet. h'F er den virtuelle høyden der F-laget begynner, så den kan likevel ligge under hmF2.</p>";
   }
 
   function renderNowcast() {

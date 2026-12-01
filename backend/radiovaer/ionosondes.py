@@ -37,7 +37,10 @@ def parse_stations(data: list, now: datetime) -> list[dict]:
             "time": t.isoformat().replace("+00:00", "Z"),
             "fof2": float(fof2),
             "mufd": float(row["mufd"]) if row.get("mufd") is not None else None,
+            # hmF2 er reell høyde på F2-toppen (regnet om fra ionogrammet), hF2 er minste
+            # virtuelle høyde (h'F) fra ekkotiden, som om signalet gikk med lysfart hele veien.
             "hmf2": round(float(row["hmf2"]), 1) if row.get("hmf2") is not None else None,
+            "hf2": round(float(row["hf2"]), 1) if row.get("hf2") is not None else None,
             "cs": cs if cs is not None and cs >= 0 else 50,
         }
         prev = latest.get(item["code"])
