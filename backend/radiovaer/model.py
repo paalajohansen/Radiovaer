@@ -330,6 +330,19 @@ def _snr_at(freqs: list[float], snr: list[float], f: float) -> float:
     return snr[-1]
 
 
+def voacap_hour(vp: dict, t: datetime) -> dict:
+    """VOACAP-tabellen for én avstandsklasse ved tidspunkt `t`, interpolert lineært
+    mellom hele UTC-timer. Svarer med {"muf": [1], "snr": [1][bånd]}."""
+    h, f = t.hour, t.minute / 60
+    n = (h + 1) % 24
+    if f == 0:
+        return {"muf": [vp["muf"][h]], "snr": [vp["snr"][h]]}
+    return {
+        "muf": [vp["muf"][h] + (vp["muf"][n] - vp["muf"][h]) * f],
+        "snr": [[x + (y - x) * f for x, y in zip(vp["snr"][h], vp["snr"][n])]],
+    }
+
+
 def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool) -> dict:
     """Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene.
 
@@ -454,8 +467,10 @@ def forecast(
     voacap_sfi: float | None = None,
     events: dict | None = None,
     measured: tuple[str, ...] | list[str] = (),
+    step_minutes: int = 60,
 ) -> list[dict]:
-    """Time-for-time prognose. `kp_at` gir forventet Kp for et tidspunkt.
+    """Prognose i steg på `step_minutes` (time for time som standard, 30 gir
+    halvtimer). `hours` er antall steg. `kp_at` gir forventet Kp for et tidspunkt.
 
     `correction` er foF2-faktoren fra `nowcast`, eller én per avstandsklasse fra
     `nowcast_paths`; den gjelder fullt ut den første timen og klinger av mot ren
@@ -469,15 +484,18 @@ def forecast(
     `measured` er avstandsklassene der `correction` bygger på ionosonder i nærheten;
     for dem i ANCHORED_PATHS festes VOACAP-MUF til målt foF2 den første timen,
     og festet klinger av mot tabellene med samme tidskonstant.
+    VOACAP-tabellene har én verdi per UTC-time; mellom hele timer interpoleres de.
     """
-    start = start.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    start = start.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    start = start.replace(minute=start.minute - start.minute % step_minutes if step_minutes < 60 else 0)
     out = []
     anchor: dict[str, float] = {}
     for i in range(hours):
-        t = start + timedelta(hours=i)
+        t = start + timedelta(minutes=i * step_minutes)
+        ahead = i * step_minutes / 60
         kp = kp_at(t)
         raw = iono(lat, lon, t, sfi, kp)
-        decay = math.exp(-i / NOWCAST_TAU_H)
+        decay = math.exp(-ahead / NOWCAST_TAU_H)
         paths = {}
         for p in PATHS:
             c = correction[p.id] if isinstance(correction, dict) else correction
@@ -490,12 +508,13 @@ def forecast(
             if voacap:
                 base = iono(lat, lon, t, sfi if voacap_sfi is None else voacap_sfi, 0).fof2
                 ratio = io.fof2 / base
+                vp = voacap_hour(voacap[p.id], t)
                 if p.id in ANCHORED_PATHS and p.id in measured:
                     if p.id not in anchor:
-                        a = muf / (voacap[p.id]["muf"][t.hour] * ratio)
+                        a = muf / (vp["muf"][0] * ratio)
                         anchor[p.id] = _clamp(a, *ANCHOR_LIMITS)
                     ratio *= anchor[p.id] ** decay
-                pd = voacap_path(voacap[p.id], t.hour, ratio, pd, io.aurora > 0)
+                pd = voacap_path(vp, 0, ratio, pd, io.aurora > 0)
                 if p.id in anchor and decay >= ANCHOR_CLOSED_MIN:
                     for b in BANDS:
                         if b.mhz > pd["muf"]:
@@ -509,7 +528,7 @@ def forecast(
                     if r > pd["bands"][b.name]["rating"]:
                         pd["bands"][b.name] = {"rating": r, "es": b.mhz > pd["muf"]}
             if events:
-                k = dlayer_k(lat, lon, t, i, kp, events.get("xray"), events.get("protons"))
+                k = dlayer_k(lat, lon, t, ahead, kp, events.get("xray"), events.get("protons"))
                 pd = apply_absorption(pd, k, DLAYER_PASSES[p.id])
             paths[p.id] = pd
         out.append({

@@ -6,7 +6,7 @@
   var M = window.RadiovaerModel;
   var RLABEL = ["Stengt", "Svakt", "Godt", "Meget godt"];
   var SHORT = { nvis: "Nær", eu: "Europa", dx: "DX" };
-  var HOURS = 48;
+  var HOURS = 48, STEP_MIN = 30, STEPS = HOURS * 60 / STEP_MIN;
   var FALLBACK = { sfi: 140, kp_now: 2, kp_series: [], source: "reserve", fetched_at: null };
   var CITIES = [
     ["Oslo", 59.91, 10.75, "Europe/Oslo"], ["Bergen", 60.39, 5.32, "Europe/Oslo"], ["Trondheim", 63.43, 10.39, "Europe/Oslo"],
@@ -33,6 +33,8 @@
     catch (e) { return new Intl.DateTimeFormat("nb-NO", Object.assign({ timeZone: "UTC" }, opts)).format(new Date(t)); }
   }
   function hourOf(t) { return fmt(t, { hour: "2-digit", hourCycle: "h23" }); }
+  function timeOf(t) { return fmt(t, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }); }
+  function fullHour(t) { return new Date(t).getUTCMinutes() === 0; }
   function dayOf(t) { return fmt(t, { weekday: "long", day: "numeric", month: "short" }); }
   function listBands(arr) {
     if (arr.length === 1) return arr[0];
@@ -92,7 +94,7 @@
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
       locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc, voacap: !!vc,
-      hours: M.forecast(p.lat, p.lon, now, HOURS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc)),
+      hours: M.forecast(p.lat, p.lon, now, STEPS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc), STEP_MIN),
       raw: { now: now, kpAt: kpAt, events: events, vc: vc, vsfi: vsfi }
     };
     render();
@@ -356,7 +358,7 @@
   }
   function renderGrid() {
     var d = state.data, p = M.PATHS.filter(function (x) { return x.id === state.path; })[0];
-    $("gridTitle").textContent = "Neste 48 timer · " + p.name;
+    $("gridTitle").textContent = "Neste 48 timer, per halvtime · " + p.name;
     var days = [], cur = null;
     d.hours.forEach(function (h) {
       var dd = dayOf(h.time);
@@ -364,18 +366,27 @@
       cur.n++;
     });
     var out = '<thead><tr class="days"><th></th>' + days.map(function (x) {
-      return '<th colspan="' + x.n + '">' + (x.n >= 3 ? x.d : "") + '</th>';
-    }).join("") + '</tr><tr><th></th>' + d.hours.map(function (h, i) {
-      return '<th class="' + (i === 0 ? "nowcol" : "") + '">' + hourOf(h.time) + '</th>';
-    }).join("") + '</tr></thead><tbody>';
-    out += '<tr class="kp"><th scope="row"><b>Kp</b></th>' + d.hours.map(function (h) {
-      return '<td class="' + (h.kp >= 5 ? "storm" : "") + '" title="Kp ' + h.kp + '">' + Math.round(h.kp) + '</td>';
+      return '<th colspan="' + x.n + '">' + (x.n >= 6 ? x.d : "") + '</th>';
+    }).join("") + '</tr><tr class="hrs"><th></th>';
+    // Ett klokkeslett per time over begge halvtimene; en halv time først står alene.
+    for (var i = 0; i < d.hours.length; ) {
+      var span = fullHour(d.hours[i].time) && i + 1 < d.hours.length ? 2 : 1;
+      out += '<th colspan="' + span + '">' + (span === 2 ? hourOf(d.hours[i].time) : "") + '</th>';
+      i += span;
+    }
+    out += '</tr></thead><tbody>';
+    function cls(h, i, extra) {
+      var c = (extra ? [extra] : []).concat(i === 0 ? ["nowcol"] : [], fullHour(h.time) ? [] : ["half"]);
+      return c.length ? ' class="' + c.join(" ") + '"' : "";
+    }
+    out += '<tr class="kp"><th scope="row"><b>Kp</b></th>' + d.hours.map(function (h, i) {
+      return '<td' + cls(h, i, h.kp >= 5 ? "storm" : "") + ' title="Kp ' + h.kp + '">' + (fullHour(h.time) ? Math.round(h.kp) : "") + '</td>';
     }).join("") + '</tr>';
     M.BANDS.forEach(function (b) {
       out += '<tr><th scope="row"><b>' + bandLabel(b.name) + '</b><i>' + (b.mhz < 10 ? b.mhz.toFixed(1) : Math.round(b.mhz)) + '</i></th>';
       d.hours.forEach(function (h, i) {
         var c = h.paths[state.path].bands[b.name];
-        out += '<td class="r' + c.rating + (i === 0 ? " nowcol" : "") + '" title="' + bandLabel(b.name) + " kl. " + hourOf(h.time) + ": " + RLABEL[c.rating] + (c.es ? " (sporadisk E)" : "") + '">' + (c.es ? "Es" : "") + '</td>';
+        out += '<td' + cls(h, i, "r" + c.rating) + ' title="' + bandLabel(b.name) + " kl. " + timeOf(h.time) + ": " + RLABEL[c.rating] + (c.es ? " (sporadisk E)" : "") + '">' + (c.es ? "Es" : "") + '</td>';
       });
       out += '</tr>';
     });
@@ -383,7 +394,9 @@
   }
   function renderChart() {
     var d = state.data, W = 980, H = 318, L = 54, Rm = 40, T = 14, B = 52;
-    var fmin = 1.5, fmax = 60, n = d.hours.length, cw = (W - L - Rm) / n;
+    var fmin = 1.5, fmax = 60, n = d.hours.length, cw = (W - L - Rm) / n, per = 60 / STEP_MIN;
+    var f0 = fullHour(d.hours[0].time) ? 0 : 1;  // første hele time
+    function every(i, hrs) { return i >= f0 && (i - f0) % (hrs * per) === 0; }
     function x(i) { return L + (i + 0.5) * cw; }
     function y(f) { f = clamp(f, fmin, fmax); return T + (Math.log(fmax) - Math.log(f)) / (Math.log(fmax) - Math.log(fmin)) * (H - T - B); }
     function pts(a) { return a.map(function (q) { return q[0].toFixed(1) + "," + q[1].toFixed(1); }).join(" "); }
@@ -410,9 +423,9 @@
       s += '<text x="' + (W - Rm + 6) + '" y="' + (y(f) + 4).toFixed(1) + '">' + f + '</text>';
     });
     s += '<text x="' + (W - Rm + 6) + '" y="' + (T - 2) + '">MHz</text>';
-    // MUF og LUF skrevet ut hver sjette time (LUF bare når den ligger godt under MUF).
+    // MUF og LUF skrevet ut hver sjette hele time (LUF bare når den ligger godt under MUF).
     d.hours.forEach(function (h, i) {
-      if (i === 0 || i % 6 !== 0 || i > n - 2) return;
+      if (i < 3 * per || !every(i, 6) || i > n - 2) return;
       var pd = h.paths[state.path];
       s += '<circle cx="' + x(i).toFixed(1) + '" cy="' + top[i][1].toFixed(1) + '" r="3" fill="var(--accent)"/>';
       s += '<text class="val" x="' + x(i).toFixed(1) + '" y="' + (top[i][1] - 8).toFixed(1) + '" text-anchor="middle" style="fill:var(--ink)">' + pd.muf.toFixed(1) + '</text>';
@@ -425,7 +438,7 @@
     s += '<circle cx="' + x(0) + '" cy="' + top[0][1].toFixed(1) + '" r="4" fill="var(--accent)"/>';
     s += '<text x="' + (x(0) + 8) + '" y="' + (top[0][1] - 8).toFixed(1) + '" style="fill:var(--ink)">' + d.hours[0].paths[state.path].muf.toFixed(1) + ' MHz</text>';
     d.hours.forEach(function (h, i) {
-      if (i % 3 === 0) s += '<text x="' + x(i).toFixed(1) + '" y="' + (H - B + 34) + '" text-anchor="middle">' + hourOf(h.time) + '</text>';
+      if (every(i, 3)) s += '<text x="' + x(i).toFixed(1) + '" y="' + (H - B + 34) + '" text-anchor="middle">' + hourOf(h.time) + '</text>';
     });
     s += '<text x="' + L + '" y="' + (H - 1) + '">Lokal tid · tall i MHz: MUF oransje, LUF lilla</text>';
     $("chart").innerHTML = s + '</svg>';

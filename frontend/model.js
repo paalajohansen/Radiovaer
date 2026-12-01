@@ -300,12 +300,23 @@
    * voacap er tabellene fra voacapAt; uten dem brukes bare den enkle modellen.
    * voacapSfi er solfluksen tabellene ble regnet for.
    * events er {xray: W/m², protons: pfu} målt nå; de gir ekstra D-lagsdempning. */
-  function forecast(lat, lon, startMs, hours, sfi, kpAt, correction, voacap, voacapSfi, events, measured) {
-    var start = Math.floor(startMs / 3600e3) * 3600e3, out = [], anchor = {};
+  /* VOACAP-tabellen ved tidspunkt t, interpolert mellom hele UTC-timer (som voacap_hour). */
+  function voacapHour(vp, t) {
+    var d = new Date(t), h = d.getUTCHours(), f = d.getUTCMinutes() / 60, n = (h + 1) % 24;
+    if (f === 0) return { muf: [vp.muf[h]], snr: [vp.snr[h]] };
+    return {
+      muf: [vp.muf[h] + (vp.muf[n] - vp.muf[h]) * f],
+      snr: [vp.snr[h].map(function (x, k) { return x + (vp.snr[n][k] - x) * f; })]
+    };
+  }
+
+  /* `steps` steg på `stepMin` minutter (60 som standard, 30 gir halvtimer). */
+  function forecast(lat, lon, startMs, steps, sfi, kpAt, correction, voacap, voacapSfi, events, measured, stepMin) {
+    var step = (stepMin || 60) * 60e3, start = Math.floor(startMs / step) * step, out = [], anchor = {};
     function corr(pid) { return correction == null ? 1 : typeof correction === "object" ? correction[pid] : correction; }
-    for (var i = 0; i < hours; i++) {
-      var t = start + i * 3600e3, kp = kpAt(t), raw = iono(lat, lon, t, sfi, kp), paths = {};
-      var decay = Math.exp(-i / NOWCAST_TAU_H);
+    for (var i = 0; i < steps; i++) {
+      var t = start + i * step, ahead = i * step / 3600e3, kp = kpAt(t), raw = iono(lat, lon, t, sfi, kp), paths = {};
+      var decay = Math.exp(-ahead / NOWCAST_TAU_H);
       PATHS.forEach(function (p) {
         var io = {}; Object.keys(raw).forEach(function (k) { io[k] = raw[k]; });
         io.fof2 = raw.fof2 * Math.pow(corr(p.id), decay);
@@ -313,12 +324,12 @@
         BANDS.forEach(function (b) { bands[b.name] = { rating: rate(b.mhz, fr.muf, fr.luf), es: false }; });
         var pd = { muf: round2(fr.muf), luf: round2(fr.luf), bands: bands };
         if (voacap) {
-          var ratio = io.fof2 / iono(lat, lon, t, voacapSfi == null ? sfi : voacapSfi, 0).fof2, h = new Date(t).getUTCHours();
+          var ratio = io.fof2 / iono(lat, lon, t, voacapSfi == null ? sfi : voacapSfi, 0).fof2, vp = voacapHour(voacap[p.id], t);
           if (ANCHORED_PATHS.indexOf(p.id) >= 0 && (measured || []).indexOf(p.id) >= 0) {
-            if (!(p.id in anchor)) anchor[p.id] = clamp(fr.muf / (voacap[p.id].muf[h] * ratio), ANCHOR_LIMITS[0], ANCHOR_LIMITS[1]);
+            if (!(p.id in anchor)) anchor[p.id] = clamp(fr.muf / (vp.muf[0] * ratio), ANCHOR_LIMITS[0], ANCHOR_LIMITS[1]);
             ratio *= Math.pow(anchor[p.id], decay);
           }
-          pd = voacapPath(voacap[p.id], h, ratio, pd, io.aurora > 0);
+          pd = voacapPath(vp, 0, ratio, pd, io.aurora > 0);
           if (p.id in anchor && decay >= ANCHOR_CLOSED_MIN) {
             BANDS.forEach(function (b) { if (b.mhz > pd.muf) pd.bands[b.name] = { rating: 0, es: false }; });
           }
@@ -332,7 +343,7 @@
             if (r > pd.bands[b.name].rating) pd.bands[b.name] = { rating: r, es: b.mhz > pd.muf };
           });
         }
-        if (events) pd = applyAbsorption(pd, dlayerK(lat, lon, t, i, kp, events.xray, events.protons), DLAYER_PASSES[p.id]);
+        if (events) pd = applyAbsorption(pd, dlayerK(lat, lon, t, ahead, kp, events.xray, events.protons), DLAYER_PASSES[p.id]);
         paths[p.id] = pd;
       });
       out.push({
@@ -358,7 +369,7 @@
     BANDS: BANDS, PATHS: PATHS, sunCos: sunCos, geomagLat: geomagLat, ssnFromSfi: ssnFromSfi, sfiFromSsn: sfiFromSsn,
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
     nowcast: nowcast, nowcastPaths: nowcastPaths, distanceKm: distanceKm, destination: destination,
-    VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapPath: voacapPath,
+    VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath,
     kpWithEstimate: kpWithEstimate, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esObserved: esObserved, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
