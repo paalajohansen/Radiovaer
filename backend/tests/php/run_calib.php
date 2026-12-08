@@ -12,6 +12,13 @@ switch ($job['mode']) {
     case 'compute':
         echo json_encode(M\calib_compute($job['obs'], $job['prev'] ?? null, $job['now']), JSON_PRESERVE_ZERO_FRACTION);
         break;
+    case 'maybe':
+        $sources = [];
+        foreach ($job['sources'] as $src => $byHour) {
+            $sources[$src] = fn(int $h) => array_key_exists((string)$h, $byHour) ? $byHour[(string)$h] : null;
+        }
+        echo json_encode(['msg' => M\calib_maybe_run($job['data'], $job['now'], $sources), 'ini' => M\calib_db_ini()]);
+        break;
     case 'run':
         $db = new PDO($job['dsn'], null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
         M\calib_schema($db);

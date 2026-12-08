@@ -689,7 +689,7 @@ def forecast(
                         if b.mhz > pd["muf"]:
                             pd["bands"][b.name] = {"rating": 0, "es": False}
             # Ekstra D-lagsdempning langs banen; merkbar dempning tar også bort gråsoneløftet.
-            ks, parts = absorption_k(p.id, geo[p.id], t, ahead, kp, ev, sub, w_ov)
+            ks, parts = absorption_k(DLAYER_PASSES[p.id], geo[p.id], t, ahead, kp, ev, sub, w_ov)
             k = _median(ks)
             if gl and p.id in GRAYLINE_PATHS:
                 pd = apply_grayline(pd, k >= ABSORB_REPORT_K)
@@ -839,15 +839,15 @@ def absorption_geometry(lat: float, lon: float) -> dict:
     return out
 
 
-def absorption_k(pid: str, dirs: list, t: datetime, ahead: float, kp: float, events: dict,
+def absorption_k(passes: float, dirs: list, t: datetime, ahead: float, kp: float, events: dict,
                  sub_mlon: float, w_ov: float) -> tuple[list[float], dict]:
     """Ekstra D-lagsdempning langs banen i hver retning, som K i dB·MHz² for hele banen
-    (en frekvens f mister K / f² dB). Svarer med (K per retning i AZ8-rekkefølge,
-    største bidrag fra hver årsak).
+    (en frekvens f mister K / f² dB). `passes` er hvor mange ganger strålen går gjennom
+    D-laget i alt (`DLAYER_PASSES`). Svarer med (K per retning i AZ8-rekkefølge, eller
+    én verdi gjentatt når `dirs` har én retning, og største bidrag fra hver årsak).
     """
     xray, protons, ov = events.get("xray"), events.get("protons"), events.get("ovation")
     ov = ov if w_ov > 0 else None
-    passes = DLAYER_PASSES[pid]
     ks = []
     parts = {c: 0.0 for c in ABSORB_CAUSES}
     for pts in dirs:
@@ -872,19 +872,44 @@ def absorption_k(pid: str, dirs: list, t: datetime, ahead: float, kp: float, eve
     return ks, parts
 
 
+def dlayer_offset_km(hop_km: float, h: float = 300.0, hd: float = 85.0) -> float:
+    """Hvor langt fra hver ende av et hopp på `hop_km` strålen krysser D-laget (i høyde
+    `hd`) med refleksjon i virtuell høyde `h`, med jordkrumning og minst 3° elevasjon."""
+    r = 6371.0
+    phi = hop_km / (2 * r)
+    b = max(3 * RAD, math.atan((math.cos(phi) - r / (r + h)) / math.sin(phi)))
+    th = math.acos(r * math.cos(b) / (r + hd)) - b
+    return min(th * r, hop_km / 2)
+
+
+def target_absorption_points(lat: float, lon: float, path: dict) -> list[tuple]:
+    """D-lagspunktene mot målet (to per hopp), i samme form som `absorption_geometry`."""
+    n, km = path["hops"], distance_km(lat, lon, path["lat"], path["lon"])
+    hop = km / n
+    off = dlayer_offset_km(hop)
+    az = bearing(lat, lon, path["lat"], path["lon"])
+    out = []
+    for i in range(n):
+        for d in (hop * i + off, hop * (i + 1) - off):
+            la, lo = destination(lat, lon, az, d)
+            out.append((la, lo, geomag_lat(la, lo), geomag_lon(la, lo), 1 / (2 * n)))
+    return out
+
+
 def _median(xs: list[float]) -> float:
     s = sorted(xs)
     n = len(s)
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
 
 
-# ---------- Justering mot WSPR-spotter siste time ----------
+# ---------- Justering mot faktiske spotter siste time ----------
 
-# Celler fra `wsprnow.py` inntil så langt fra stedet teller, mer jo nærmere.
+# Celler fra `wsprnow.py` (WSPR) og `spots.py` (PSKReporter, Reverse Beacon
+# Network og DX-cluster) inntil så langt fra stedet teller, mer jo nærmere.
 WSPR_RADIUS_KM = 500.0
 WSPR_SCALE_KM = 250.0
-# Så mange stasjoner (vektet etter avstand) med spotter på en avstand før
-# båndet regnes som åpent der.
+# Så mange stasjoner (vektet etter avstand og kilde) med spotter på en avstand
+# før båndet regnes som åpent der.
 WSPR_OPEN_MIN = 2.0
 # Så mange aktive stasjoner (vektet) på båndet uten én eneste spot på en avstand
 # før den avstanden regnes som stengt. Bare for Europa og DX: på nær-avstand er
@@ -894,41 +919,57 @@ WSPR_CLOSED_PATHS = ("eu", "dx")
 # Justeringen gjelder fullt ut nå og klinger av mot modellen med denne tidskonstanten.
 WSPR_TAU_H = 2.0
 WSPR_MAX_AGE_H = 2.0
+# Hvor mye én stasjon fra hver kilde teller. DX-cluster er spotter lagt inn av
+# folk, som helst melder det sjeldne, så der teller hver stasjon halvt.
+# Celler uten "src" er WSPR.
+SPOT_WEIGHT = {"wspr": 1.0, "pskr": 1.0, "rbn": 1.0, "dxc": 0.5}
 
 
 def wspr_nowcast(lat: float, lon: float, cells: list[dict]) -> dict:
-    """Hva WSPR-spottene rundt stedet sier om hvert bånd og hver avstand.
+    """Hva spottene rundt stedet sier om hvert bånd og hver avstand.
 
-    Svarer med {avstand: {bånd: {"st", "act", "snr", "obs"}}}, der `obs` er
-    den observerte ratingen (1–3 når båndet går, 0 når det er stille tross
-    aktivitet) eller None når spottene ikke sier noe sikkert.
+    Svarer med {avstand: {bånd: {"st", "act", "snr", "obs", "open", "src"}}}, der
+    `obs` er den observerte ratingen (1–3 når båndet går og SNR er kjent, 0 når
+    det er stille tross aktivitet) eller None når spottene ikke sier noe sikkert
+    om styrken. `open` er sann når båndet går (også når bare DX-cluster uten SNR
+    har sett det), og `src` er antall stasjoner med spotter per kilde.
     """
     acc: dict[str, dict] = {}
     for c in cells:
         d = distance_km(lat, lon, c["lat"], c["lon"])
         if d > WSPR_RADIUS_KM:
             continue
-        w = 1 / (1 + (d / WSPR_SCALE_KM) ** 2)
+        src = c.get("src", "wspr")
+        w = SPOT_WEIGHT.get(src, 1.0) / (1 + (d / WSPR_SCALE_KM) ** 2)
         for p in PATHS:
-            a = acc.setdefault(p.id, {}).setdefault(c["band"], {"st": 0.0, "act": 0.0, "raw": 0, "snr": 0.0})
-            a["act"] += w * c["act"]
+            a = acc.setdefault(p.id, {}).setdefault(
+                c["band"], {"st": 0.0, "act": 0.0, "raw": 0, "snr": 0.0, "sw": 0.0, "src": {}})
+            a["act"] += w * c.get("act", 0)
             s = c.get(p.id)
             if s:
                 a["st"] += w * s[0]
                 a["raw"] += s[0]
-                a["snr"] += w * s[0] * s[1]
+                a["src"][src] = a["src"].get(src, 0) + s[0]
+                if s[1] is not None:
+                    a["sw"] += w * s[0]
+                    a["snr"] += w * s[0] * s[1]
     out: dict[str, dict] = {}
     for pid, bands in acc.items():
         for band, a in bands.items():
-            snr = a["snr"] / a["st"] if a["st"] > 0 else None
+            snr = a["snr"] / a["sw"] if a["sw"] > 0 else None
             obs = None
-            if a["st"] >= WSPR_OPEN_MIN:
-                obs = max(1, snr_rate(snr))
+            is_open = a["st"] >= WSPR_OPEN_MIN
+            if is_open:
+                obs = None if snr is None else max(1, snr_rate(snr))
             elif pid in WSPR_CLOSED_PATHS and a["raw"] == 0 and a["act"] >= WSPR_ACTIVE_MIN:
                 obs = 0
             out.setdefault(pid, {})[band] = {"st": round(a["st"], 2), "act": round(a["act"], 2),
-                                            "snr": None if snr is None else round(snr, 1), "obs": obs}
+                                            "snr": None if snr is None else round(snr, 1), "obs": obs,
+                                            "open": is_open, "src": a["src"]}
     return out
+
+
+spots_nowcast = wspr_nowcast
 
 
 def wspr_target(model_rating: int, obs: int) -> int:
@@ -963,10 +1004,14 @@ def apply_wspr(hours: list[dict], obs: dict, obs_time: datetime) -> list[dict]:
         return hours
     for pid, bands in obs.items():
         for band, o in bands.items():
-            if o["obs"] is None:
+            m0 = hours[0]["paths"][pid]["bands"][band]["rating"]
+            if o["obs"] is not None:
+                delta = wspr_target(m0, o["obs"]) - m0
+            elif o.get("open"):
+                # Åpent, men uten kjent styrke (bare DX-cluster): i alle fall svakt.
+                delta = max(1, m0) - m0
+            else:
                 continue
-            delta = wspr_target(hours[0]["paths"][pid]["bands"][band]["rating"], o["obs"]) \
-                - hours[0]["paths"][pid]["bands"][band]["rating"]
             if delta == 0:
                 continue
             for h in hours:
@@ -981,3 +1026,293 @@ def apply_wspr(hours: list[dict], obs: dict, obs_time: datetime) -> list[dict]:
                     h["paths"][pid]["bands"][band] = {"rating": r, "es": old["es"] and r > 0,
                                                       "wspr": r - old["rating"]}
     return hours
+
+
+def merge_spots(sets: list) -> dict | None:
+    """Slår sammen spotdata fra flere kilder (wspr.json, spots.json, live-henting).
+
+    Hvert sett har "time" og "cells". Sett som er mer enn WSPR_MAX_AGE_H eldre enn
+    det nyeste, tas ikke med. Tiden for det samlede settet er det eldste som er
+    med, så justeringen ikke gjelder fullt ut lenger enn den eldste kilden tilsier.
+    """
+    sets = [s for s in sets if s and s.get("cells") is not None and s.get("time")]
+    if not sets:
+        return None
+    ts = [datetime.fromisoformat(s["time"].replace("Z", "+00:00")) for s in sets]
+    newest = max(ts)
+    keep = [(t, s) for t, s in zip(ts, sets) if (newest - t).total_seconds() <= WSPR_MAX_AGE_H * 3600]
+    oldest = min(t for t, _ in keep)
+    return {"time": oldest.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+            "cells": [c for _, s in keep for c in s["cells"]]}
+
+
+# ---------- Prognose mot et valgt mål ----------
+
+# Kortere enn dette er målet «nær», og prognosen er den samme som for nær-avstanden.
+TARGET_NVIS_KM = 400.0
+# Lengste hopp i F2-laget; lengre stier deles i like lange hopp.
+TARGET_HOP_KM = 4000.0
+# Stier opp til så lange reflekteres midtveis; lengre stier styres av to punkter
+# så langt inn fra hver ende (CCIR-metoden VOACAP også bruker).
+TARGET_CP_SINGLE_KM = 4000.0
+TARGET_CP_END_KM = 2000.0
+# MUF-faktor (MUF = foF2 × M) etter hopplengde, lineært mellom punktene. Samme
+# verdier som avstandsklassene: nær 1,05, Europa (1300 km) 2,7 og DX 3,2.
+TARGET_M = [(0.0, 1.05), (1300.0, 2.7), (3250.0, 3.2), (4000.0, 3.2)]
+# Hvor mange ganger signalet går gjennom D-laget per hopp (skrått innfall).
+TARGET_PASSES_PER_HOP = 3.0
+# Sporadisk E kan bære ett hopp på denne avstanden.
+TARGET_ES_KM = (500.0, 2500.0)
+
+
+def bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Retning (grader fra nord) langs storsirkelen fra punkt 1 mot punkt 2."""
+    p1, p2, dl = lat1 * RAD, lat2 * RAD, (lon2 - lon1) * RAD
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.atan2(y, x) / RAD + 360) % 360
+
+
+def _interp(table: list[tuple[float, float]], x: float) -> float:
+    if x <= table[0][0]:
+        return table[0][1]
+    for (x0, y0), (x1, y1) in zip(table, table[1:]):
+        if x <= x1:
+            return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    return table[-1][1]
+
+
+def target_class(km: float) -> str:
+    """Avstandsklassen som passer til en stilengde (for LUF, Es og dempning)."""
+    return "nvis" if km < TARGET_NVIS_KM else "eu" if km <= 2500 else "dx"
+
+
+def target_path(lat: float, lon: float, tlat: float, tlon: float) -> dict:
+    """Geometrien mot målet: avstand, retning, hopp og punktene som styrer MUF.
+
+    `points` er refleksjonspunktene som bestemmer MUF (ett midtveis på stier opp
+    til 4000 km, ellers 2000 km inn fra hver ende), `hops` midtpunktet på hvert hopp
+    og `samples` hele banen med høyst 500 km mellomrom (for kart og visning).
+    Nordlys-, PCA- og flaredempningen regnes der strålen krysser D-laget, to steder
+    per hopp (`target_absorption_points`).
+    """
+    km = distance_km(lat, lon, tlat, tlon)
+    az = bearing(lat, lon, tlat, tlon)
+    n = max(1, math.ceil(km / TARGET_HOP_KM))
+    hop = km / n
+    if km <= TARGET_CP_SINGLE_KM:
+        points = [destination(lat, lon, az, km / 2)]
+    else:
+        points = [destination(lat, lon, az, TARGET_CP_END_KM), destination(lat, lon, az, km - TARGET_CP_END_KM)]
+    hops = [destination(lat, lon, az, hop * (i + 0.5)) for i in range(n)]
+    m = max(1, math.ceil(km / 500))
+    samples = [destination(lat, lon, az, km * i / m) for i in range(m + 1)]
+    return {"lat": tlat, "lon": tlon, "km": round(km), "az": round(az, 1), "hops": n,
+            "hop_km": round(hop), "m": round(_interp(TARGET_M, hop), 3), "class": target_class(km),
+            "points": [[round(a, 3), round(b, 3)] for a, b in points],
+            "hop_points": [[round(a, 3), round(b, 3)] for a, b in hops],
+            "samples": [[round(a, 3), round(b, 3)] for a, b in samples]}
+
+
+def _target_corner(c: dict, az: float, km: float) -> dict:
+    """VOACAP for retning `az` og avstand `km` fra ett rutepunkt (lineært i retning, log i avstand)."""
+    def at_az(s: dict) -> dict:
+        n = len(s["az"])
+        x = (az % 360) / (360 / n)
+        i = int(math.floor(x)) % n
+        f = x - math.floor(x)
+        j = (i + 1) % n
+        return {"muf": [a + (b - a) * f for a, b in zip(s["muf"][i], s["muf"][j])],
+                "snr": [[a + (b - a) * f for a, b in zip(ra, rb)] for ra, rb in zip(s["snr"][i], s["snr"][j])]}
+
+    sets = c["sets"]
+    if km <= sets[0]["km"]:
+        # Kortere enn første avstand: lavere MUF (brattere hopp), samme SNR.
+        v = at_az(sets[0])
+        k = _interp(TARGET_M, km) / _interp(TARGET_M, sets[0]["km"])
+        return {"muf": [x * k for x in v["muf"]], "snr": v["snr"]}
+    if km >= sets[-1]["km"]:
+        # Lengre enn siste avstand: samme MUF, mer spredningstap.
+        v = at_az(sets[-1])
+        loss = 20 * math.log10(km / sets[-1]["km"])
+        return {"muf": v["muf"], "snr": [[x - loss for x in row] for row in v["snr"]]}
+    k = next(k for k in range(1, len(sets)) if km <= sets[k]["km"])
+    a, b = at_az(sets[k - 1]), at_az(sets[k])
+    f = math.log(km / sets[k - 1]["km"]) / math.log(sets[k]["km"] / sets[k - 1]["km"])
+    return _mix({"t": a}, {"t": b}, f)["t"]
+
+
+def target_corners(lat: float, lon: float, lats: list[int], lons: list[int]) -> list[tuple[int, int]]:
+    """De fire rutepunktene rundt stedet (færre ved kanten av rutenettet)."""
+    lo, hi = lats[0], lats[-1]
+    for la in lats:
+        if la <= lat:
+            lo = la
+    for la in reversed(lats):
+        if la >= lat:
+            hi = la
+    if lat < lats[0]:
+        hi = lo
+    if lat > lats[-1]:
+        lo = hi
+    step = lons[1] - lons[0]
+    x = (lon - lons[0]) % 360
+    i = int(math.floor(x / step)) % len(lons)
+    j = (i + 1) % len(lons)
+    out = []
+    for la in ([lo] if lo == hi else [lo, hi]):
+        out += [(la, lons[i]), (la, lons[j])]
+    return out
+
+
+def voacap_target(lat: float, lon: float, corners: list[dict], az: float, km: float) -> dict:
+    """VOACAP-tabellen mot målet: {"muf": [24], "snr": [24][bånd]}.
+
+    `corners` er retningsfilene (`voacap.target_file`) for rutepunktene rundt
+    stedet, som `target_corners` gir dem. Hvert punkt leses av i retning og
+    avstand, og så interpoleres det mellom punktene som i `voacap_at`.
+    """
+    vals = {(c["lat"], c["lon"]): _target_corner(c, az, km) for c in corners}
+    lats = sorted({c["lat"] for c in corners})
+    rows = []
+    for la in lats:
+        pts = sorted((c for c in corners if c["lat"] == la), key=lambda c: c["lon"])
+        if len(pts) == 1:
+            rows.append(vals[(la, pts[0]["lon"])])
+            continue
+        a, b = pts
+        if (b["lon"] - a["lon"]) % 360 > 180:  # over datolinja: b ligger vest for a
+            a, b = b, a
+        step = (b["lon"] - a["lon"]) % 360
+        f = ((lon - a["lon"]) % 360) / step
+        rows.append(_mix({"t": vals[(la, a["lon"])]}, {"t": vals[(la, b["lon"])]}, _clamp(f, 0, 1))["t"])
+    if len(rows) == 1:
+        return rows[0]
+    f = _clamp((lat - lats[0]) / (lats[1] - lats[0]), 0, 1)
+    return _mix({"t": rows[0]}, {"t": rows[1]}, f)["t"]
+
+
+def nowcast_target(lat: float, lon: float, now: datetime, stations: list[dict], sfi: float,
+                   kp_at: Callable[[datetime], float], path: dict) -> dict:
+    """Ionosondejustering regnet der signalet mot målet reflekteres."""
+    pts = [tuple(p) for p in path["points"]]
+    return nowcast(lat, lon, now, stations, sfi, kp_at, pts, NOWCAST_PRIOR, NOWCAST_KIND[path["class"]])
+
+
+def add_target(
+    hours: list[dict],
+    lat: float,
+    lon: float,
+    path: dict,
+    sfi: float,
+    kp_at: Callable[[datetime], float],
+    correction: float | dict = 1.0,
+    vtarget: dict | None = None,
+    voacap_sfi: float | None = None,
+    events: dict | None = None,
+    calibration: dict | None = None,
+) -> list[dict]:
+    """Legger prognosen mot målet inn som `paths["target"]` i hvert steg av `forecast`.
+
+    `path` er fra `target_path`. Den enkle modellen regnes langs banen: MUF er
+    den laveste av foF2 × M i punktene som styrer stien, LUF følger dagslyset der
+    hoppene krysser D-laget. `correction` er
+    foF2-faktoren (eller hele svaret) fra `nowcast_target`, og den går over i
+    døgnprofilen som i `forecast` (`correction_at`). `calibration` er kalibreringen
+    mot spotter; avstandsklassen stien ligner mest, bestemmer hvilken som brukes.
+    `vtarget` er VOACAP-tabellen fra `voacap_target`; bånd- og MUF-siden flyttes
+    som for avstandsklassene, med foF2-forholdet i punktet som styrer MUF.
+    Ekstra D-lagsdempning (nordlys med OVATION eller Kp, PCA, utbrudd) regnes der
+    strålen krysser D-laget, som `absorption_k`; `absorb` har da `k` som ett tall. Er målet
+    nærmere enn 400 km, er prognosen den samme som for nær-avstanden.
+    """
+    if not hours:
+        return hours
+    if path["class"] == "nvis":
+        for h in hours:
+            nv = h["paths"]["nvis"]
+            h["paths"]["target"] = {"muf": nv["muf"], "luf": nv["luf"],
+                                    "bands": {b: dict(v) for b, v in nv["bands"].items()}}
+            if nv.get("absorb"):
+                h["paths"]["target"]["absorb"] = {"k": nv["absorb"]["k"][0], "cause": list(nv["absorb"]["cause"])}
+        return hours
+    p = next(x for x in PATHS if x.id == path["class"])
+    t0 = datetime.fromisoformat(hours[0]["time"].replace("Z", "+00:00"))
+    pts = [tuple(x) for x in path["points"]]
+    hop_pts = [tuple(x) for x in path["hop_points"]]
+    ev = events or {}
+    dpts = [target_absorption_points(lat, lon, path)]
+    passes = TARGET_PASSES_PER_HOP * path["hops"]
+    ov = ovation_usable(ev.get("ovation"), t0)
+    for h in hours:
+        t = datetime.fromisoformat(h["time"].replace("Z", "+00:00"))
+        ahead = (t - t0).total_seconds() / 3600
+        kp = kp_at(t)
+        c = correction_at(correction, ahead, t)
+        # MUF: punktet med lavest foF2 × M styrer.
+        best = None
+        for q in pts:
+            fo = iono(q[0], q[1], t, sfi, kp).fof2 * c
+            if best is None or fo < best[1]:
+                best = (q, fo)
+        muf = best[1] * path["m"]
+        absorption = max(iono(q[0], q[1], t, sfi, kp).absorption for q in hop_pts)
+        luf = p.luf_base + p.luf_day * absorption
+        # Ekstra D-lagsdempning (nordlys, PCA, utbrudd) der strålen krysser D-laget.
+        ks, parts = absorption_k(passes, dpts, t, ahead, kp, ev, subsolar_mlon(t), ovation_weight(ov, t))
+        k = ks[0]
+        bands = {b.name: {"rating": rate(b.mhz, muf, luf), "es": False} for b in BANDS}
+        pd = {"muf": round(muf, 2), "luf": round(luf, 2), "bands": bands}
+        if vtarget:
+            q = best[0]
+            base = iono(q[0], q[1], t, sfi if voacap_sfi is None else voacap_sfi, 0).fof2
+            offs = calibration_offsets(calibration, lat, lon, t, kp).get(p.id)
+            pd = voacap_path(voacap_hour(vtarget, t), 0, best[1] / base, pd, offs)
+        ends = target_grayline(lat, lon, path["lat"], path["lon"], t)
+        if ends:
+            pd = apply_grayline(pd, k >= ABSORB_REPORT_K)
+            pd["grayline_at"] = ends
+        mid = hop_pts[0]
+        es_ok = path["hops"] == 1 and TARGET_ES_KM[0] <= path["km"] <= TARGET_ES_KM[1]
+        if es_ok:
+            for b in BANDS:
+                if pd["bands"][b.name]["rating"] < 1 and es_possible(mid[0], mid[1], t, PATHS[1], b.mhz):
+                    pd["bands"][b.name] = {"rating": 1, "es": True}
+            if events and events.get("es"):
+                for b in BANDS:
+                    r = _es_seen_at(mid, t, b.mhz, events["es"]) if b.mhz >= 24 else 0
+                    if r > pd["bands"][b.name]["rating"]:
+                        pd["bands"][b.name] = {"rating": r, "es": b.mhz > pd["muf"]}
+        pd = apply_absorption(pd, k, 1.0)
+        if k >= ABSORB_REPORT_K:
+            peak = max(parts.values())
+            pd["absorb"] = {"k": round(k), "cause": [c for c in ABSORB_CAUSES if parts[c] >= 0.3 * peak]}
+        h["paths"]["target"] = pd
+    return hours
+
+
+def target_grayline(lat: float, lon: float, tlat: float, tlon: float, t: datetime) -> list[dict]:
+    """Gråsone på stien mot målet: terminatoren passerer den ene enden mens den
+    andre også er i mørke eller gråsone. Svarer med endene som ligger i gråsonen
+    ({"end": "here"|"target", "phase", "elev"}), eller tom liste."""
+    here, there = grayline(lat, lon, t), grayline(tlat, tlon, t)
+    out = []
+    if here and sun_elev(tlat, tlon, t) <= GRAYLINE_ELEV[1]:
+        out.append({"end": "here", **here})
+    if there and sun_elev(lat, lon, t) <= GRAYLINE_ELEV[1]:
+        out.append({"end": "target", **there})
+    return out
+
+
+def _es_seen_at(pt: tuple[float, float], t: datetime, f: float, cells: list[dict]) -> int:
+    """Som `es_observed`, men for celler nær ett bestemt refleksjonspunkt."""
+    best = 0
+    for c in cells:
+        if c["mhz"] < f - 0.5:
+            continue
+        tc = datetime.fromisoformat(c["time"].replace("Z", "+00:00"))
+        age = (t - tc).total_seconds() / 3600
+        r = 2 if age <= ES_HOLD_H[0] else 1 if age <= ES_HOLD_H[1] else 0
+        if r > best and distance_km(pt[0], pt[1], c["lat"], c["lon"]) <= ES_RADIUS_KM:
+            best = r
+    return best

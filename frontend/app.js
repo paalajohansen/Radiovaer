@@ -17,10 +17,22 @@
     ["London", 51.51, -0.13, "Europe/London"], ["Berlin", 52.52, 13.4, "Europe/Berlin"], ["New York", 40.71, -74.0, "America/New_York"],
     ["Los Angeles", 34.05, -118.24, "America/Los_Angeles"], ["Tokyo", 35.68, 139.69, "Asia/Tokyo"], ["Sydney", -33.87, 151.21, "Australia/Sydney"]
   ];
+  // Faste mål for prognosen mot et område (navn, by, lat, lon).
+  var TARGETS = [
+    ["USA østkyst", "New York", 40.71, -74.0], ["USA midtvest", "Chicago", 41.88, -87.63],
+    ["USA vestkyst", "Los Angeles", 34.05, -118.24], ["Alaska", "Anchorage", 61.22, -149.9],
+    ["Hawaii", "Honolulu", 21.31, -157.86], ["Karibia", "Puerto Rico", 18.22, -66.59],
+    ["Brasil", "São Paulo", -23.55, -46.63], ["Argentina", "Buenos Aires", -34.6, -58.38],
+    ["Kanariøyene", "Tenerife", 28.29, -16.63], ["Sør-Europa", "Roma", 41.9, 12.5],
+    ["Sør-Afrika", "Johannesburg", -26.2, 28.05], ["Midtøsten", "Dubai", 25.2, 55.27],
+    ["India", "Delhi", 28.61, 77.21], ["Kina", "Beijing", 39.9, 116.4], ["Japan", "Tokyo", 35.68, 139.69],
+    ["Sørøst-Asia", "Singapore", 1.35, 103.82], ["Australia vest", "Perth", -31.95, 115.86],
+    ["Australia øst (VK)", "Sydney", -33.87, 151.21], ["New Zealand (ZL)", "Auckland", -36.85, 174.76]
+  ];
   var state = {
     place: { name: "Oslo", lat: 59.91, lon: 10.75, tz: "Europe/Oslo" },
-    path: "dx", live: null, data: null,
-    voacap: { meta: null, rows: {} }, calib: null
+    path: "dx", live: null, data: null, target: null,
+    voacap: { meta: null, rows: {}, dir: {} }, calib: null
   };
   window.RadiovaerApp = { state: state };  // leses av angle-ui.js
 
@@ -96,15 +108,25 @@
     var corr = nc;
     function measuredPaths(nc) { return Object.keys(nc).filter(function (k) { return nc[k].stations.length > 0; }); }
     var vc = voacapHere(), meta = state.voacap.meta, vsfi = vc ? M.sfiFromSsn(meta.ssn) : null;
-    // Til slutt flyttes de nærmeste timene mot det WSPR-spottene rundt stedet viste siste time.
-    var ws = state.wspr, wn = ws ? M.wsprNowcast(p.lat, p.lon, ws.cells) : null;
+    // Til slutt flyttes de nærmeste timene mot det spottene rundt stedet viste siste time
+    // (WSPR, Reverse Beacon Network og DX-cluster fra timesjobben; serveren legger til PSKReporter).
+    var ws = M.mergeSpots([state.wspr, state.spots]), wn = ws ? M.wsprNowcast(p.lat, p.lon, ws.cells) : null;
     // Kalibreringen mot spotter over tid (data/calib/calibration.json, regnet ut på serveren hvert døgn).
     var hours = M.forecast(p.lat, p.lon, now, STEPS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc), STEP_MIN, state.calib);
+    // Mot et valgt mål: langs storsirkelen, med ionosonder der stien reflekteres og VOACAP for den retningen.
+    var tg = null;
+    if (state.target) {
+      var tp = M.targetPath(p.lat, p.lon, state.target.lat, state.target.lon);
+      var tnc = state.ionosondes ? M.nowcastTarget(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt, tp) : none;
+      var vt = voacapTargetHere(tp), tsfi = meta ? M.sfiFromSsn(meta.ssn) : null;
+      M.addTarget(hours, p.lat, p.lon, tp, sfi, kpAt, tnc, vt, tsfi, events, state.calib);
+      tg = { path: tp, nowcast: tnc, voacap: !!vt, vt: vt };
+    }
     if (wn) M.applyWspr(hours, wn, Date.parse(ws.time));
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
       locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc, voacap: !!vc,
-      hours: hours, wspr: wn, wsprTime: ws ? ws.time : null, server: false,
+      hours: hours, wspr: wn, wsprTime: ws ? ws.time : null, spotSources: localSources(), server: false, target: tg,
       raw: { now: now, kpAt: kpAt, events: events, vc: vc, vsfi: vsfi }
     };
     render();
@@ -112,20 +134,25 @@
     fetchServerForecast(p, state.data);
   }
 
-  // Prognosen regnes også på serveren (api/v1/forecast.php), med WSPR-spotter som er
+  // Prognosen regnes også på serveren (api/v1/forecast.php), med spotter (WSPR, PSKReporter, RBN, DX-cluster) som er
   // høyst 10 minutter gamle. Svarer den, erstatter den utregningen i nettleseren;
   // ellers blir nettleserens prognose stående.
   function fetchServerForecast(place, local) {
-    var url = "api/v1/forecast.php?lat=" + place.lat.toFixed(4) + "&lon=" + place.lon.toFixed(4) + "&steps=" + STEPS + "&step=" + STEP_MIN;
+    var target = state.target;
+    var url = "api/v1/forecast.php?lat=" + place.lat.toFixed(4) + "&lon=" + place.lon.toFixed(4) + "&steps=" + STEPS + "&step=" + STEP_MIN +
+      (target ? "&to=" + target.lat.toFixed(4) + "," + target.lon.toFixed(4) : "");
     fetch(url).then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
     }).then(function (f) {
       if (state.place !== place || state.data !== local || !f.hours || f.hours.length !== local.hours.length) return;
+      if (state.target !== target || (target && !f.target)) return;
       local.hours = f.hours;
+      if (target) { local.target.nowcast = f.target.nowcast; local.target.voacap = f.target.voacap; }
       local.nowcast = f.nowcast;
       local.wspr = f.wspr ? f.wspr.obs : null;
       local.wsprTime = f.wspr ? f.wspr.time : null;
+      if (f.spots) { local.wspr = f.spots.obs; local.wsprTime = f.spots.time; local.spotSources = f.spots.sources; }
       local.server = true;
       render();
       try { document.dispatchEvent(new Event("radiovaer:data")); } catch (e) {}
@@ -146,14 +173,36 @@
     if (rows.some(function (r) { return !r; })) return null;
     return M.voacapAt(state.place.lat, state.place.lon, rows);
   }
+  // Retningstabellene (data/voacap/dir/{lat}_{lon}.json) for rutepunktene rundt stedet,
+  // bare når et mål er valgt.
+  function voacapTargetHere(tp) {
+    var v = state.voacap;
+    if (!v.meta || !v.meta.targets) return null;
+    var cs = M.targetCorners(state.place.lat, state.place.lon, v.meta.lats, v.meta.lons).map(function (c) { return v.dir[c[0] + "_" + c[1]]; });
+    if (cs.some(function (c) { return !c; })) return null;
+    return M.voacapTarget(state.place.lat, state.place.lon, cs, tp.az, tp.km);
+  }
+  function loadVoacapDir() {
+    var v = state.voacap;
+    if (!v.meta || !v.meta.targets || !state.target) return Promise.resolve(false);
+    var missing = M.targetCorners(state.place.lat, state.place.lon, v.meta.lats, v.meta.lons)
+      .map(function (c) { return c[0] + "_" + c[1]; }).filter(function (k) { return !v.dir[k]; });
+    return Promise.all(missing.map(function (k) {
+      return fetch("data/voacap/dir/" + k + ".json?v=" + encodeURIComponent(v.meta.generated_at)).then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      }).then(function (d) { if (state.voacap === v) v.dir[k] = d; });
+    })).then(function () { return missing.length > 0; }).catch(function () { return false; });
+  }
+
   function loadVoacapMeta() {
     return fetch("data/voacap/meta.json", { cache: "no-cache" }).then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
     }).then(function (m) {
       var old = state.voacap.meta;
-      if (!old || old.generated_at !== m.generated_at) state.voacap = { meta: m, rows: {} };
-    }).catch(function () { state.voacap = { meta: null, rows: {} }; });
+      if (!old || old.generated_at !== m.generated_at) state.voacap = { meta: m, rows: {}, dir: {} };
+    }).catch(function () { state.voacap = { meta: null, rows: {}, dir: {} }; });
   }
   function loadVoacapRows() {
     var v = state.voacap;
@@ -188,6 +237,22 @@
     }).then(function (d) { state.ovation = d; }).catch(function () { state.ovation = null; });
   }
 
+  function loadSpots() {
+    return fetch("data/spots.json", { cache: "no-cache" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (d) { state.spots = d; }).catch(function () { state.spots = null; });
+  }
+
+  // Kildene nettleseren selv har spotter fra (samme form som "sources" fra serveren).
+  function localSources() {
+    var out = {};
+    if (state.wspr) out.wspr = { time: state.wspr.time, from: "hourly", cells: state.wspr.cells.length };
+    var sp = state.spots && state.spots.sources;
+    if (sp) Object.keys(sp).forEach(function (k) { out[k] = { time: sp[k].time, from: "hourly", cells: sp[k].cells }; });
+    return out;
+  }
+
   function loadCalibration() {
     return fetch("data/calib/calibration.json", { cache: "no-cache" }).then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
@@ -196,7 +261,7 @@
   }
 
   function loadAll() {
-    return loadIonosondes().then(loadWspr).then(loadCalibration).then(loadOvation).then(loadVoacapMeta).then(loadVoacapRows).then(loadIndices);
+    return loadIonosondes().then(loadWspr).then(loadSpots).then(loadCalibration).then(loadOvation).then(loadVoacapMeta).then(loadVoacapRows).then(loadVoacapDir).then(loadIndices);
   }
 
   function loadIndices() {
@@ -268,7 +333,7 @@
     var m = state.voacap.meta, el = $("model");
     if (state.data.voacap) {
       var month = new Intl.DateTimeFormat("nb-NO", { month: "long" }).format(new Date(Date.UTC(m.year, m.month - 1, 15)));
-      el.textContent = "Prognose fra VOACAP (median for " + month + ", solflekktall " + m.ssn + "), justert for Kp, målt foF2 og WSPR-spotter" +
+      el.textContent = "Prognose fra VOACAP (median for " + month + ", solflekktall " + m.ssn + "), justert for Kp, målt foF2 og faktiske spotter" +
         (state.calib && state.calib.groups ? ", kalibrert mot spotter over tid" : "") +
         (state.data.server ? ", regnet på serveren." : ".");
       el.className = "src";
@@ -317,7 +382,19 @@
   function absorbAlert() {
     var d = state.data;
     if (!d || !d.hours) return null;
-    for (var i = 0; i < Math.min(d.hours.length, 24 * 60 / STEP_MIN); i++) {
+    var n = Math.min(d.hours.length, 24 * 60 / STEP_MIN);
+    // Mot et valgt mål: én bane, så dempningen står rett i ratingen.
+    if (state.target && d.hours[0].paths.target) {
+      for (var j = 0; j < n; j++) {
+        var ta = d.hours[j].paths.target.absorb;
+        if (!ta || ta.k < ABSORB_ALERT_K) continue;
+        var tt = ta.cause.indexOf("aurora") >= 0 ? "Nordlysdempning" : ta.cause.indexOf("pca") >= 0 ? "Polkalottdempning" : "D-lagsdempning";
+        return "<b>" + tt + " mot " + esc(state.target.name) + (j === 0 ? "" : " fra kl. " + timeOf(Date.parse(d.hours[j].time))) + "</b> · " +
+          "Banen er dempet av " + listBands(ta.cause.map(function (c) { return CAUSE[c]; })) + ", omtrent " + num(ta.k / (7.1 * 7.1), 0) +
+          " dB på 40 m og " + num(ta.k / (14.2 * 14.2), 0) + " dB på 20 m.";
+      }
+    }
+    for (var i = 0; i < n; i++) {
       var h = d.hours[i], dx = dampedDirs(h.paths.dx);
       if (!dx.length) continue;
       var pd = h.paths.dx, all = dx.length === 8, worst = Math.max.apply(null, dx.map(function (x) { return x.k; }));
@@ -357,20 +434,29 @@
     }).join(" · ") + " <small>midtpunkter fra WSPR</small>";
   }
 
-  // Det WSPR-spottene rundt stedet sier per avstand: bånd som går (med SNR) og bånd som er stille.
+  var SPOT_NAMES = { wspr: "WSPR", pskr: "PSKReporter", rbn: "RBN", dxc: "DX-cluster" };
+
+  // Det spottene rundt stedet sier per avstand: bånd som går (med SNR) og bånd som er stille.
   function wsprSeen(wn) {
     if (!state.data.wsprTime) return "ingen data";
-    if (!wn || !Object.keys(wn).length) return "ingen WSPR-stasjoner inntil " + M.WSPR_RADIUS_KM + " km";
+    if (!wn || !Object.keys(wn).length) return "ingen spottende stasjoner inntil " + M.WSPR_RADIUS_KM + " km";
     return M.PATHS.map(function (pp) {
       var bs = wn[pp.id] || {}, open = [], quiet = [];
       M.BANDS.forEach(function (b) {
         var o = bs[b.name];
-        if (!o || o.obs == null) return;
+        if (!o) return;
         if (o.obs > 0) open.push(bandLabel(b.name) + " " + num(o.snr, 0));
-        else quiet.push(bandLabel(b.name));
+        else if (o.obs == null && o.open) open.push(bandLabel(b.name));
+        else if (o.obs === 0) quiet.push(bandLabel(b.name));
       });
       return SHORT[pp.id] + ": " + (open.length ? open.join(", ") : "ingen") + (quiet.length ? " · stille: " + quiet.join(", ") : "");
-    }).join(" · ") + " <small>åpne bånd med SNR i dB-Hz ved 100 W, hentet " + esc(state.data.wsprTime.slice(11, 16)) + " UTC</small>";
+    }).join(" · ") + " <small>åpne bånd med SNR i dB-Hz ved 100 W, hentet " + esc(state.data.wsprTime.slice(11, 16)) + " UTC fra " +
+      esc(spotSourceList()) + "</small>";
+  }
+
+  function spotSourceList() {
+    var s = state.data.spotSources || {};
+    return Object.keys(s).filter(function (k) { return s[k].cells > 0; }).map(function (k) { return SPOT_NAMES[k] || k; }).join(", ") || "ingen kilder";
   }
 
   // Nordlysovalen over stedet: OVATION-sannsynlighet, magnetisk lokaltid og Kp-ovalens grense.
@@ -420,22 +506,23 @@
           ab.k.map(function (x, i) { return DIRS[i] + " " + num(x / 50.41, 0); }).join(", ") + ")");
       }).join(" · ") + " <small>flare, PCA og nordlys der strålen går gjennom D-laget</small>"],
       ["Sporadisk E sett", esSeen(p, k.es, l.es)],
-      ["WSPR siste time", wsprSeen(d.wspr)],
+      ["Spotter siste time", wsprSeen(d.wspr)],
       ["VOACAP", m ? (d.voacap ? "median for " + m.year + "-" + String(m.month).padStart(2, "0") + ", regnet " + esc(m.generated_at.replace("T", " ").slice(0, 16)) + " UTC" : "tabeller ikke lastet") : "mangler"]
     ];
     var html = '<table class="raw"><tbody>' + rows.map(function (x) { return "<tr><th scope=\"row\">" + x[0] + "</th><td>" + x[1] + "</td></tr>"; }).join("") + "</tbody></table>";
-    var hour = new Date(t).getUTCHours();
-    html += '<table class="raw bands"><thead><tr><th>Bånd</th>' + M.PATHS.map(function (pp) {
-      return '<th colspan="2">' + SHORT[pp.id] + "</th>";
-    }).join("") + '</tr><tr><th></th>' + M.PATHS.map(function () { return "<th>SNR</th><th>Rating</th>"; }).join("") + "</tr></thead><tbody>";
-    html += '<tr><th scope="row">MUF / LUF</th>' + M.PATHS.map(function (pp) {
-      var pd = h0.paths[pp.id], v = r.vc ? r.vc[pp.id].muf[hour] : null;
+    var hour = new Date(t).getUTCHours(), ps = shownPaths();
+    function vtab(id) { return id === "target" ? (d.target && d.target.vt) : r.vc ? r.vc[id] : null; }
+    html += '<table class="raw bands"><thead><tr><th>Bånd</th>' + ps.map(function (pp) {
+      return '<th colspan="2">' + esc(pp.short) + "</th>";
+    }).join("") + '</tr><tr><th></th>' + ps.map(function () { return "<th>SNR</th><th>Rating</th>"; }).join("") + "</tr></thead><tbody>";
+    html += '<tr><th scope="row">MUF / LUF</th>' + ps.map(function (pp) {
+      var pd = h0.paths[pp.id], vv = vtab(pp.id), v = vv ? vv.muf[hour] : null;
       return '<td colspan="2">' + num(pd.muf) + " / " + num(pd.luf) + (v ? " <small>(VOACAP " + num(v) + ")</small>" : "") + "</td>";
     }).join("") + "</tr>";
     M.BANDS.forEach(function (b) {
       var vi = M.VOACAP_BANDS.indexOf(b);
-      html += '<tr><th scope="row">' + bandLabel(b.name) + "</th>" + M.PATHS.map(function (pp) {
-        var snr = r.vc && vi >= 0 ? num(r.vc[pp.id].snr[hour][vi], 0) : "–", br = h0.paths[pp.id].bands[b.name];
+      html += '<tr><th scope="row">' + bandLabel(b.name) + "</th>" + ps.map(function (pp) {
+        var vv = vtab(pp.id), snr = vv && vi >= 0 ? num(vv.snr[hour][vi], 0) : "–", br = h0.paths[pp.id].bands[b.name];
         var gl = (h0.paths[pp.id].grayline || []).indexOf(b.name) >= 0;
         return "<td>" + snr + "</td><td>" + br.rating + (br.es ? " Es" : "") + (gl ? " G" : "") + (br.wspr ? " W" + (br.wspr > 0 ? "+" : "") + br.wspr : "") + "</td>";
       }).join("") + "</tr>";
@@ -517,9 +604,9 @@
         M.BANDS.forEach(function (b) { var w = h.paths[p.id].bands[b.name].wspr; if (w > 0) up++; if (w < 0) down++; });
       });
     });
-    M.PATHS.forEach(function (p) { Object.keys(wn[p.id] || {}).forEach(function (b) { if (wn[p.id][b].obs != null) n++; }); });
-    el.textContent = !n ? "For få WSPR-stasjoner nær deg siste time til å justere prognosen." :
-      "WSPR-spotter nær deg siste time: " + (up || down ? (up ? up + " bånd hevet" : "") + (up && down ? " og " : "") + (down ? down + " senket" : "") +
+    M.PATHS.forEach(function (p) { Object.keys(wn[p.id] || {}).forEach(function (b) { if (wn[p.id][b].obs != null || wn[p.id][b].open) n++; }); });
+    el.textContent = !n ? "For få spottende stasjoner nær deg siste time til å justere prognosen." :
+      "Spotter nær deg siste time (" + spotSourceList() + "): " + (up || down ? (up ? up + " bånd hevet" : "") + (up && down ? " og " : "") + (down ? down + " senket" : "") +
         " nå (merket ↑ ↓), og justeringen avtar de neste par timene." : "prognosen stemmer med det som går nå.");
   }
 
@@ -531,22 +618,53 @@
   }
   function renderNow() {
     var h = state.data.hours[0];
-    $("now").innerHTML = M.PATHS.map(function (p) {
+    $("now").innerHTML = shownPaths().map(function (p) {
       var pd = h.paths[p.id], max = 0, best = [];
       M.BANDS.forEach(function (b) { max = Math.max(max, pd.bands[b.name].rating); });
       if (max > 0) M.BANDS.forEach(function (b) { if (pd.bands[b.name].rating === max) best.push(bandLabel(b.name)); });
-      return '<div class="now-card"><span class="lbl">' + SHORT[p.id] + ' nå</span>' +
+      return '<div class="now-card"><span class="lbl">' + esc(p.short) + ' nå</span>' +
         '<span class="best">' + (max ? listBands(best.slice(0, 3)) : "Stengt") + '</span>' +
         '<span class="sub">' + (max ? RLABEL[max] + " · " : "") + 'MUF ' + pd.muf.toFixed(1) + ' MHz · LUF ' + pd.luf.toFixed(1) + ' MHz</span></div>';
     }).join("");
   }
+  // Avstandsklassene, og målet som en fjerde «avstand» når det er valgt.
+  function shownPaths() {
+    var out = M.PATHS.map(function (p) { return { id: p.id, name: p.name, short: SHORT[p.id] }; });
+    var tg = state.data && state.data.target;
+    if (tg && state.target) out.push({ id: "target", name: "Mot " + state.target.name + " (" + kmText(tg.path.km) + ")", short: "Mot " + state.target.name });
+    return out;
+  }
+  function kmText(km) { return String(km).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00a0") + " km"; }
+  function compass(az) {
+    return ["nord", "nordøst", "øst", "sørøst", "sør", "sørvest", "vest", "nordvest"][Math.round(az / 45) % 8];
+  }
+  function latLonText(q) {
+    return Math.abs(q[0]).toFixed(0) + "°" + (q[0] >= 0 ? "N" : "S") + " " + Math.abs(q[1]).toFixed(0) + "°" + (q[1] >= 0 ? "Ø" : "V");
+  }
+  function renderTarget() {
+    var tg = state.data.target, el = $("targetInfo");
+    $("targetClear").hidden = !state.target;
+    var more = ' <a href="modell.html#retning">Slik regnes det</a>';
+    if (!tg) { el.innerHTML = "Velg et område eller skriv et sted for å se prognosen langs storsirkelen dit, ikke bare for avstanden." + more; return; }
+    var tp = tg.path, nc = tg.nowcast;
+    var pts = tp.points.length === 1 ? "midtveis (" + latLonText(tp.points[0]) + ")"
+      : "2000 km inn fra hver ende (" + tp.points.map(latLonText).join(" og ") + ")";
+    el.innerHTML = esc("Mot " + state.target.name + ": " + kmText(tp.km) + " i retning " + Math.round(tp.az) + "° (" + compass(tp.az) + "), " +
+      (tp["class"] === "nvis" ? "så nær at prognosen er den samme som for nær-avstanden." :
+        tp.hops + " hopp. MUF styres der signalet reflekteres " + pts + ". " +
+        (nc.stations.length ? "Ionosonder langs stien: " + nc.stations.slice(0, 3).map(function (x) { return x.name.split(",")[0]; }).join(", ") +
+          " (" + ((nc.factor - 1) * 100 > 0 ? "+" : "") + Math.round((nc.factor - 1) * 100) + " % på foF2). " : "Ingen ionosonder med ferske målinger langs stien. ") +
+        (tg.voacap ? "VOACAP for denne retningen og avstanden." : "VOACAP-tabellene per retning er ikke lastet, så målet bruker den enkle modellen."))) + more;
+  }
   function renderTabs() {
-    $("tabs").innerHTML = M.PATHS.map(function (p) {
+    var ps = shownPaths();
+    if (!ps.some(function (p) { return p.id === state.path; })) state.path = "dx";
+    $("tabs").innerHTML = ps.map(function (p) {
       return '<button type="button" class="tab" role="tab" aria-selected="' + (p.id === state.path) + '" data-path="' + p.id + '">' + esc(p.name) + '</button>';
     }).join("");
   }
   function renderGrid() {
-    var d = state.data, p = M.PATHS.filter(function (x) { return x.id === state.path; })[0];
+    var d = state.data, p = shownPaths().filter(function (x) { return x.id === state.path; })[0];
     $("gridTitle").textContent = "Neste 48 timer, per halvtime · " + p.name;
     var days = [], cur = null;
     d.hours.forEach(function (h) {
@@ -572,10 +690,15 @@
       return '<td' + cls(h, i, h.kp >= 5 ? "storm" : "") + ' title="Kp ' + h.kp + '">' + (fullHour(h.time) ? Math.round(h.kp) : "") + '</td>';
     }).join("") + '</tr>';
     // Gråsone: sol-terminatoren passerer stedet, og 160–40 m går ekstra godt på lange avstander.
+    // Mot et mål teller gråsonen i begge ender av stien (her og hos målet).
     out += '<tr class="gl"><th scope="row"><b>Gråsone</b></th>' + d.hours.map(function (h, i) {
-      var g = h.grayline;
-      return '<td' + cls(h, i, g ? "glc" : "") + (g ? ' title="Gråsone ved ' + (g.phase === "sunrise" ? "soloppgang" : "solnedgang") +
-        " kl. " + timeOf(h.time) + ", sola " + String(g.elev).replace(".", ",") + '° over horisonten"' : "") + '>' + (g ? (g.phase === "sunrise" ? "↗" : "↘") : "") + '</td>';
+      var ends = state.path === "target" ? (h.paths.target.grayline_at || []) : h.grayline ? [Object.assign({ end: "here" }, h.grayline)] : [];
+      var g = ends[0];
+      var title = ends.map(function (e) {
+        return "Gråsone " + (e.end === "target" ? "hos målet" : "her") + " ved " + (e.phase === "sunrise" ? "soloppgang" : "solnedgang") +
+          " kl. " + timeOf(h.time) + ", sola " + String(e.elev).replace(".", ",") + "° over horisonten";
+      }).join("; ");
+      return '<td' + cls(h, i, g ? "glc" : "") + (g ? ' title="' + esc(title) + '"' : "") + '>' + (g ? (g.phase === "sunrise" ? "↗" : "↘") : "") + '</td>';
     }).join("") + '</tr>';
     M.BANDS.forEach(function (b) {
       out += '<tr><th scope="row"><b>' + bandLabel(b.name) + '</b><i>' + (b.mhz < 10 ? b.mhz.toFixed(1) : Math.round(b.mhz)) + '</i></th>';
@@ -583,7 +706,7 @@
         var c = h.paths[state.path].bands[b.name], gl = (h.paths[state.path].grayline || []).indexOf(b.name) >= 0;
         out += '<td' + cls(h, i, "r" + c.rating + (gl ? " gl" : "")) + ' title="' + bandLabel(b.name) + " kl. " + timeOf(h.time) + ": " + RLABEL[c.rating] + (c.es ? " (sporadisk E)" : "") +
           (gl ? " (gråsone-forsterkning)" : "") +
-          (c.wspr ? " (" + (c.wspr > 0 ? "hevet" : "senket") + " etter WSPR-spotter)" : "") + '">' + (c.es ? "Es" : c.wspr ? (c.wspr > 0 ? "↑" : "↓") : "") + '</td>';
+          (c.wspr ? " (" + (c.wspr > 0 ? "hevet" : "senket") + " etter faktiske spotter)" : "") + '">' + (c.es ? "Es" : c.wspr ? (c.wspr > 0 ? "↑" : "↓") : "") + '</td>';
       });
       out += '</tr>';
     });
@@ -648,7 +771,7 @@
     $("clockUtc").textContent = two(u.getUTCHours()) + ":" + two(u.getUTCMinutes());
   }
   function render() {
-    renderPlace(); renderClock(); renderAlerts(); renderIndices(); renderModel(); renderNowcast(); renderWsprNote(); renderLayers(); renderRaw(); renderNow(); renderTabs(); renderGrid(); renderChart();
+    renderPlace(); renderClock(); renderAlerts(); renderIndices(); renderModel(); renderNowcast(); renderWsprNote(); renderLayers(); renderRaw(); renderTabs(); renderTarget(); renderNow(); renderGrid(); renderChart();
   }
 
   // ---------- Søk ----------
@@ -658,7 +781,7 @@
     $("err").hidden = true;
     try { localStorage.setItem("radiovaer.place", JSON.stringify(state.place)); } catch (e) {}
     compute();
-    loadVoacapRows().then(function (loaded) { if (loaded) compute(); });
+    Promise.all([loadVoacapRows(), loadVoacapDir()]).then(function (l) { if (l[0] || l[1]) compute(); });
   }
   function showResults(q, res) {
     if (!res.length) {
@@ -715,11 +838,70 @@
     render();
   });
 
+  // ---------- Mål ----------
+  function setTarget(t) {
+    state.target = t;
+    $("targetErr").hidden = true;
+    if (t) state.path = "target";
+    else if (state.path === "target") state.path = "dx";
+    try {
+      localStorage.setItem("radiovaer.target", JSON.stringify(t));
+      localStorage.setItem("radiovaer.path", state.path);
+    } catch (e) {}
+    compute();
+    loadVoacapDir().then(function (loaded) { if (loaded) compute(); });
+  }
+  function targetError(msg) { $("targetErr").textContent = msg; $("targetErr").hidden = false; }
+  function searchTarget(q) {
+    q = q.trim();
+    if (!q) return;
+    var direct = parseDirect(q);
+    if (direct) { $("targetPreset").value = ""; return setTarget({ name: direct.name, lat: direct.lat, lon: direct.lon }); }
+    var url = "https://geocoding-api.open-meteo.com/v1/search?count=1&language=nb&format=json&name=" + encodeURIComponent(q);
+    fetch(url).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (d) {
+      var x = (d.results || [])[0];
+      if (!x) throw new Error("ingen treff");
+      $("targetPreset").value = "";
+      setTarget({ name: x.name + (x.country ? ", " + x.country : ""), lat: x.latitude, lon: x.longitude });
+    }).catch(function () {
+      var c = localCities(q)[0];
+      if (c) setTarget({ name: c.name, lat: c.lat, lon: c.lon });
+      else targetError("Fant ikke «" + q + "» som mål. Prøv en by, en lokator (for eksempel PM95) eller koordinater (35.7, 139.7).");
+    });
+  }
+  (function () {
+    var err = document.createElement("p");
+    err.className = "err"; err.id = "targetErr"; err.hidden = true;
+    $("targetForm").appendChild(err);
+    var sel = $("targetPreset");
+    TARGETS.forEach(function (t, i) {
+      var o = document.createElement("option");
+      o.value = String(i); o.textContent = t[0] + " (" + t[1] + ")";
+      sel.appendChild(o);
+    });
+    sel.addEventListener("change", function () {
+      if (sel.value === "") return;
+      var t = TARGETS[+sel.value];
+      $("targetQ").value = "";
+      setTarget({ name: t[0], lat: t[2], lon: t[3] });
+    });
+    $("targetForm").addEventListener("submit", function (e) { e.preventDefault(); searchTarget($("targetQ").value); });
+    $("targetClear").addEventListener("click", function () { sel.value = ""; $("targetQ").value = ""; setTarget(null); });
+  })();
+
   try {
     var sp = JSON.parse(localStorage.getItem("radiovaer.place") || "null");
     if (sp && typeof sp.lat === "number") state.place = sp;
+    var st = JSON.parse(localStorage.getItem("radiovaer.target") || "null");
+    if (st && typeof st.lat === "number") {
+      state.target = st;
+      TARGETS.forEach(function (t, i) { if (t[0] === st.name && t[2] === st.lat) $("targetPreset").value = String(i); });
+    }
     var pp = localStorage.getItem("radiovaer.path");
-    if (pp === "nvis" || pp === "eu" || pp === "dx") state.path = pp;
+    if (pp === "nvis" || pp === "eu" || pp === "dx" || (pp === "target" && state.target)) state.path = pp;
   } catch (e) {}
 
   loadAll();

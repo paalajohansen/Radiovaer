@@ -77,6 +77,12 @@ button { padding: 10px 16px; border-radius: 8px; border: 1px solid var(--ink); b
 .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
 .tab { background: transparent; color: var(--ink); border: 1px solid var(--line); font-weight: 500; }
 .tab[aria-selected="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.target { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; }
+.target label { display: grid; gap: 3px; font-size: 0.8rem; color: var(--muted); }
+.target select, .target input { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; }
+.target input { width: 15em; }
+.target .tclear { background: transparent; color: var(--ink); border: 1px solid var(--line); font-weight: 400; }
+.target .tinfo { flex-basis: 100%; margin: 0; }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 0 10px; display: grid; gap: 10px; min-width: 0; }
 .panel-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; padding-inline: 14px; align-items: center; }
 .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.8rem; color: var(--muted); }
@@ -184,6 +190,18 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
 
   <section class="now" id="now" aria-label="Akkurat nå"></section>
 
+  <form class="target" id="targetForm" autocomplete="off" aria-label="Prognose mot et mål">
+    <label>Prognose mot
+      <select id="targetPreset"><option value="">Velg område …</option></select>
+    </label>
+    <label>eller et sted
+      <input type="text" id="targetQ" placeholder="By, lokator (PM95) eller 35.7, 139.7">
+    </label>
+    <button type="submit">Vis mål</button>
+    <button type="button" class="tclear" id="targetClear" hidden>Fjern mål</button>
+    <p class="src tinfo" id="targetInfo"></p>
+  </form>
+
   <div class="tabs" role="tablist" id="tabs"></div>
 
   <section class="panel">
@@ -245,7 +263,7 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
 
   <section class="notes">
     <h2>Om prognosen</h2>
-    <p>Prognosen bygger på VOACAP for en tenkt stasjon med 100 W SSB og enkel antenne, og justeres time for time etter romvær fra NOAA, målinger fra ionosonder og WSPR-spotter fra siste time. <a href="modell.html">Les hvordan modellen virker</a>, med datakilder og forklaring av hvert ledd.</p>
+    <p>Prognosen bygger på VOACAP for en tenkt stasjon med 100 W SSB og enkel antenne, og justeres time for time etter romvær fra NOAA, målinger fra ionosonder og faktiske spotter fra siste time (WSPR, PSKReporter, Reverse Beacon Network og DX-cluster). <a href="modell.html">Les hvordan modellen virker</a>, med datakilder og forklaring av hvert ledd.</p>
   </section>
 
   <footer class="notes">

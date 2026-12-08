@@ -559,7 +559,7 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
                     foreach (BANDS as $b) if ($b['mhz'] > $pd['muf']) $pd['bands'][$b['name']] = ['rating' => 0, 'es' => false];
                 }
             }
-            [$ks, $parts] = absorption_k($p['id'], $geo[$p['id']], $t, $ahead, $kp, $ev, $sub, $wOv);
+            [$ks, $parts] = absorption_k((float)DLAYER_PASSES[$p['id']], $geo[$p['id']], $t, $ahead, $kp, $ev, $sub, $wOv);
             $kMed = median($ks);
             if ($gl && in_array($p['id'], GRAYLINE_PATHS, true)) $pd = apply_grayline($pd, $kMed >= ABSORB_REPORT_K);
             foreach (BANDS as $b) {
@@ -685,12 +685,11 @@ function absorption_geometry(float $lat, float $lon): array
 }
 
 /** Ekstra D-lagsdempning langs banen per retning; se absorption_k i model.py. */
-function absorption_k(string $pid, array $dirs, float $t, float $ahead, float $kp, array $events,
+function absorption_k(float $passes, array $dirs, float $t, float $ahead, float $kp, array $events,
                       float $subMlon, float $wOv): array
 {
     $xray = $events['xray'] ?? null; $protons = $events['protons'] ?? null;
     $ov = $wOv > 0 ? ($events['ovation'] ?? null) : null;
-    $passes = DLAYER_PASSES[$pid];
     $ks = [];
     $parts = ['flare' => 0.0, 'pca' => 0.0, 'aurora' => 0.0];
     foreach ($dirs as $pts) {
@@ -712,6 +711,34 @@ function absorption_k(string $pid, array $dirs, float $t, float $ahead, float $k
     return [$ks, $parts];
 }
 
+/** Se dlayer_offset_km i model.py. */
+function dlayer_offset_km(float $hopKm, float $h = 300.0, float $hd = 85.0): float
+{
+    $r = 6371.0;
+    $phi = $hopKm / (2 * $r);
+    $b = max(3 * RAD, atan((cos($phi) - $r / ($r + $h)) / sin($phi)));
+    $th = acos($r * cos($b) / ($r + $hd)) - $b;
+    return min($th * $r, $hopKm / 2);
+}
+
+/** D-lagspunktene mot målet, to per hopp; se target_absorption_points i model.py. */
+function target_absorption_points(float $lat, float $lon, array $path): array
+{
+    $n = (int)$path['hops'];
+    $km = distance_km($lat, $lon, (float)$path['lat'], (float)$path['lon']);
+    $hop = $km / $n;
+    $off = dlayer_offset_km($hop);
+    $az = bearing($lat, $lon, (float)$path['lat'], (float)$path['lon']);
+    $out = [];
+    for ($i = 0; $i < $n; $i++) {
+        foreach ([$hop * $i + $off, $hop * ($i + 1) - $off] as $d) {
+            [$la, $lo] = destination($lat, $lon, $az, $d);
+            $out[] = [$la, $lo, geomag_lat($la, $lo), geomag_lon($la, $lo), 1 / (2 * $n)];
+        }
+    }
+    return $out;
+}
+
 function median(array $xs): float
 {
     sort($xs);
@@ -719,7 +746,7 @@ function median(array $xs): float
     return $n % 2 ? $xs[intdiv($n, 2)] : ($xs[$n / 2 - 1] + $xs[$n / 2]) / 2;
 }
 
-// ---------- Justering mot WSPR-spotter siste time ----------
+// ---------- Justering mot faktiske spotter siste time (som wspr_nowcast i model.py) ----------
 const WSPR_RADIUS_KM = 500.0;
 const WSPR_SCALE_KM = 250.0;
 const WSPR_OPEN_MIN = 2.0;
@@ -727,6 +754,7 @@ const WSPR_ACTIVE_MIN = 4.0;
 const WSPR_CLOSED_PATHS = ['eu', 'dx'];
 const WSPR_TAU_H = 2.0;
 const WSPR_MAX_AGE_H = 2.0;
+const SPOT_WEIGHT = ['wspr' => 1.0, 'pskr' => 1.0, 'rbn' => 1.0, 'dxc' => 0.5];
 
 function wspr_nowcast(float $lat, float $lon, array $cells): array
 {
@@ -734,15 +762,20 @@ function wspr_nowcast(float $lat, float $lon, array $cells): array
     foreach ($cells as $c) {
         $d = distance_km($lat, $lon, $c['lat'], $c['lon']);
         if ($d > WSPR_RADIUS_KM) continue;
-        $w = 1 / (1 + ($d / WSPR_SCALE_KM) ** 2);
+        $src = $c['src'] ?? 'wspr';
+        $w = (SPOT_WEIGHT[$src] ?? 1.0) / (1 + ($d / WSPR_SCALE_KM) ** 2);
         foreach (PATHS as $p) {
-            $a = $acc[$p['id']][$c['band']] ?? ['st' => 0.0, 'act' => 0.0, 'raw' => 0, 'snr' => 0.0];
-            $a['act'] += $w * $c['act'];
+            $a = $acc[$p['id']][$c['band']] ?? ['st' => 0.0, 'act' => 0.0, 'raw' => 0, 'snr' => 0.0, 'sw' => 0.0, 'src' => []];
+            $a['act'] += $w * ($c['act'] ?? 0);
             if (!empty($c[$p['id']])) {
                 $s = $c[$p['id']];
                 $a['st'] += $w * $s[0];
                 $a['raw'] += $s[0];
-                $a['snr'] += $w * $s[0] * $s[1];
+                $a['src'][$src] = ($a['src'][$src] ?? 0) + $s[0];
+                if ($s[1] !== null) {
+                    $a['sw'] += $w * $s[0];
+                    $a['snr'] += $w * $s[0] * $s[1];
+                }
             }
             $acc[$p['id']][$c['band']] = $a;
         }
@@ -750,15 +783,32 @@ function wspr_nowcast(float $lat, float $lon, array $cells): array
     $out = [];
     foreach ($acc as $pid => $bands) {
         foreach ($bands as $band => $a) {
-            $snr = $a['st'] > 0 ? $a['snr'] / $a['st'] : null;
+            $snr = $a['sw'] > 0 ? $a['snr'] / $a['sw'] : null;
             $obs = null;
-            if ($a['st'] >= WSPR_OPEN_MIN) $obs = max(1, snr_rate($snr));
+            $open = $a['st'] >= WSPR_OPEN_MIN;
+            if ($open) $obs = $snr === null ? null : max(1, snr_rate($snr));
             elseif (in_array($pid, WSPR_CLOSED_PATHS, true) && $a['raw'] == 0 && $a['act'] >= WSPR_ACTIVE_MIN) $obs = 0;
             $out[$pid][$band] = ['st' => round2($a['st']), 'act' => round2($a['act']),
-                'snr' => $snr === null ? null : round($snr, 1), 'obs' => $obs];
+                'snr' => $snr === null ? null : round($snr, 1), 'obs' => $obs, 'open' => $open, 'src' => (object)$a['src']];
         }
     }
     return $out;
+}
+
+/** Som merge_spots i model.py: slår sammen spotdata fra flere kilder. */
+function merge_spots(array $sets): ?array
+{
+    $sets = array_values(array_filter($sets, fn($s) => is_array($s) && isset($s['cells'], $s['time'])));
+    if (!$sets) return null;
+    $ts = array_map(fn($s) => parse_time($s['time']), $sets);
+    $newest = max($ts);
+    $oldest = null; $cells = [];
+    foreach ($sets as $i => $s) {
+        if ($newest - $ts[$i] > WSPR_MAX_AGE_H * 3600) continue;
+        $oldest = $oldest === null ? $ts[$i] : min($oldest, $ts[$i]);
+        foreach ($s['cells'] as $c) $cells[] = $c;
+    }
+    return ['time' => iso($oldest), 'cells' => $cells];
 }
 
 function wspr_target(int $model, int $obs): int
@@ -775,9 +825,10 @@ function apply_wspr(array $hours, array $obs, float $obsTime): array
     if (abs(parse_time($hours[0]['time']) - $obsTime) > WSPR_MAX_AGE_H * 3600) return $hours;
     foreach ($obs as $pid => $bands) {
         foreach ($bands as $band => $o) {
-            if ($o['obs'] === null) continue;
             $m0 = $hours[0]['paths'][$pid]['bands'][$band]['rating'];
-            $delta = wspr_target($m0, $o['obs']) - $m0;
+            if ($o['obs'] !== null) $delta = wspr_target($m0, $o['obs']) - $m0;
+            elseif (!empty($o['open'])) $delta = max(1, $m0) - $m0;
+            else continue;
             if ($delta === 0) continue;
             foreach ($hours as $i => $h) {
                 $ahead = max(0.0, (parse_time($h['time']) - $obsTime) / 3600);
@@ -791,5 +842,228 @@ function apply_wspr(array $hours, array $obs, float $obsTime): array
             }
         }
     }
+    return $hours;
+}
+
+// ---------- Prognose mot et valgt mål (som target_path, voacap_target og add_target i model.py) ----------
+const TARGET_NVIS_KM = 400.0;
+const TARGET_HOP_KM = 4000.0;
+const TARGET_CP_SINGLE_KM = 4000.0;
+const TARGET_CP_END_KM = 2000.0;
+const TARGET_M = [[0.0, 1.05], [1300.0, 2.7], [3250.0, 3.2], [4000.0, 3.2]];
+const TARGET_PASSES_PER_HOP = 3.0;
+const TARGET_ES_KM = [500.0, 2500.0];
+
+function bearing(float $lat1, float $lon1, float $lat2, float $lon2): float
+{
+    $p1 = $lat1 * RAD; $p2 = $lat2 * RAD; $dl = ($lon2 - $lon1) * RAD;
+    $y = sin($dl) * cos($p2);
+    $x = cos($p1) * sin($p2) - sin($p1) * cos($p2) * cos($dl);
+    return fmod(atan2($y, $x) / RAD + 360, 360);
+}
+
+function interp_table(array $table, float $x): float
+{
+    if ($x <= $table[0][0]) return $table[0][1];
+    for ($i = 1; $i < count($table); $i++) {
+        [$x0, $y0] = $table[$i - 1]; [$x1, $y1] = $table[$i];
+        if ($x <= $x1) return $y0 + ($y1 - $y0) * ($x - $x0) / ($x1 - $x0);
+    }
+    return $table[count($table) - 1][1];
+}
+
+function target_class(float $km): string { return $km < TARGET_NVIS_KM ? 'nvis' : ($km <= 2500 ? 'eu' : 'dx'); }
+
+function target_path(float $lat, float $lon, float $tlat, float $tlon): array
+{
+    $km = distance_km($lat, $lon, $tlat, $tlon);
+    $az = bearing($lat, $lon, $tlat, $tlon);
+    $n = max(1, (int)ceil($km / TARGET_HOP_KM));
+    $hop = $km / $n;
+    $points = $km <= TARGET_CP_SINGLE_KM ? [destination($lat, $lon, $az, $km / 2)]
+        : [destination($lat, $lon, $az, TARGET_CP_END_KM), destination($lat, $lon, $az, $km - TARGET_CP_END_KM)];
+    $hops = [];
+    for ($i = 0; $i < $n; $i++) $hops[] = destination($lat, $lon, $az, $hop * ($i + 0.5));
+    $m = max(1, (int)ceil($km / 500));
+    $samples = [];
+    for ($i = 0; $i <= $m; $i++) $samples[] = destination($lat, $lon, $az, $km * $i / $m);
+    $r3 = fn(array $ps) => array_map(fn($q) => [round($q[0], 3), round($q[1], 3)], $ps);
+    return ['lat' => $tlat, 'lon' => $tlon, 'km' => (int)round($km), 'az' => round($az, 1), 'hops' => $n,
+        'hop_km' => (int)round($hop), 'm' => round(interp_table(TARGET_M, $hop), 3), 'class' => target_class($km),
+        'points' => $r3($points), 'hop_points' => $r3($hops), 'samples' => $r3($samples)];
+}
+
+function target_corner(array $c, float $az, float $km): array
+{
+    $atAz = function (array $s) use ($az): array {
+        $n = count($s['az']);
+        $x = fmod(fmod($az, 360) + 360, 360) / (360 / $n);
+        $i = ((int)floor($x)) % $n;
+        $j = ($i + 1) % $n;
+        return mix(['t' => ['muf' => $s['muf'][$i], 'snr' => $s['snr'][$i]]],
+            ['t' => ['muf' => $s['muf'][$j], 'snr' => $s['snr'][$j]]], $x - floor($x))['t'];
+    };
+    $sets = $c['sets'];
+    $last = $sets[count($sets) - 1];
+    if ($km <= $sets[0]['km']) {
+        $v = $atAz($sets[0]);
+        $k = interp_table(TARGET_M, $km) / interp_table(TARGET_M, (float)$sets[0]['km']);
+        return ['muf' => array_map(fn($x) => $x * $k, $v['muf']), 'snr' => $v['snr']];
+    }
+    if ($km >= $last['km']) {
+        $v = $atAz($last);
+        $loss = 20 * log10($km / $last['km']);
+        return ['muf' => $v['muf'], 'snr' => array_map(fn($row) => array_map(fn($x) => $x - $loss, $row), $v['snr'])];
+    }
+    $k = 1;
+    while ($km > $sets[$k]['km']) $k++;
+    $f = log($km / $sets[$k - 1]['km']) / log($sets[$k]['km'] / $sets[$k - 1]['km']);
+    return mix(['t' => $atAz($sets[$k - 1])], ['t' => $atAz($sets[$k])], $f)['t'];
+}
+
+/** Rutepunktene [lat, lon] rundt stedet hvis retningsfiler trengs (som target_corners i model.py). */
+function target_corners(float $lat, float $lon, array $lats, array $lons): array
+{
+    $lo = $lats[0]; $hi = $lats[count($lats) - 1];
+    foreach ($lats as $l) if ($l <= $lat) $lo = $l;
+    for ($i = count($lats) - 1; $i >= 0; $i--) if ($lats[$i] >= $lat) $hi = $lats[$i];
+    if ($lat < $lats[0]) $hi = $lo;
+    if ($lat > $lats[count($lats) - 1]) $lo = $hi;
+    $step = $lons[1] - $lons[0];
+    $x = fmod(fmod($lon - $lons[0], 360) + 360, 360);
+    $i = ((int)floor($x / $step)) % count($lons);
+    $j = ($i + 1) % count($lons);
+    $out = [];
+    foreach ($lo === $hi ? [$lo] : [$lo, $hi] as $la) { $out[] = [$la, $lons[$i]]; $out[] = [$la, $lons[$j]]; }
+    return $out;
+}
+
+function voacap_target(float $lat, float $lon, array $corners, float $az, float $km): array
+{
+    $vals = [];
+    foreach ($corners as $c) $vals[$c['lat'] . '_' . $c['lon']] = target_corner($c, $az, $km);
+    $lats = array_values(array_unique(array_map(fn($c) => $c['lat'], $corners)));
+    sort($lats);
+    $rows = [];
+    foreach ($lats as $la) {
+        $pts = array_values(array_filter($corners, fn($c) => $c['lat'] == $la));
+        usort($pts, fn($a, $b) => $a['lon'] <=> $b['lon']);
+        if (count($pts) === 1) { $rows[] = $vals[$la . '_' . $pts[0]['lon']]; continue; }
+        [$a, $b] = $pts;
+        if (fmod(fmod($b['lon'] - $a['lon'], 360) + 360, 360) > 180) [$a, $b] = [$b, $a];
+        $step = fmod(fmod($b['lon'] - $a['lon'], 360) + 360, 360);
+        $f = fmod(fmod($lon - $a['lon'], 360) + 360, 360) / $step;
+        $rows[] = mix(['t' => $vals[$la . '_' . $a['lon']]], ['t' => $vals[$la . '_' . $b['lon']]], clamp($f, 0, 1))['t'];
+    }
+    if (count($rows) === 1) return $rows[0];
+    $f = clamp(($lat - $lats[0]) / ($lats[1] - $lats[0]), 0, 1);
+    return mix(['t' => $rows[0]], ['t' => $rows[1]], $f)['t'];
+}
+
+function nowcast_target(float $lat, float $lon, float $now, array $stations, float $sfi, callable $kpAt, array $path): array
+{
+    return nowcast($lat, $lon, $now, $stations, $sfi, $kpAt, $path['points'], NOWCAST_PRIOR, NOWCAST_KIND[$path['class']]);
+}
+
+/** Gråsone på stien mot målet (som target_grayline i model.py). */
+function target_grayline(float $lat, float $lon, float $tlat, float $tlon, float $t): array
+{
+    $here = grayline($lat, $lon, $t); $there = grayline($tlat, $tlon, $t);
+    $out = [];
+    if ($here && sun_elev($tlat, $tlon, $t) <= GRAYLINE_ELEV[1]) $out[] = ['end' => 'here'] + $here;
+    if ($there && sun_elev($lat, $lon, $t) <= GRAYLINE_ELEV[1]) $out[] = ['end' => 'target'] + $there;
+    return $out;
+}
+
+function es_seen_at(array $pt, float $t, float $f, array $cells): int
+{
+    $best = 0;
+    foreach ($cells as $c) {
+        if ($c['mhz'] < $f - 0.5) continue;
+        $age = ($t - parse_time($c['time'])) / 3600;
+        $r = $age <= ES_HOLD_H[0] ? 2 : ($age <= ES_HOLD_H[1] ? 1 : 0);
+        if ($r > $best && distance_km($pt[0], $pt[1], $c['lat'], $c['lon']) <= ES_RADIUS_KM) $best = $r;
+    }
+    return $best;
+}
+
+/** Legger prognosen mot målet inn som paths.target i hvert steg (som add_target i model.py). */
+function add_target(array $hours, float $lat, float $lon, array $path, float $sfi, callable $kpAt, $correction = 1.0,
+                    ?array $vtarget = null, ?float $voacapSfi = null, ?array $events = null, ?array $calibration = null): array
+{
+    if (!$hours) return $hours;
+    if ($path['class'] === 'nvis') {
+        foreach ($hours as &$h) {
+            $nv = $h['paths']['nvis'];
+            $h['paths']['target'] = ['muf' => $nv['muf'], 'luf' => $nv['luf'], 'bands' => $nv['bands']];
+            if (!empty($nv['absorb'])) {
+                $h['paths']['target']['absorb'] = ['k' => $nv['absorb']['k'][0], 'cause' => $nv['absorb']['cause']];
+            }
+        }
+        unset($h);
+        return $hours;
+    }
+    $p = null;
+    foreach (PATHS as $x) if ($x['id'] === $path['class']) $p = $x;
+    $t0 = parse_time($hours[0]['time']);
+    $hopPts = $path['hop_points'];
+    $ev = $events ?? [];
+    $dpts = [target_absorption_points($lat, $lon, $path)];
+    $passes = TARGET_PASSES_PER_HOP * $path['hops'];
+    $ov = ovation_usable($ev['ovation'] ?? null, $t0);
+    foreach ($hours as &$h) {
+        $t = parse_time($h['time']);
+        $ahead = ($t - $t0) / 3600;
+        $kp = $kpAt($t);
+        $c = correction_at($correction, $ahead, $t);
+        $best = null;
+        foreach ($path['points'] as $q) {
+            $fo = iono($q[0], $q[1], $t, $sfi, $kp)['fof2'] * $c;
+            if ($best === null || $fo < $best[1]) $best = [$q, $fo];
+        }
+        $muf = $best[1] * $path['m'];
+        $absorption = max(array_map(fn($q) => iono($q[0], $q[1], $t, $sfi, $kp)['absorption'], $hopPts));
+        $luf = $p['luf_base'] + $p['luf_day'] * $absorption;
+        // Ekstra D-lagsdempning (nordlys, PCA, utbrudd) der strålen krysser D-laget.
+        [$ks, $parts] = absorption_k((float)$passes, $dpts, $t, $ahead, $kp, $ev, subsolar_mlon($t), ovation_weight($ov, $t));
+        $k = $ks[0];
+        $bands = [];
+        foreach (BANDS as $b) $bands[$b['name']] = ['rating' => rate($b['mhz'], $muf, $luf), 'es' => false];
+        $pd = ['muf' => round2($muf), 'luf' => round2($luf), 'bands' => $bands];
+        if ($vtarget) {
+            $q = $best[0];
+            $base = iono($q[0], $q[1], $t, $voacapSfi ?? $sfi, 0)['fof2'];
+            $offs = calibration_offsets($calibration, $lat, $lon, $t, $kp)[$p['id']] ?? null;
+            $pd = voacap_path(voacap_hour($vtarget, $t), 0, $best[1] / $base, $pd, $offs);
+        }
+        $ends = target_grayline($lat, $lon, (float)$path['lat'], (float)$path['lon'], $t);
+        if ($ends) { $pd = apply_grayline($pd, $k >= ABSORB_REPORT_K); $pd['grayline_at'] = $ends; }
+        $mid = $hopPts[0];
+        if ($path['hops'] === 1 && $path['km'] >= TARGET_ES_KM[0] && $path['km'] <= TARGET_ES_KM[1]) {
+            foreach (BANDS as $b) {
+                if ($pd['bands'][$b['name']]['rating'] < 1 && es_possible($mid[0], $mid[1], $t, PATHS[1], $b['mhz'])) {
+                    $pd['bands'][$b['name']] = ['rating' => 1, 'es' => true];
+                }
+            }
+            if ($events && !empty($events['es'])) {
+                foreach (BANDS as $b) {
+                    $r = $b['mhz'] >= 24 ? es_seen_at($mid, $t, $b['mhz'], $events['es']) : 0;
+                    if ($r > $pd['bands'][$b['name']]['rating']) {
+                        $pd['bands'][$b['name']] = ['rating' => $r, 'es' => $b['mhz'] > $pd['muf']];
+                    }
+                }
+            }
+        }
+        $pd = apply_absorption($pd, $k, 1.0);
+        if ($k >= ABSORB_REPORT_K) {
+            $peakPart = max($parts);
+            $pd['absorb'] = [
+                'k' => (int)round($k, 0, PHP_ROUND_HALF_EVEN),
+                'cause' => array_values(array_filter(ABSORB_CAUSES, fn($c) => $parts[$c] >= 0.3 * $peakPart)),
+            ];
+        }
+        $h['paths']['target'] = $pd;
+    }
+    unset($h);
     return $hours;
 }

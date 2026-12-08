@@ -1,13 +1,15 @@
 <?php
 /* Prognose for ett sted, regnet på serveren.
  *
- *   GET forecast.php?lat=59.91&lon=10.75[&steps=96&step=30]
+ *   GET forecast.php?lat=59.91&lon=10.75[&steps=96&step=30][&to=FN31pr | &to=40.7,-74.0]
  *
  * step er minutter per steg (60 eller 30, standard 30) og steps antall steg (standard 48 timer).
+ * to er et mål (lokator eller «lat,lon»); da får hvert steg også paths.target, prognosen
+ * langs storsirkelen mot målet, og svaret får target med avstand, retning og hopp.
  *
  * Bruker de samme dataene som nettsiden (data/indices.json, ionosondes.json og
- * VOACAP-tabellene fra timesjobben), men WSPR-spotter som er høyst 10 minutter
- * gamle, ionosondemålinger som er høyst 5 minutter gamle (lib/ionosonde.php) og
+ * VOACAP-tabellene fra timesjobben), men faktiske spotter som er høyst 10 minutter
+ * gamle (WSPR, PSKReporter, Reverse Beacon Network og DX-cluster), ionosondemålinger som er høyst 5 minutter gamle (lib/ionosonde.php) og
  * kalibreringen mot WSPR over tid (data/calib/calibration.json). Svaret har samme form
  * som prognosen i nettleseren (model.js).
  */
@@ -15,6 +17,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/lib/model.php';
 require __DIR__ . '/lib/wspr.php';
+require __DIR__ . '/lib/spots.php';
 require __DIR__ . '/lib/ionosonde.php';
 
 use Radiovaer as M;
@@ -45,6 +48,29 @@ if ($lat === null || $lat === false || $lon === null || $lon === false || abs($l
     fail(400, 'Oppgi lat (−90–90) og lon (−180–180).');
 }
 if ($steps === false) fail(400, 'steps er for mange (høyst 72 timer).');
+
+/** Mål som Maidenhead-lokator (4, 6 eller 8 tegn, midten av ruta) eller «lat,lon». */
+function parse_target(string $q): ?array
+{
+    $q = trim($q);
+    if (preg_match('/^(-?\d+(?:\.\d+)?)\s*[,;]\s*(-?\d+(?:\.\d+)?)$/', $q, $m)) {
+        $la = (float)$m[1]; $lo = (float)$m[2];
+        return abs($la) <= 90 && abs($lo) <= 180 ? [$la, $lo] : null;
+    }
+    $u = strtoupper($q);
+    if (!preg_match('/^[A-R]{2}[0-9]{2}([A-X]{2}([0-9]{2})?)?$/', $u)) return null;
+    $lon = (ord($u[0]) - 65) * 20 - 180 + (int)$u[2] * 2; $lat = (ord($u[1]) - 65) * 10 - 90 + (int)$u[3];
+    $dlon = 2; $dlat = 1;
+    if (strlen($u) >= 6) { $dlon = 2 / 24; $dlat = 1 / 24; $lon += (ord($u[4]) - 65) * $dlon; $lat += (ord($u[5]) - 65) * $dlat; }
+    if (strlen($u) === 8) { $dlon /= 10; $dlat /= 10; $lon += (int)$u[6] * $dlon; $lat += (int)$u[7] * $dlat; }
+    return [$lat + $dlat / 2, $lon + $dlon / 2];
+}
+$target = null;
+$to = filter_input(INPUT_GET, 'to');
+if ($to !== null && $to !== false && $to !== '') {
+    $target = parse_target((string)$to);
+    if (!$target) fail(400, 'to må være en lokator (for eksempel FN31pr) eller «lat,lon».');
+}
 
 $dataDir = realpath(__DIR__ . '/../../data') ?: __DIR__ . '/../../data';
 $live = read_json("$dataDir/indices.json");
@@ -86,15 +112,41 @@ if ($meta) {
 $cal = read_json("$dataDir/calib/calibration.json");
 $fc = M\forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin, $cal);
 
-// Til slutt: flytt de nærmeste timene mot det WSPR-spottene rundt stedet viser nå.
+// Mål: prognose langs storsirkelen mot målet, med ionosonder der stien reflekteres og
+// VOACAP-tabellene for den retningen og avstanden.
+$tinfo = null;
+if ($target) {
+    $path = M\target_path($lat, $lon, $target[0], $target[1]);
+    $tnc = M\nowcast_target($lat, $lon, $now, $stations, $sfi, $kpAt, $path);
+    $vt = null;
+    if ($meta && !empty($meta['targets']) && $path['class'] !== 'nvis') {
+        $corners = [];
+        foreach (M\target_corners($lat, $lon, $meta['lats'], $meta['lons']) as [$la, $lo]) {
+            $corners[] = read_json("$dataDir/voacap/dir/{$la}_{$lo}.json");
+        }
+        if (!in_array(null, $corners, true)) $vt = M\voacap_target($lat, $lon, $corners, $path['az'], $path['km']);
+    }
+    $fc = M\add_target($fc, $lat, $lon, $path, $sfi, $kpAt, $tnc, $vt, $vsfi, $events, $cal);
+    $tinfo = ['lat' => $target[0], 'lon' => $target[1], 'km' => $path['km'], 'az' => $path['az'], 'hops' => $path['hops'],
+        'class' => $path['class'], 'points' => $path['points'], 'voacap' => $vt !== null, 'nowcast' => $tnc];
+}
+
+// Til slutt: flytt de nærmeste timene mot det spottene rundt stedet viser nå.
 [$wspr, $wsrc] = M\wspr_latest($dataDir, $now);
-$wn = null;
+[$sets, $sources] = M\spots_latest($dataDir, $lat, $lon, $now);
 if ($wspr) {
-    $wn = M\wspr_nowcast($lat, $lon, $wspr['cells']);
-    $fc = M\apply_wspr($fc, $wn, M\parse_time($wspr['time']));
+    array_unshift($sets, ['time' => $wspr['time'], 'cells' => $wspr['cells']]);
+    $sources = ['wspr' => ['time' => $wspr['time'], 'from' => $wsrc, 'cells' => count($wspr['cells'])]] + $sources;
+}
+$spots = M\merge_spots($sets);
+$wn = null;
+if ($spots) {
+    $wn = M\wspr_nowcast($lat, $lon, $spots['cells']);
+    $fc = M\apply_wspr($fc, $wn, M\parse_time($spots['time']));
 }
 
 header('Cache-Control: public, max-age=120');
+ob_start();
 echo json_encode([
     'generated_at' => M\iso($now),
     'place' => ['lat' => $lat, 'lon' => $lon],
@@ -103,7 +155,30 @@ echo json_encode([
     'ovation' => $ovation['time'] ?? null,
     'calibration' => ($cal && $vc !== null) ? ['generated_at' => $cal['generated_at'] ?? null, 'groups' => $cal['groups'] ?? null] : null,
     'nowcast' => $nc,
+    'target' => $tinfo,
     'ionosondes' => ['source' => $isrc, 'fetched_at' => $itime],
-    'wspr' => $wspr ? ['time' => $wspr['time'], 'source' => $wsrc, 'obs' => $wn ?: new stdClass()] : null,
+    // "spots" har alle kildene; "wspr" er med for bakoverkompatibilitet og har samme obs.
+    'spots' => $spots ? ['time' => $spots['time'], 'sources' => $sources ?: new stdClass(), 'obs' => $wn ?: new stdClass()] : null,
+    'wspr' => $spots ? ['time' => $spots['time'], 'source' => $wspr ? $wsrc : 'none', 'obs' => $wn ?: new stdClass()] : null,
     'hours' => $fc,
 ], JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
+
+// Timesjobben for kalibreringen (lib/calib.php) går her når den er forfalt, etter at svaret er
+// sendt, så ingen egen cron-linje trengs. Den gjør ingenting før databaseoppsettet finnes.
+if (getenv('RADIOVAER_NO_CALIB_RUN')) {
+    ob_end_flush();
+} else {
+    // Svaret er komplett før jobben starter, så nettleseren ikke venter på den.
+    header('Content-Length: ' . ob_get_length());
+    header('Connection: close');
+    ob_end_flush();
+    flush();
+    if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
+    ignore_user_abort(true);
+    require_once __DIR__ . '/lib/calib.php';
+    try {
+        M\calib_maybe_run($dataDir, $now);
+    } catch (Throwable $e) {
+        // Prognosen er allerede sendt; feilen står i lib/calib.log.
+    }
+}

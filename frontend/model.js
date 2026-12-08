@@ -436,7 +436,7 @@
             BANDS.forEach(function (b) { if (b.mhz > pd.muf) pd.bands[b.name] = { rating: 0, es: false }; });
           }
         }
-        var ab = absorptionK(p.id, geo[p.id], t, ahead, kp, ev, sub, wOv), kMed = median(ab.ks);
+        var ab = absorptionK(DLAYER_PASSES[p.id], geo[p.id], t, ahead, kp, ev, sub, wOv), kMed = median(ab.ks);
         if (gl && GRAYLINE_PATHS.indexOf(p.id) >= 0) pd = applyGrayline(pd, kMed >= ABSORB_REPORT_K);
         BANDS.forEach(function (b) {
           if (pd.bands[b.name].rating < 1 && esPossible(lat, lon, t, p, b.mhz)) pd.bands[b.name] = { rating: 1, es: true };
@@ -547,9 +547,9 @@
 
   /* Ekstra D-lagsdempning langs banen per retning (AZ8), K i dB·MHz² for hele banen.
    * Svarer med {ks: [...], parts: {flare, pca, aurora}} som absorption_k i model.py. */
-  function absorptionK(pid, dirs, t, ahead, kp, events, subMlon, wOv) {
+  function absorptionK(passes, dirs, t, ahead, kp, events, subMlon, wOv) {
     var xray = events.xray, protons = events.protons, ov = wOv > 0 ? events.ovation : null;
-    var passes = DLAYER_PASSES[pid], ks = [], parts = { flare: 0, pca: 0, aurora: 0 };
+    var ks = [], parts = { flare: 0, pca: 0, aurora: 0 };
     dirs.forEach(function (pts) {
       var tot = { flare: 0, pca: 0, aurora: 0 };
       pts.forEach(function (q) {
@@ -570,39 +570,79 @@
     return { ks: ks, parts: parts };
   }
 
+  /* Hvor langt fra hver ende av et hopp strålen krysser D-laget (som dlayer_offset_km i model.py). */
+  function dlayerOffsetKm(hopKm, h, hd) {
+    h = h == null ? 300 : h; hd = hd == null ? 85 : hd;
+    var r = 6371, phi = hopKm / (2 * r);
+    var b = Math.max(3 * RAD, Math.atan((Math.cos(phi) - r / (r + h)) / Math.sin(phi)));
+    var th = Math.acos(r * Math.cos(b) / (r + hd)) - b;
+    return Math.min(th * r, hopKm / 2);
+  }
+
+  /* D-lagspunktene mot målet, to per hopp (som target_absorption_points i model.py). */
+  function targetAbsorptionPoints(lat, lon, path) {
+    var n = path.hops, km = distanceKm(lat, lon, path.lat, path.lon), hop = km / n, off = dlayerOffsetKm(hop);
+    var az = bearing(lat, lon, path.lat, path.lon), out = [];
+    for (var i = 0; i < n; i++) {
+      [hop * i + off, hop * (i + 1) - off].forEach(function (d) {
+        var q = destination(lat, lon, az, d);
+        out.push([q[0], q[1], geomagLat(q[0], q[1]), geomagLon(q[0], q[1]), 1 / (2 * n)]);
+      });
+    }
+    return out;
+  }
+
   function median(xs) {
     var s = xs.slice().sort(function (a, b) { return a - b; }), n = s.length;
     return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
   }
 
-  // ---------- Justering mot WSPR-spotter siste time (som wspr_nowcast og apply_wspr i model.py) ----------
+  // ---------- Justering mot faktiske spotter siste time (som wspr_nowcast og apply_wspr i model.py) ----------
   var WSPR_RADIUS_KM = 500, WSPR_SCALE_KM = 250, WSPR_OPEN_MIN = 2, WSPR_ACTIVE_MIN = 4;
   var WSPR_CLOSED_PATHS = ["eu", "dx"], WSPR_TAU_H = 2, WSPR_MAX_AGE_H = 2;
+  var SPOT_WEIGHT = { wspr: 1, pskr: 1, rbn: 1, dxc: 0.5 };
 
   function wsprNowcast(lat, lon, cells) {
     var acc = {}, out = {};
     (cells || []).forEach(function (c) {
       var d = distanceKm(lat, lon, c.lat, c.lon);
       if (d > WSPR_RADIUS_KM) return;
-      var w = 1 / (1 + Math.pow(d / WSPR_SCALE_KM, 2));
+      var src = c.src || "wspr", sw = SPOT_WEIGHT[src] != null ? SPOT_WEIGHT[src] : 1;
+      var w = sw / (1 + Math.pow(d / WSPR_SCALE_KM, 2));
       PATHS.forEach(function (p) {
         acc[p.id] = acc[p.id] || {};
-        var a = acc[p.id][c.band] = acc[p.id][c.band] || { st: 0, act: 0, raw: 0, snr: 0 };
-        a.act += w * c.act;
+        var a = acc[p.id][c.band] = acc[p.id][c.band] || { st: 0, act: 0, raw: 0, snr: 0, sw: 0, src: {} };
+        a.act += w * (c.act || 0);
         var s = c[p.id];
-        if (s) { a.st += w * s[0]; a.raw += s[0]; a.snr += w * s[0] * s[1]; }
+        if (s) {
+          a.st += w * s[0]; a.raw += s[0]; a.src[src] = (a.src[src] || 0) + s[0];
+          if (s[1] != null) { a.sw += w * s[0]; a.snr += w * s[0] * s[1]; }
+        }
       });
     });
     Object.keys(acc).forEach(function (pid) {
       Object.keys(acc[pid]).forEach(function (band) {
-        var a = acc[pid][band], snr = a.st > 0 ? a.snr / a.st : null, obs = null;
-        if (a.st >= WSPR_OPEN_MIN) obs = Math.max(1, snrRate(snr));
+        var a = acc[pid][band], snr = a.sw > 0 ? a.snr / a.sw : null, obs = null, open = a.st >= WSPR_OPEN_MIN;
+        if (open) obs = snr == null ? null : Math.max(1, snrRate(snr));
         else if (WSPR_CLOSED_PATHS.indexOf(pid) >= 0 && a.raw === 0 && a.act >= WSPR_ACTIVE_MIN) obs = 0;
         out[pid] = out[pid] || {};
-        out[pid][band] = { st: round2(a.st), act: round2(a.act), snr: snr == null ? null : Math.round(snr * 10) / 10, obs: obs };
+        out[pid][band] = { st: round2(a.st), act: round2(a.act), snr: snr == null ? null : Math.round(snr * 10) / 10, obs: obs, open: open, src: a.src };
       });
     });
     return out;
+  }
+
+  /* Slår sammen spotdata fra flere kilder (som merge_spots i model.py). */
+  function mergeSpots(sets) {
+    sets = (sets || []).filter(function (s) { return s && s.cells && s.time; });
+    if (!sets.length) return null;
+    var ts = sets.map(function (s) { return Date.parse(s.time); }), newest = Math.max.apply(null, ts), oldest = null, cells = [];
+    sets.forEach(function (s, i) {
+      if (newest - ts[i] > WSPR_MAX_AGE_H * 3600e3) return;
+      oldest = oldest == null ? ts[i] : Math.min(oldest, ts[i]);
+      cells = cells.concat(s.cells);
+    });
+    return { time: new Date(oldest).toISOString().slice(0, 19) + "Z", cells: cells };
   }
 
   function wsprTarget(model, obs) {
@@ -619,8 +659,10 @@
     Object.keys(obs).forEach(function (pid) {
       Object.keys(obs[pid]).forEach(function (band) {
         var o = obs[pid][band];
-        if (o.obs == null) return;
-        var m0 = hours[0].paths[pid].bands[band].rating, delta = wsprTarget(m0, o.obs) - m0;
+        var m0 = hours[0].paths[pid].bands[band].rating, delta;
+        if (o.obs != null) delta = wsprTarget(m0, o.obs) - m0;
+        else if (o.open) delta = Math.max(1, m0) - m0;
+        else return;
         if (delta === 0) return;
         for (var i = 0; i < hours.length; i++) {
           var h = hours[i], ahead = Math.max(0, (Date.parse(h.time) - obsMs) / 3600e3);
@@ -630,6 +672,173 @@
           if (r !== old.rating) h.paths[pid].bands[band] = { rating: r, es: old.es && r > 0, wspr: r - old.rating };
         }
       });
+    });
+    return hours;
+  }
+
+  // ---------- Prognose mot et valgt mål (som target_path, voacap_target og add_target i model.py) ----------
+  var TARGET_NVIS_KM = 400, TARGET_HOP_KM = 4000, TARGET_CP_SINGLE_KM = 4000, TARGET_CP_END_KM = 2000;
+  var TARGET_M = [[0, 1.05], [1300, 2.7], [3250, 3.2], [4000, 3.2]], TARGET_PASSES_PER_HOP = 3, TARGET_ES_KM = [500, 2500];
+
+  function bearing(lat1, lon1, lat2, lon2) {
+    var p1 = lat1 * RAD, p2 = lat2 * RAD, dl = (lon2 - lon1) * RAD;
+    var y = Math.sin(dl) * Math.cos(p2), x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+    return (Math.atan2(y, x) / RAD + 360) % 360;
+  }
+  function interpTable(t, x) {
+    if (x <= t[0][0]) return t[0][1];
+    for (var i = 1; i < t.length; i++) if (x <= t[i][0]) return t[i - 1][1] + (t[i][1] - t[i - 1][1]) * (x - t[i - 1][0]) / (t[i][0] - t[i - 1][0]);
+    return t[t.length - 1][1];
+  }
+  function targetClass(km) { return km < TARGET_NVIS_KM ? "nvis" : km <= 2500 ? "eu" : "dx"; }
+  function r3(q) { return [Math.round(q[0] * 1000) / 1000, Math.round(q[1] * 1000) / 1000]; }
+
+  /* Geometrien mot målet: avstand, retning, hopp og punktene som styrer MUF (se target_path i model.py). */
+  function targetPath(lat, lon, tlat, tlon) {
+    var km = distanceKm(lat, lon, tlat, tlon), az = bearing(lat, lon, tlat, tlon);
+    var n = Math.max(1, Math.ceil(km / TARGET_HOP_KM)), hop = km / n, i;
+    var points = km <= TARGET_CP_SINGLE_KM ? [destination(lat, lon, az, km / 2)]
+      : [destination(lat, lon, az, TARGET_CP_END_KM), destination(lat, lon, az, km - TARGET_CP_END_KM)];
+    var hops = [], samples = [], m = Math.max(1, Math.ceil(km / 500));
+    for (i = 0; i < n; i++) hops.push(destination(lat, lon, az, hop * (i + 0.5)));
+    for (i = 0; i <= m; i++) samples.push(destination(lat, lon, az, km * i / m));
+    return {
+      lat: tlat, lon: tlon, km: Math.round(km), az: Math.round(az * 10) / 10, hops: n, hop_km: Math.round(hop),
+      m: Math.round(interpTable(TARGET_M, hop) * 1000) / 1000, "class": targetClass(km),
+      points: points.map(r3), hop_points: hops.map(r3), samples: samples.map(r3)
+    };
+  }
+
+  function targetCorner(c, az, km) {
+    function atAz(s) {
+      var n = s.az.length, x = (((az % 360) + 360) % 360) / (360 / n), i = Math.floor(x) % n, j = (i + 1) % n;
+      return mix({ t: { muf: s.muf[i], snr: s.snr[i] } }, { t: { muf: s.muf[j], snr: s.snr[j] } }, x - Math.floor(x)).t;
+    }
+    var sets = c.sets, last = sets[sets.length - 1], v;
+    if (km <= sets[0].km) {
+      v = atAz(sets[0]);
+      var k = interpTable(TARGET_M, km) / interpTable(TARGET_M, sets[0].km);
+      return { muf: v.muf.map(function (x) { return x * k; }), snr: v.snr };
+    }
+    if (km >= last.km) {
+      v = atAz(last);
+      var loss = 20 * Math.log10(km / last.km);
+      return { muf: v.muf, snr: v.snr.map(function (row) { return row.map(function (x) { return x - loss; }); }) };
+    }
+    var i = 1;
+    while (km > sets[i].km) i++;
+    var f = Math.log(km / sets[i - 1].km) / Math.log(sets[i].km / sets[i - 1].km);
+    return mix({ t: atAz(sets[i - 1]) }, { t: atAz(sets[i]) }, f).t;
+  }
+
+  /* Rutepunktene [lat, lon] rundt stedet som retningsfilene trengs for (som target_corners i model.py). */
+  function targetCorners(lat, lon, lats, lons) {
+    var lo = lats[0], hi = lats[lats.length - 1], i;
+    lats.forEach(function (l) { if (l <= lat) lo = l; });
+    for (i = lats.length - 1; i >= 0; i--) if (lats[i] >= lat) hi = lats[i];
+    if (lat < lats[0]) hi = lo;
+    if (lat > lats[lats.length - 1]) lo = hi;
+    var step = lons[1] - lons[0], x = (((lon - lons[0]) % 360) + 360) % 360;
+    i = Math.floor(x / step) % lons.length;
+    var j = (i + 1) % lons.length, out = [];
+    (lo === hi ? [lo] : [lo, hi]).forEach(function (la) { out.push([la, lons[i]], [la, lons[j]]); });
+    return out;
+  }
+
+  /* VOACAP-tabellen mot målet: {muf: [24], snr: [24][bånd]}, fra retningsfilene rundt stedet. */
+  function voacapTarget(lat, lon, corners, az, km) {
+    var vals = {};
+    corners.forEach(function (c) { vals[c.lat + "_" + c.lon] = targetCorner(c, az, km); });
+    var lats = corners.map(function (c) { return c.lat; }).filter(function (l, i, a) { return a.indexOf(l) === i; })
+      .sort(function (a, b) { return a - b; });
+    var rows = lats.map(function (la) {
+      var pts = corners.filter(function (c) { return c.lat === la; }).sort(function (a, b) { return a.lon - b.lon; });
+      if (pts.length === 1) return vals[la + "_" + pts[0].lon];
+      var a = pts[0], b = pts[1];
+      if ((((b.lon - a.lon) % 360) + 360) % 360 > 180) { a = pts[1]; b = pts[0]; }
+      var step = (((b.lon - a.lon) % 360) + 360) % 360, f = ((((lon - a.lon) % 360) + 360) % 360) / step;
+      return mix({ t: vals[la + "_" + a.lon] }, { t: vals[la + "_" + b.lon] }, clamp(f, 0, 1)).t;
+    });
+    if (rows.length === 1) return rows[0];
+    return mix({ t: rows[0] }, { t: rows[1] }, clamp((lat - lats[0]) / (lats[1] - lats[0]), 0, 1)).t;
+  }
+
+  function nowcastTarget(lat, lon, nowMs, stations, sfi, kpAt, path) {
+    return nowcast(lat, lon, nowMs, stations, sfi, kpAt, path.points, NOWCAST_PRIOR, NOWCAST_KIND[path["class"]]);
+  }
+
+  /* Gråsone på stien mot målet (som target_grayline i model.py). */
+  function targetGrayline(lat, lon, tlat, tlon, t) {
+    var here = grayline(lat, lon, t), there = grayline(tlat, tlon, t), out = [];
+    if (here && sunElev(tlat, tlon, t) <= GRAYLINE_ELEV[1]) out.push({ end: "here", phase: here.phase, elev: here.elev });
+    if (there && sunElev(lat, lon, t) <= GRAYLINE_ELEV[1]) out.push({ end: "target", phase: there.phase, elev: there.elev });
+    return out;
+  }
+
+  function esSeenAt(pt, t, f, cells) {
+    var best = 0;
+    cells.forEach(function (c) {
+      if (c.mhz < f - 0.5) return;
+      var age = (t - Date.parse(c.time)) / 3600e3, r = age <= ES_HOLD_H[0] ? 2 : age <= ES_HOLD_H[1] ? 1 : 0;
+      if (r > best && distanceKm(pt[0], pt[1], c.lat, c.lon) <= ES_RADIUS_KM) best = r;
+    });
+    return best;
+  }
+
+  /* Legger prognosen mot målet inn som paths.target i hvert steg (se add_target i model.py). */
+  function addTarget(hours, lat, lon, path, sfi, kpAt, correction, vtarget, voacapSfi, events, calibration) {
+    if (!hours || !hours.length) return hours;
+    if (path["class"] === "nvis") {
+      hours.forEach(function (h) {
+        var nv = h.paths.nvis, bands = {};
+        Object.keys(nv.bands).forEach(function (b) { bands[b] = Object.assign({}, nv.bands[b]); });
+        h.paths.target = { muf: nv.muf, luf: nv.luf, bands: bands };
+        if (nv.absorb) h.paths.target.absorb = { k: nv.absorb.k[0], cause: nv.absorb.cause.slice() };
+      });
+      return hours;
+    }
+    var p = PATHS.filter(function (x) { return x.id === path["class"]; })[0], t0 = Date.parse(hours[0].time);
+    var hopPts = path.hop_points, corr = correction == null ? 1 : correction;
+    var ev = events || {}, dpts = [targetAbsorptionPoints(lat, lon, path)], passes = TARGET_PASSES_PER_HOP * path.hops;
+    var ov = ovationUsable(ev.ovation, t0);
+    hours.forEach(function (h) {
+      var t = Date.parse(h.time), ahead = (t - t0) / 3600e3, kp = kpAt(t);
+      var c = correctionAt(corr, ahead, t), best = null;
+      path.points.forEach(function (q) {
+        var fo = iono(q[0], q[1], t, sfi, kp).fof2 * c;
+        if (!best || fo < best[1]) best = [q, fo];
+      });
+      var muf = best[1] * path.m;
+      var absorption = Math.max.apply(null, hopPts.map(function (q) { return iono(q[0], q[1], t, sfi, kp).absorption; }));
+      var luf = p.lufBase + p.lufDay * absorption, bands = {};
+      // Ekstra D-lagsdempning (nordlys, PCA, utbrudd) der strålen krysser D-laget.
+      var ab = absorptionK(passes, dpts, t, ahead, kp, ev, subsolarMlon(t), ovationWeight(ov, t)), k = ab.ks[0];
+      BANDS.forEach(function (b) { bands[b.name] = { rating: rate(b.mhz, muf, luf), es: false }; });
+      var pd = { muf: round2(muf), luf: round2(luf), bands: bands };
+      if (vtarget) {
+        var q = best[0], base = iono(q[0], q[1], t, voacapSfi == null ? sfi : voacapSfi, 0).fof2;
+        pd = voacapPath(voacapHour(vtarget, t), 0, best[1] / base, pd, calibrationOffsets(calibration, lat, lon, t, kp)[p.id]);
+      }
+      var ends = targetGrayline(lat, lon, path.lat, path.lon, t);
+      if (ends.length) { pd = applyGrayline(pd, k >= ABSORB_REPORT_K); pd.grayline_at = ends; }
+      var mid = hopPts[0];
+      if (path.hops === 1 && path.km >= TARGET_ES_KM[0] && path.km <= TARGET_ES_KM[1]) {
+        BANDS.forEach(function (b) {
+          if (pd.bands[b.name].rating < 1 && esPossible(mid[0], mid[1], t, PATHS[1], b.mhz)) pd.bands[b.name] = { rating: 1, es: true };
+        });
+        if (events && events.es && events.es.length) {
+          BANDS.forEach(function (b) {
+            var r = b.mhz >= 24 ? esSeenAt(mid, t, b.mhz, events.es) : 0;
+            if (r > pd.bands[b.name].rating) pd.bands[b.name] = { rating: r, es: b.mhz > pd.muf };
+          });
+        }
+      }
+      pd = applyAbsorption(pd, k, 1);
+      if (k >= ABSORB_REPORT_K) {
+        var peakPart = Math.max(ab.parts.flare, ab.parts.pca, ab.parts.aurora);
+        pd.absorb = { k: roundHalfEven(k), cause: ABSORB_CAUSES.filter(function (c) { return ab.parts[c] >= 0.3 * peakPart; }) };
+      }
+      h.paths.target = pd;
     });
     return hours;
   }
@@ -656,7 +865,9 @@
     AURORA_KP0: AURORA_KP0, OVATION_MIN: OVATION_MIN, OVATION_DB: OVATION_DB, ABSORB_REPORT_K: ABSORB_REPORT_K,
     sunElev: sunElev, grayline: grayline, GRAYLINE_MAX_MHZ: GRAYLINE_MAX_MHZ, GRAYLINE_PATHS: GRAYLINE_PATHS,
     calibrationCell: calibrationCell, calibrationOffsets: calibrationOffsets,
-    wsprNowcast: wsprNowcast, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM
+    wsprNowcast: wsprNowcast, spotsNowcast: wsprNowcast, mergeSpots: mergeSpots, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM,
+    bearing: bearing, targetPath: targetPath, targetCorners: targetCorners, voacapTarget: voacapTarget,
+    nowcastTarget: nowcastTarget, addTarget: addTarget, TARGET_NVIS_KM: TARGET_NVIS_KM
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RadiovaerModel = api;

@@ -99,6 +99,7 @@ class Inputs:
         self.stations = (_read(data_dir / "ionosondes.json", {}) or {}).get("stations", [])
         self.rows, self.meta = load_voacap_rows(data_dir)
         self.wspr = _read(data_dir / "wspr.json")
+        self.spots_file = _read(data_dir / "spots.json")
         # Kalibreringen mot spotter over tid, regnet ut på serveren (frontend/api/v1/lib/calib.php).
         cal = _read(data_dir / "calib" / "calibration.json")
         self.cal = cal if cal and cal.get("snr") else None
@@ -115,6 +116,12 @@ class Inputs:
         # Halvtimesoppløsning og WSPR-justering brukes når modellen har dem, slik siden gjør.
         self.step = 30 if "step_minutes" in inspect.signature(model.forecast).parameters else 60
         self.use_wspr = bool(self.wspr and self.wspr.get("cells") and hasattr(model, "apply_wspr"))
+        # Alle spotkildene samlet (WSPR, RBN, DX-cluster), slik siden gjør.
+        self.spots = model.merge_spots([self.wspr, self.spots_file]) if hasattr(model, "merge_spots") else (
+            self.wspr if self.use_wspr else None)
+        self.spot_sources = sorted(({"wspr"} if self.wspr and self.wspr.get("cells") else set())
+                                   | set(((self.spots_file or {}).get("sources") or {}).keys()))
+        self.use_wspr = bool(self.spots and self.spots.get("cells") and hasattr(model, "apply_wspr"))
 
     def forecast(self, lat: float, lon: float) -> tuple[list[dict], dict]:
         nc = model.nowcast_paths(lat, lon, self.now, self.stations, self.sfi, self.kp_at)
@@ -125,8 +132,8 @@ class Inputs:
             nc, voacap=vc, voacap_sfi=self.vsfi if vc else None,
             events=self.events, measured=[p for p, c in nc.items() if c["stations"]], calibration=self.cal, **kw)
         if self.use_wspr:
-            obs = model.wspr_nowcast(lat, lon, self.wspr["cells"])
-            model.apply_wspr(steps, obs, datetime.fromisoformat(self.wspr["time"].replace("Z", "+00:00")))
+            obs = model.wspr_nowcast(lat, lon, self.spots["cells"])
+            model.apply_wspr(steps, obs, datetime.fromisoformat(self.spots["time"].replace("Z", "+00:00")))
         return steps, nc
 
 
@@ -170,6 +177,8 @@ def forecast_doc(inp: Inputs, lat: float, lon: float, place: dict) -> dict:
             "ionosondes": sorted({s["code"] for c in nc.values() for s in c["stations"]}),
             "wspr": inp.use_wspr,
             "ovation": inp.ovation["time"] if inp.ovation else None,
+            # Hvilke spotkilder justeringen bygger på (wspr, rbn, dxc).
+            "spot_sources": inp.spot_sources if inp.use_wspr else [],
             "calibration": {"generated_at": inp.cal.get("generated_at"), "groups": inp.cal.get("groups")}
             if inp.cal and inp.meta else None,
         },

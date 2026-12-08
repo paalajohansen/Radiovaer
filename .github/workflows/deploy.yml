@@ -171,6 +171,22 @@ jobs:
         working-directory: backend
         run: python -m radiovaer.api_build ../frontend/data ../frontend/api/v1
 
+      # Databaseoppsettet for kalibreringen (api/v1/lib/calib.php) fra secrets RADIOVAER_DB_HOST,
+      # _NAME, _USER og _PASSWORD. Filen er PHP, så den viser ingenting om noen åpner den i nettleseren,
+      # og lib/ er dessuten stengt med .htaccess. Uten secrets lages ingen fil.
+      - name: Skriv databaseoppsett
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          DB_HOST: ${{ secrets.RADIOVAER_DB_HOST }}
+          DB_NAME: ${{ secrets.RADIOVAER_DB_NAME }}
+          DB_USER: ${{ secrets.RADIOVAER_DB_USER }}
+          DB_PASSWORD: ${{ secrets.RADIOVAER_DB_PASSWORD }}
+        run: |
+          if [ -z "$DB_NAME" ] || [ -z "$DB_USER" ]; then echo "Ingen RADIOVAER_DB_* secrets; kalibreringen står stille."; exit 0; fi
+          php -r '$c = ["host" => getenv("DB_HOST") ?: "localhost", "name" => getenv("DB_NAME"), "user" => getenv("DB_USER"), "password" => getenv("DB_PASSWORD")];
+            file_put_contents("frontend/api/v1/lib/db.php", "<?php\n// Skrevet av publiseringen fra GitHub-secrets. Ikke rediger her.\nreturn " . var_export($c, true) . ";\n");'
+          echo "Databaseoppsett skrevet (database $DB_NAME)."
+
       - name: Last opp med FTP
         if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ftp'
         env:
@@ -180,7 +196,7 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null
           # data/calib/ skrives av serveren selv og skal aldri overskrives eller slettes herfra.
-          EXCLUDE="--exclude ^data/calib/"
+          EXCLUDE="--exclude ^data/calib/ --exclude ^api/v1/lib/calib.log$"
           # Feilet NOAA-hentingen eller VOACAP, beholder serveren forrige datafiler.
           if [ "${{ steps.data.outcome }}" != "success" ]; then EXCLUDE="--exclude ^data/"
           elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXCLUDE="$EXCLUDE --exclude ^data/voacap/"; fi
@@ -212,7 +228,7 @@ jobs:
           SSH_PORT: ${{ secrets.DEPLOY_PORT || vars.DEPLOY_PORT || '22' }}
         run: |
           SSH="ssh -i $HOME/.ssh/id_deploy -p $SSH_PORT"
-          EXTRA="--exclude /data/calib/"
+          EXTRA="--exclude /data/calib/ --exclude /api/v1/lib/calib.log"
           if [ "${{ steps.data.outcome }}" != "success" ]; then EXTRA="--exclude data/"
           elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXTRA="$EXTRA --exclude data/voacap/"; fi
           if [ ! -f frontend/data/validation.json ]; then EXTRA="$EXTRA --exclude data/validation.json"; fi

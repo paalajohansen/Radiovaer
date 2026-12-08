@@ -73,6 +73,7 @@ button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); ba
         <tr><td><code>index.json</code></td><td>Beskrivelse av API-et: bånd og frekvenser, avstandsklasser, hva ratingene betyr, rutenettet og listen over faste steder.</td></tr>
         <tr><td><code>places/{id}.json</code></td><td>Prognose for et fast sted, regnet for stedets eksakte koordinater. For eksempel <code>places/oslo.json</code>, <code>places/tromso.json</code>, <code>places/new-york.json</code>. Alle id-ene står i <code>index.json</code>.</td></tr>
         <tr><td><code>forecast/{lat}_{lon}.json</code></td><td>Prognose for et punkt i et rutenett over hele kloden, hver 5. breddegrad (−70 til 80) og hver 10. lengdegrad (−180 til 170). For eksempel <code>forecast/60_10.json</code> eller <code>forecast/-35_150.json</code>.</td></tr>
+        <tr><td><code>forecast.php?lat=…&amp;lon=…</code></td><td>Prognose for et hvilket som helst sted, regnet på serveren ved hvert kall, med ferske spotter (høyst ti minutter gamle) fra WSPR, PSKReporter, Reverse Beacon Network og DX-cluster. Se <a href="#live">under</a>. Med <code>&amp;to=…</code> også prognosen mot et mål, langs storsirkelen dit (se <a href="#maal">prognose mot et mål</a>).</td></tr>
         <tr><td><code>angle.php?km=…&amp;mhz=…</code></td><td>Utstrålingsvinkel: regner ut hvilken vinkel som treffer et punkt et gitt antall km unna på en gitt frekvens, med reell refleksjonshøyde og jordkrumning. Se <a href="#vinkel">under</a>.</td></tr>
         <tr><td><code>history.php?type=…</code></td><td>Historikk fra databasen: hver spottgruppe time for time med målt og ventet SNR og rating, treffsikkerhet per døgn, loggede timer og tidligere kalibreringer. Se <a href="#historikk">under</a>.</td></tr>
         <tr><td><code>../../data/calib/calibration.json</code></td><td>Kalibreringen modellen bruker: SNR-korreksjon i dB per avstand, bånd, lokal soltid, breddegradssone og Kp. Se <a href="#kalibrering">under</a>.</td></tr>
@@ -105,7 +106,8 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
   "bands": ["6m", "10m", "12m", "15m", "17m", "20m", "30m", "40m", "60m", "80m", "160m"],
   "model": { "voacap": true, "voacap_month": "2026-12", "voacap_ssn": 110, "sfi": 152.3,
              "ionosonde_factor": { "nvis": 0.93, "eu": 0.97, "dx": 1.0 },
-             "ionosondes": ["JR055", "RO041"], "wspr": false,
+             "ionosondes": ["JR055", "RO041"], "wspr": true,
+             "spot_sources": ["dxc", "rbn", "wspr"],
              "calibration": { "generated_at": "2026-12-01T03:20:04Z", "groups": 61234 } },
   "forecast": [
     { "time": "2026-12-01T19:00:00Z", "kp": 2.33, "fof2": 4.12, "sun_cos": -0.41,
@@ -134,11 +136,11 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
         <tr><th>ratings</th><td>Rating per bånd, i samme rekkefølge som <code>bands</code>: 0 stengt, 1 svakt (CW og FT8), 2 godt, 3 meget godt (god SSB). Gjelder 100 W og enkel antenne.</td></tr>
         <tr><th>muf, luf</th><td>Høyeste og laveste brukbare frekvens i MHz for avstandsklassen.</td></tr>
         <tr><th>es</th><td>Bånd der ratingen skyldes mulig sporadisk E. Feltet er med bare når listen ikke er tom.</td></tr>
-        <tr><th>wspr</th><td>Bånd der ratingen er flyttet etter WSPR-spotter siste time, med hvor mange trinn (for eksempel <code>{"20m": -1}</code>). Feltet er med bare når noe er flyttet, og bare når siden selv bruker WSPR-justeringen.</td></tr>
+        <tr><th>wspr</th><td>Bånd der ratingen er flyttet etter faktiske spotter siste time, med hvor mange trinn (for eksempel <code>{"20m": -1}</code>). Navnet er historisk: spottene kommer fra WSPR, Reverse Beacon Network og DX-cluster (og PSKReporter i <code>forecast.php</code>). Feltet er med bare når noe er flyttet.</td></tr>
         <tr><th>grayline</th><td>I steget: stedet ligger i gråsonen rundt soloppgang (<code>sunrise</code>) eller solnedgang (<code>sunset</code>), med solhøyden i grader (<code>elev</code>). Gråsonen regnes fra 6° under til 3° over horisonten mens sola stiger eller synker. I en avstandsklasse: båndene på 160–40 m som er hevet ett trinn for gråsone-forsterkning (bare <code>eu</code> og <code>dx</code>, bare under MUF og ikke ved nordlysforhold). Feltene er med bare i gråsonen.</td></tr>
-        <tr><th>absorb</th><td>Ekstra D-lagsdempning langs banen fra nordlys, polkalott (PCA) og solutbrudd. <code>k</code> er åtte tall, ett per retning (N, NØ, Ø, SØ, S, SV, V, NV), i dB·MHz² for hele banen: en frekvens f mister <code>k / f²</code> dB, så 600 gir 3 dB på 20 m og 12 dB på 40 m. For <code>nvis</code> er alle åtte like. <code>cause</code> lister årsakene: <code>aurora</code>, <code>pca</code> og <code>flare</code>. Ratingen følger medianen av retningene, så polare baner kan være dempet selv om ratingen ser grei ut. Feltet er med bare når minst én retning har <code>k</code> på 30 eller mer.</td></tr>
+        <tr><th>absorb</th><td>Ekstra D-lagsdempning langs banen fra nordlys, polkalott (PCA) og solutbrudd. <code>k</code> er åtte tall, ett per retning (N, NØ, Ø, SØ, S, SV, V, NV), i dB·MHz² for hele banen: en frekvens f mister <code>k / f²</code> dB, så 600 gir 3 dB på 20 m og 12 dB på 40 m. For <code>nvis</code> er alle åtte like. I <code>paths.target</code> er <code>k</code> ett tall, for banen mot målet. <code>cause</code> lister årsakene: <code>aurora</code>, <code>pca</code> og <code>flare</code>. Ratingen følger medianen av retningene, så polare baner kan være dempet selv om ratingen ser grei ut. Feltet er med bare når minst én retning har <code>k</code> på 30 eller mer.</td></tr>
         <tr><th>kp, fof2, sun_cos</th><td>Kp brukt i steget, foF2 i MHz over stedet etter justering mot ionosonder, og cosinus til solens senitvinkel (under 0 er natt).</td></tr>
-        <tr><th>model</th><td>Hva prognosen bygger på: VOACAP-tabellene (måned og solflekktall), solfluksen, justeringen mot målte ionosonder per avstandsklasse nå (foF2 og MUF(3000)) og hvilke ionosonder som ble brukt; timene framover går justeringen over mot ionosondenes døgnprofil de siste fem døgnene. <code>calibration</code> sier når kalibreringen mot spotter over tid sist ble regnet ut, og hvor mange spottgrupper den bygger på (<code>null</code> når den ikke brukes). Se <a href="#kalibrering">under</a>. <code>ovation</code> er tiden NOAAs nordlysvarsel gjelder for, eller <code>null</code> når nordlysovalen bare er regnet fra Kp.</td></tr>
+        <tr><th>model</th><td>Hva prognosen bygger på: VOACAP-tabellene (måned og solflekktall), solfluksen, justeringen mot målte ionosonder per avstandsklasse nå (foF2 og MUF(3000)) og hvilke ionosonder som ble brukt; timene framover går justeringen over mot ionosondenes døgnprofil de siste fem døgnene. <code>calibration</code> sier når kalibreringen mot spotter over tid sist ble regnet ut, og hvor mange spottgrupper den bygger på (<code>null</code> når den ikke brukes). <code>wspr</code> sier om prognosen er justert etter faktiske spotter, og <code>spot_sources</code> fra hvilke kilder (<code>wspr</code>, <code>rbn</code>, <code>dxc</code>). Se <a href="#kalibrering">under</a>. <code>ovation</code> er tiden NOAAs nordlysvarsel gjelder for, eller <code>null</code> når nordlysovalen bare er regnet fra Kp.</td></tr>
       </tbody>
     </table></div>
   </section>
@@ -211,9 +213,55 @@ for step in d["forecast"][:12]:
     print(step["time"], step["paths"]["eu"]["ratings"][i], step["paths"]["eu"]["muf"])</code></pre>
   </section>
 
+  <section id="live">
+    <h2>Live prognose for et sted</h2>
+    <p><code>forecast.php</code> regner prognosen på serveren for akkurat det stedet du oppgir, med de samme dataene som de statiske filene, men med spotter som er høyst ti minutter gamle. Det er bare her PSKReporter er med, siden den hentes for lokatorruten (4 tegn) stedet ligger i.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Parameter</th><th>Betydning</th></tr></thead>
+      <tbody>
+        <tr><td><code>lat</code>, <code>lon</code></td><td>Stedet i grader. Påkrevd.</td></tr>
+        <tr><td><code>step</code></td><td>Minutter per steg, 30 eller 60. Standard 30.</td></tr>
+        <tr><td><code>steps</code></td><td>Antall steg, høyst 72 timer. Standard 48 timer.</td></tr>
+        <tr><td><code>to</code></td><td>Et mål, som Maidenhead-lokator (for eksempel <code>PM95</code>) eller <code>lat,lon</code>. Valgfritt; se <a href="#maal">prognose mot et mål</a>.</td></tr>
+      </tbody>
+    </table></div>
+<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;step=60" | jq '.spots.sources, .spots.obs.dx["20m"]'</code></pre>
+    <p>Svaret har samme form som prognosen nettsiden regner (<code>hours</code> med <code>paths</code> og <code>bands</code> per bånd, der hvert bånd har <code>rating</code> og eventuelt <code>wspr</code> når det er flyttet etter spotter), og i tillegg <code>spots</code>:</p>
+    <div class="scroll"><table>
+      <tbody>
+        <tr><th>spots.time</th><td>Når spottene ble hentet (den eldste kilden som er med).</td></tr>
+        <tr><th>spots.sources</th><td>Kildene som er med, hver med <code>time</code>, <code>from</code> (<code>live</code>, <code>cache</code> eller <code>hourly</code> når timesjobbens fil ble brukt) og <code>cells</code>. <code>wspr</code> er WSPR via wspr.live, <code>pskr</code> FT8 fra PSKReporter (med <code>square</code>, lokatorruten), <code>rbn</code> CW-skimmere fra Reverse Beacon Network og <code>dxc</code> DX-cluster, begge via HamQTH.</td></tr>
+        <tr><th>spots.obs</th><td>Hva spottene inntil 500 km fra stedet sier, per avstandsklasse og bånd: <code>st</code> stasjoner med spotter (vektet etter avstand og kilde), <code>act</code> aktive stasjoner, <code>snr</code> median SNR i dB-Hz omregnet til 100 W (eller <code>null</code>), <code>obs</code> målt rating (0 stille tross aktivitet, 1–3 når båndet går, <code>null</code> når styrken er ukjent), <code>open</code> om båndet går, og <code>src</code> antall stasjoner per kilde.</td></tr>
+        <tr><th>wspr</th><td>Det samme som <code>spots</code> (<code>time</code>, <code>obs</code>), beholdt for eldre klienter.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="maal">
+    <h2>Prognose mot et mål</h2>
+    <p>Med <code>to</code> får hvert steg i <code>forecast.php</code> også <code>paths.target</code>: prognosen langs storsirkelen mot målet, med VOACAP for akkurat den retningen og avstanden, foF2 justert mot ionosonder der stien reflekteres, nordlys- og polkalottdempning langs hele banen og gråsone i begge ender.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Parameter</th><th>Betydning</th></tr></thead>
+      <tbody>
+        <tr><td><code>to</code></td><td>Målet, som Maidenhead-lokator med 4, 6 eller 8 tegn (for eksempel <code>PM95</code> eller <code>FN31pr</code>, midten av ruta brukes) eller som <code>lat,lon</code> (for eksempel <code>35.68,139.69</code>). De andre parametrene er som <a href="#live">over</a>.</td></tr>
+      </tbody>
+    </table></div>
+<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;to=PM95&amp;step=60" \
+  | jq -r '.hours[] | "\(.time) \(.paths.target.muf) 20m=\(.paths.target.bands["20m"].rating)"'</code></pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Felt</th><th>Betydning</th></tr></thead>
+      <tbody>
+        <tr><th>target</th><td>Målet (<code>lat</code>, <code>lon</code>), avstand <code>km</code>, retning <code>az</code> i grader fra nord, antall F2-hopp <code>hops</code>, avstandsklassen stien ligner mest (<code>class</code>), punktene som styrer MUF (<code>points</code>: midtveis på stier opp til 4000 km, ellers 2000 km inn fra hver ende), om VOACAP-tabellene for retningen fantes (<code>voacap</code>), og justeringen mot ionosonder langs stien (<code>nowcast</code>). Uten <code>to</code> er feltet <code>null</code>.</td></tr>
+        <tr><th>paths.target</th><td>Prognosen mot målet i steget, med samme felt som de andre avstandene (<code>muf</code>, <code>luf</code>, <code>bands</code> og eventuelt <code>grayline</code>). Er målet nærmere enn 400 km, er den lik <code>nvis</code>.</td></tr>
+        <tr><th>paths.target.grayline_at</th><td>Når gråsone hever 160–40 m mot målet: hvilken ende som ligger i gråsonen (<code>here</code> eller <code>target</code>), med fase og solhøyde. Gråsone regnes når den ene enden er i gråsonen og den andre i mørke eller også i gråsonen.</td></tr>
+      </tbody>
+    </table></div>
+    <p>Korreksjonen etter spotter gjelder avstandsklassene, ikke målet, siden spottene rundt stedet ikke sier hvilken retning de gikk. Kalibreringen mot spotter brukes for den avstandsklassen stien ligner mest. Et ugyldig mål gir HTTP 400 med <code>{"error": "…"}</code>.</p>
+  </section>
+
   <section id="vinkel">
     <h2>Utstrålingsvinkel</h2>
-    <p>Det eneste endepunktet som regnes ut ved hvert kall, så det tar parametre. Det bruker samme beregning som kalkulatoren på forsiden: lagshøydene (E, F1, F2) fra modellen justert mot ionosondene, og geometrien med jordkrumning.</p>
+    <p>Regnes ut ved hvert kall, så det tar parametre. Det bruker samme beregning som kalkulatoren på forsiden: lagshøydene (E, F1, F2) fra modellen justert mot ionosondene, og geometrien med jordkrumning.</p>
     <div class="scroll"><table>
       <thead><tr><th>Parameter</th><th>Betydning</th></tr></thead>
       <tbody>
@@ -247,7 +295,7 @@ curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>angle.php?l
 
   <section>
     <h2>Vilkår</h2>
-    <p>Prognosen er en modell (VOACAP justert mot målinger) og kan ta feil. Data fra NOAA SWPC, ionosonder fra <a href="https://giro.uml.edu/">GIRO</a> (Reinisch og Galkin, Earth Planets Space 63, 377–381, 2011) og INGV via <a href="https://prop.kc2g.com/">prop.kc2g.com</a>, og WSPR-spotter via <a href="https://wspr.live/">wspr.live</a>. Bruk den gjerne, men oppgi Radiovær som kilde og hold antall kall moderat. Mer om hvordan prognosen regnes ut står nederst på <a href="./">forsiden</a>.</p>
+    <p>Prognosen er en modell (VOACAP justert mot målinger) og kan ta feil. Data fra NOAA SWPC, ionosonder fra <a href="https://giro.uml.edu/">GIRO</a> (Reinisch og Galkin, Earth Planets Space 63, 377–381, 2011) og INGV via <a href="https://prop.kc2g.com/">prop.kc2g.com</a>, WSPR-spotter via <a href="https://wspr.live/">wspr.live</a>, FT8-spotter fra <a href="https://pskreporter.info/">PSKReporter</a>, og spotter fra Reverse Beacon Network og DX-cluster via <a href="https://www.hamqth.com/">HamQTH.com</a>. Bruk den gjerne, men oppgi Radiovær som kilde og hold antall kall moderat. Mer om hvordan prognosen regnes ut står nederst på <a href="./">forsiden</a>.</p>
   </section>
 </div>
 

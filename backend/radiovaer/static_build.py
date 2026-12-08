@@ -5,8 +5,9 @@ Kjøres av GitHub Actions hver time før filene publiseres:
     python -m radiovaer.static_build ../frontend/data [forrige ionosonde_history.json, sti eller URL]
 
 Skriver `indices.json` (NOAA SWPC), `ionosondes.json` (målt foF2 med døgnprofil),
-`ionosonde_history.json` (målingene de siste døgnene, se ionosondes.py) og
-`wspr.json` (hvilke bånd som gikk siste time, fra WSPR-spotter) og
+`ionosonde_history.json` (målingene de siste døgnene, se ionosondes.py),
+`wspr.json` (hvilke bånd som gikk siste time, fra WSPR-spotter),
+`spots.json` (det samme fra Reverse Beacon Network og DX-cluster) og
 `ovation.json` (NOAAs nordlysvarsel, for nordlysdempning langs banen). Avslutter
 med feilkode hvis NOAA ikke svarte i det hele tatt, slik at publiseringen
 hopper over datafilene og serveren beholder forrige gode versjon. Feiler bare
@@ -28,6 +29,7 @@ from .events import fetch_events
 from .ionosondes import fetch_export, fetch_raw, stations_with_profiles, update_history
 from .ovation import fetch_ovation, summary as ovation_summary
 from .swpc import SwpcClient
+from . import spots as spotsrc
 from .wsprnow import fetch_wspr, summary
 
 
@@ -121,7 +123,15 @@ def main(argv: list[str]) -> int:
         print(f"Skrev wspr.json: {summary(wspr)}, {(out / 'wspr.json').stat().st_size // 1024} kB")
     except Exception as e:  # noqa: BLE001 - siden virker uten WSPR-justering
         print(f"Fikk ikke hentet WSPR-spotter: {e}", file=sys.stderr)
-    # Samme for nordlysvarselet: uten fil regner modellen ovalen ut fra Kp.
+    # RBN og DX-cluster (PSKReporter hentes bare live på serveren, per lokatorrute).
+    try:
+        sp = spotsrc.fetch_spots()
+        if sp["sources"]:
+            (out / "spots.json").write_text(json.dumps(sp, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            print(f"Skrev spots.json: {spotsrc.summary(sp)}, {(out / 'spots.json').stat().st_size // 1024} kB")
+    except Exception as e:  # noqa: BLE001 - siden virker uten
+        print(f"Fikk ikke hentet RBN/DX-cluster: {e}", file=sys.stderr)
+    # Nordlysvarselet: uten fil regner modellen ovalen ut fra Kp.
     try:
         ov = fetch_ovation()
         (out / "ovation.json").write_text(json.dumps(ov, separators=(",", ":")), encoding="utf-8")
