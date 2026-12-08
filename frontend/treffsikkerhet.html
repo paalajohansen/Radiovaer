@@ -62,7 +62,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
     <p><a href="./">← Tilbake til Radiovær</a></p>
     <h1>Treffsikkerhet over tid</h1>
   </header>
-  <p class="lead">Hver time sammenlignes prognosen for timen før med faktiske spotter, og hvert døgn justeres modellen etter de systematiske avvikene. Her ser du hvor godt modellen treffer, med og uten den justeringen.</p>
+  <p class="lead">Hver time sammenlignes prognosen for timen før med faktiske spotter fra WSPR, PSK Reporter og Reverse Beacon Network, og hvert døgn justeres modellen etter de systematiske avvikene. Her ser du hvor godt modellen treffer, med og uten den justeringen.</p>
 
   <div id="status" class="muted">Henter …</div>
   <div class="tiles" id="tiles"></div>
@@ -89,8 +89,14 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
   </section>
 
   <section class="panel">
+    <h2>Per kilde, siste 14 døgn</h2>
+    <div class="scroll" id="srcTable"></div>
+  </section>
+
+  <section class="panel">
     <h2>Slik virker det</h2>
-    <p>Hver time hentes WSPR-spotter fra timen før (via <a href="https://wspr.live/">wspr.live</a>), gruppert etter senderens lokator, bånd og avstand (nær 50–400 km, Europa 500–2500 km, DX 3000–10 000 km). SNR regnes om til dB-Hz ved 100 W. For hver gruppe regnes prognosen ut for samme sted og time, både uten og med kalibreringen, og alt lagres i en database.</p>
+    <p>Hver time hentes spotter fra timen før: WSPR (via <a href="https://wspr.live/">wspr.live</a>), <a href="https://pskreporter.info/">PSK Reporter</a> (FT8 og andre digitale moduser) og <a href="https://www.reversebeacon.net/">Reverse Beacon Network</a> (CW). Spottene grupperes etter senderens lokator, bånd og avstand (nær 50–400 km, Europa 500–2500 km, DX 3000–10 000 km). For hver gruppe regnes prognosen ut for samme sted og time, både uten og med kalibreringen, og alt lagres i en database. Spotter fra DX-cluster har ingen SNR og er ikke med ennå.</p>
+    <p>Bare WSPR oppgir senderens effekt, så bare WSPR-spotter kan regnes om til 100 W og brukes til selve SNR-korreksjonen. PSK Reporter og RBN gir mange flere spotter og teller med i treffsikkerheten, men SNR-en deres avhenger av ukjent effekt og antenne.</p>
     <p>En gang i døgnet regnes kalibreringen ut på nytt: et vektet snitt av målt minus ventet SNR per avstand og bånd, delt opp etter lokal soltid (8 blokker à 3 timer), geomagnetisk breddegrad (under 40°, 40–55° og over 55°) og Kp (under og over 4). De siste to ukene teller mest, så kalibreringen følger årstiden. En oppdeling med lite data trekkes mot det grovere nivået over seg. Korreksjonen flytter seg høyst 2 dB per døgn og aldri mer enn 15 dB, så modellen ikke overreagerer på noen få rare dager.</p>
     <p>WSPR hører bare signaler ned til omtrent −28 dB, og svake signaler som ikke ble hørt, mangler i målingene. Grupper der modellen venter et signal nær den grensen, brukes derfor ikke til korreksjonen. Kalibreringen som vises for hver time, er den som gjaldt da timen ble logget, så tallene for «med kalibrering» er en ærlig test på data kalibreringen ikke har sett.</p>
   </section>
@@ -192,6 +198,14 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
           "</td><td>" + db(s.mae_raw) + '</td><td class="' + (better ? "better" : "") + '">' + db(s.mae_cal) + "</td><td>" + db(s.snr_err_raw, true) + "</td><td>" + (corr == null ? "–" : db(corr, true)) + "</td></tr>";
       });
     });
+    var SRC = { wspr: "WSPR", pskr: "PSK Reporter", rbn: "Reverse Beacon Network", dxc: "DX-cluster" };
+    var srcs = a.last14.sources || {}, srows = Object.keys(srcs).map(function (k) {
+      var s = srcs[k];
+      return "<tr><td>" + esc(SRC[k] || k) + "</td><td>" + s.groups.toLocaleString("nb-NO") + "</td><td>" + (s.spots || 0).toLocaleString("nb-NO") +
+        "</td><td>" + pct(s.hit_raw) + "</td><td>" + pct(s.hit_cal) + "</td><td>" + pct(s.within1_cal) + "</td></tr>";
+    }).join("");
+    $("srcTable").innerHTML = srows ? "<table><thead><tr><th>Kilde</th><th>Grupper</th><th>Spotter</th><th>Treff alene</th><th>Treff kalibrert</th><th>±1 kalibrert</th></tr></thead><tbody>" + srows + "</tbody></table>"
+      : '<p class="muted">Ingen data ennå.</p>';
     $("bandTable").innerHTML = rows ? "<table><thead><tr><th>Avstand og bånd</th><th>Grupper</th><th>Treff alene</th><th>Treff kalibrert</th><th>SNR-avvik alene</th><th>SNR-avvik kalibrert</th><th>Avvik (snitt)</th><th>Korreksjon nå</th></tr></thead><tbody>" + rows + "</tbody></table>"
       : '<p class="muted">Ingen data ennå.</p>';
   }
