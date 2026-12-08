@@ -437,6 +437,52 @@ function kp_with_estimate(callable $kpAt, ?array $est): callable
     return fn(float $t): float => abs($t - $te) <= KP_ESTIMATE_WINDOW_H * 3600 ? (float)$est['kp'] : $kpAt($t);
 }
 
+// ---------- Tidlig stormvarsel fra solvinden ved L1 (som i model.py) ----------
+const SW_L1_KM = 1.5e6;
+const SW_RESPONSE_H = 0.5;
+const SW_HOLD_H = 1.0;
+const SW_TAU_H = 3.0;
+const SW_MAX_AGE_H = 2.0;
+const STORM_KP = [4.67, 5.67, 6.67, 7.67, 8.67];
+
+function newell_coupling(float $v, float $by, float $bz): float
+{
+    $th = atan2($by, $bz);
+    return $v ** (4 / 3) * hypot($by, $bz) ** (2 / 3) * abs(sin($th / 2)) ** (8 / 3);
+}
+
+function kp_from_solarwind(float $coupling, float $viscous): float
+{
+    return clamp(0.05 + 2.244e-4 * $coupling + 2.844e-6 * $viscous, 0.0, 9.0);
+}
+
+function storm_level(float $kp): int
+{
+    return count(array_filter(STORM_KP, fn($k) => $kp >= $k));
+}
+
+function solarwind_weight(array $sw, float $t): float
+{
+    $h = ($t - parse_time($sw['time'])) / 3600;
+    $lead = $sw['lead_min'] / 60 + SW_RESPONSE_H;
+    if ($h <= 0) return 0.0;
+    if ($h < $lead) return $h / $lead;
+    if ($h < $lead + SW_HOLD_H) return 1.0;
+    return exp(-($h - $lead - SW_HOLD_H) / SW_TAU_H);
+}
+
+function kp_with_solarwind(callable $kpAt, ?array $sw, float $now): callable
+{
+    if (!$sw || !isset($sw['kp_pred']) || $now - parse_time($sw['time']) > SW_MAX_AGE_H * 3600) return $kpAt;
+    $pred = (float)$sw['kp_pred'];
+    return function (float $t) use ($kpAt, $sw, $pred): float {
+        $base = $kpAt($t);
+        $w = solarwind_weight($sw, $t);
+        if ($w <= 0 || $pred <= $base) return $base;
+        return round($base + $w * ($pred - $base), 2);
+    };
+}
+
 function flare_haf(float $flux): float { return 10 * log10($flux) + 65; }
 function pca_cutoff(float $kp): float { return 65 - 1.2 * $kp; }
 

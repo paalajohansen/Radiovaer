@@ -9,7 +9,8 @@
  *
  * Bruker de samme dataene som nettsiden (data/indices.json, ionosondes.json og
  * VOACAP-tabellene fra timesjobben), men faktiske spotter som er høyst 10 minutter
- * gamle (WSPR, PSKReporter, Reverse Beacon Network og DX-cluster), ionosondemålinger som er høyst 5 minutter gamle (lib/ionosonde.php) og
+ * gamle (WSPR, PSKReporter, Reverse Beacon Network og DX-cluster), ionosondemålinger som er høyst 5 minutter gamle (lib/ionosonde.php), solvind ved L1 som
+ * er høyst 5 minutter gammel (lib/solarwind.php, hever Kp de nærmeste timene ved storm) og
  * kalibreringen mot WSPR over tid (data/calib/calibration.json). Svaret har samme form
  * som prognosen i nettleseren (model.js).
  */
@@ -19,6 +20,7 @@ require __DIR__ . '/lib/model.php';
 require __DIR__ . '/lib/wspr.php';
 require __DIR__ . '/lib/spots.php';
 require __DIR__ . '/lib/ionosonde.php';
+require __DIR__ . '/lib/solarwind.php';
 
 use Radiovaer as M;
 
@@ -78,6 +80,10 @@ if (!$live) fail(503, 'Romværdata mangler.');
 $now = time();
 
 $kpAt = M\kp_with_estimate(M\kp_from_series($live['kp_series'] ?? [], (float)$live['kp_now']), $live['kp_estimate'] ?? null);
+// Solvinden ved L1 (hentet direkte, høyst 5 minutter gammel) hever Kp de nærmeste timene
+// når en storm er på vei, 30–60 minutter før den når jorda (lib/solarwind.php).
+[$sw, $swsrc] = M\solarwind_latest($live['solar_wind'] ?? null, (float)$now);
+$kpAt = M\kp_with_solarwind($kpAt, $sw, (float)$now);
 $sfi = (float)$live['sfi'];
 $events = ['xray' => $live['xray']['flux'] ?? null, 'protons' => $live['protons']['flux'] ?? null];
 if (!empty($live['es']['cells'])) $events['es'] = $live['es']['cells'];
@@ -156,6 +162,7 @@ echo json_encode([
     'calibration' => ($cal && $vc !== null) ? ['generated_at' => $cal['generated_at'] ?? null, 'groups' => $cal['groups'] ?? null] : null,
     'nowcast' => $nc,
     'target' => $tinfo,
+    'solar_wind' => $sw ? $sw + ['from' => $swsrc] : null,
     'ionosondes' => ['source' => $isrc, 'fetched_at' => $itime],
     // "spots" har alle kildene; "wspr" er med for bakoverkompatibilitet og har samme obs.
     'spots' => $spots ? ['time' => $spots['time'], 'sources' => $sources ?: new stdClass(), 'obs' => $wn ?: new stdClass()] : null,
