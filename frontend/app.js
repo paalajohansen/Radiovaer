@@ -20,7 +20,7 @@
   var state = {
     place: { name: "Oslo", lat: 59.91, lon: 10.75, tz: "Europe/Oslo" },
     path: "dx", live: null, data: null,
-    voacap: { meta: null, rows: {} }
+    voacap: { meta: null, rows: {} }, calib: null
   };
   window.RadiovaerApp = { state: state };  // leses av angle-ui.js
 
@@ -96,7 +96,8 @@
     var vc = voacapHere(), meta = state.voacap.meta, vsfi = vc ? M.sfiFromSsn(meta.ssn) : null;
     // Til slutt flyttes de nærmeste timene mot det WSPR-spottene rundt stedet viste siste time.
     var ws = state.wspr, wn = ws ? M.wsprNowcast(p.lat, p.lon, ws.cells) : null;
-    var hours = M.forecast(p.lat, p.lon, now, STEPS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc), STEP_MIN);
+    // Kalibreringen mot spotter over tid (data/calib/calibration.json, regnet ut på serveren hvert døgn).
+    var hours = M.forecast(p.lat, p.lon, now, STEPS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc), STEP_MIN, state.calib);
     if (wn) M.applyWspr(hours, wn, Date.parse(ws.time));
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
@@ -185,8 +186,15 @@
     }).then(function (d) { state.ovation = d; }).catch(function () { state.ovation = null; });
   }
 
+  function loadCalibration() {
+    return fetch("data/calib/calibration.json", { cache: "no-cache" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (d) { state.calib = d && d.snr ? d : null; }).catch(function () { state.calib = null; });
+  }
+
   function loadAll() {
-    return loadIonosondes().then(loadWspr).then(loadOvation).then(loadVoacapMeta).then(loadVoacapRows).then(loadIndices);
+    return loadIonosondes().then(loadWspr).then(loadCalibration).then(loadOvation).then(loadVoacapMeta).then(loadVoacapRows).then(loadIndices);
   }
 
   function loadIndices() {
@@ -243,7 +251,8 @@
       '<table class="raw bands">' + head + "<tbody>" + bands + "</tbody></table>" +
       '<table class="raw bands">' + head + "<tbody>" + paths + "</tbody></table>" +
       '<table class="raw bands"><thead><tr><th>modellen sa</th><th>grupper</th><th>målt SNR</th></tr></thead><tbody>' + byModel + "</tbody></table>" +
-      '<p class="src">Skjevhet over null betyr at modellen lovet mer enn spottene viste. Målt SNR er omregnet til 100 W; tersklene er 15, 30 og 45 dB-Hz for svakt, godt og meget godt.</p>';
+      '<p class="src">Skjevhet over null betyr at modellen lovet mer enn spottene viste. Målt SNR er omregnet til 100 W; tersklene er 15, 30 og 45 dB-Hz for svakt, godt og meget godt.</p>' +
+      '<p class="src"><a href="treffsikkerhet.html">Treffsikkerhet over tid og kalibreringen av modellen</a></p>';
   }
 
   // ---------- Visning ----------
@@ -258,6 +267,7 @@
     if (state.data.voacap) {
       var month = new Intl.DateTimeFormat("nb-NO", { month: "long" }).format(new Date(Date.UTC(m.year, m.month - 1, 15)));
       el.textContent = "Prognose fra VOACAP (median for " + month + ", solflekktall " + m.ssn + "), justert for Kp, målt foF2 og WSPR-spotter" +
+        (state.calib && state.calib.groups ? ", kalibrert mot spotter over tid" : "") +
         (state.data.server ? ", regnet på serveren." : ".");
       el.className = "src";
     } else {

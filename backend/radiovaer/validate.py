@@ -118,7 +118,7 @@ def kp_function(indices: dict):
 
 
 def compare(groups: list[dict], hour: datetime, indices: dict, stations: list[dict],
-            rows: list[dict], meta: dict | None) -> list[dict]:
+            rows: list[dict], meta: dict | None, calibration: dict | None = None) -> list[dict]:
     """Legger modellens rating og den målte ratingen på hver gruppe."""
     kp_at = kp_function(indices)
     sfi = indices["sfi"]
@@ -133,7 +133,7 @@ def compare(groups: list[dict], hour: datetime, indices: dict, stations: list[di
             f = cache[g["loc"]] = model.forecast(
                 g["lat"], g["lon"], hour, 1, sfi, kp_at, {p: c["factor"] for p, c in corr.items()},
                 voacap=vc, voacap_sfi=vsfi, events=events,
-                measured=[p for p, c in corr.items() if c["stations"]])[0]
+                measured=[p for p, c in corr.items() if c["stations"]], calibration=calibration)[0]
         g["model"] = f["paths"][g["path"]]["bands"][g["band"]]["rating"]
         g["measured"] = model.snr_rate(g["snr"])
     return groups
@@ -234,6 +234,9 @@ def run(data_dir: Path, previous_url: str | None, now: datetime | None = None,
     indices = json.loads((data_dir / "indices.json").read_text(encoding="utf-8"))
     stations = (_read(data_dir / "ionosondes.json", {}) or {}).get("stations", [])
     rows, meta = load_voacap_rows(data_dir)
+    # Prognosen sjekkes slik siden viser den, med kalibreringen mot spotter over tid.
+    cal = _read(data_dir / "calib" / "calibration.json")
+    cal = cal if cal and cal.get("snr") else None
     done = {h.get("hour") for h in (old or {}).get("history", [])}
     hours = [hour - timedelta(hours=k) for k in range(MAX_BACKFILL)]
     hours = [h for h in hours if h == hour or _iso(h) not in done]
@@ -244,7 +247,7 @@ def run(data_dir: Path, previous_url: str | None, now: datetime | None = None,
         hours = [hour]
     history = (old or {}).get("history", [])
     for h in sorted(hours):
-        groups = compare(fetch_groups(h, client), h, indices, stations, rows, meta)
+        groups = compare(fetch_groups(h, client), h, indices, stations, rows, meta, cal)
         entry = summarize(groups, h)
         history = merge_history({"history": history}, entry, now)
     return {
