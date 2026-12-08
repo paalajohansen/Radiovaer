@@ -36,11 +36,13 @@ def test_js_model_matches_python():
         for a, b in zip(py, js):
             assert a["time"] == b["time"]
             assert abs(a["fof2"] - b["fof2"]) < 0.011
+            assert a["grayline"] == b["grayline"], a["time"]
             for pid, pa in a["paths"].items():
                 pb = b["paths"][pid]
                 assert abs(pa["muf"] - pb["muf"]) < 0.011
                 assert abs(pa["luf"] - pb["luf"]) < 0.011
                 assert pa["bands"] == pb["bands"], (lat, lon, a["time"], pid)
+                assert pa.get("grayline") == pb.get("grayline"), (lat, lon, a["time"], pid)
 
 
 def test_js_kp_series_matches_python_kp_at():
@@ -214,12 +216,15 @@ process.stdout.write(JSON.stringify(fc));
         js = json.loads(res.stdout)
         assert len(py) == len(js) == 96
         assert py[0]["time"] == "2026-10-12T09:30:00Z" and py[1]["time"] == "2026-10-12T10:00:00Z"
+        assert any(h["grayline"] for h in py)
         for a, b in zip(py, js):
             assert a["time"] == b["time"]
+            assert a["grayline"] == b["grayline"], a["time"]
             for pid in a["paths"]:
                 pa, pb = a["paths"][pid], b["paths"][pid]
                 assert abs(pa["muf"] - pb["muf"]) < 0.02 and abs(pa["luf"] - pb["luf"]) < 0.02
                 assert pa["bands"] == pb["bands"], (lat, lon, a["time"], pid)
+                assert pa.get("grayline") == pb.get("grayline"), (lat, lon, a["time"], pid)
 
 
 def test_half_hour_voacap_lies_between_hours():

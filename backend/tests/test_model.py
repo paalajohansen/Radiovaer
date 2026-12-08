@@ -82,3 +82,50 @@ def test_parse_direct():
     assert parse_direct("JO59")["kind"] == "lokator"
     assert parse_direct("Bergen") is None
     assert parse_direct("100, 10") is None
+
+
+# ---------- Gråsone ----------
+
+def test_grayline_at_sunrise_and_sunset_in_oslo():
+    from datetime import datetime, timezone
+    from radiovaer import model as m
+    day = [datetime(2026, 12, 8, h, mi, tzinfo=timezone.utc) for h in range(24) for mi in (0, 30)]
+    gl = {t.strftime("%H:%M"): m.grayline(59.91, 10.75, t) for t in day}
+    assert gl["08:00"]["phase"] == "sunrise" and gl["14:30"]["phase"] == "sunset"
+    assert gl["11:00"] is None and gl["00:00"] is None
+
+
+def test_grayline_not_all_day_in_polar_night_or_midnight_sun():
+    from datetime import datetime, timedelta, timezone
+    from radiovaer import model as m
+    for start in (datetime(2026, 12, 21, tzinfo=timezone.utc), datetime(2026, 6, 21, tzinfo=timezone.utc)):
+        n = sum(1 for k in range(48) if m.grayline(69.65, 18.96, start + timedelta(minutes=30 * k)))
+        assert n <= 6, start
+
+
+def test_grayline_lifts_low_bands_for_dx_only():
+    from datetime import datetime, timezone
+    from radiovaer import model as m
+    t = datetime(2026, 12, 8, 7, 30, tzinfo=timezone.utc)
+    base = m.forecast(59.91, 10.75, t, 1, 140, lambda _t: 2, step_minutes=30)[0]
+    assert base["grayline"]["phase"] == "sunrise"
+    assert base["paths"]["dx"]["grayline"] == ["40m", "60m", "80m", "160m"]
+    assert "grayline" not in base["paths"]["nvis"]
+    # Uten gråsone-løftet: samme tid med terminatoren skrudd av.
+    orig = m.grayline
+    m.grayline = lambda *_a: None
+    try:
+        plain = m.forecast(59.91, 10.75, t, 1, 140, lambda _t: 2, step_minutes=30)[0]
+    finally:
+        m.grayline = orig
+    for b in ("40m", "80m", "160m"):
+        assert base["paths"]["dx"]["bands"][b]["rating"] == min(3, plain["paths"]["dx"]["bands"][b]["rating"] + 1)
+    assert base["paths"]["dx"]["bands"]["20m"] == plain["paths"]["dx"]["bands"]["20m"]
+    assert base["paths"]["nvis"]["bands"] == plain["paths"]["nvis"]["bands"]
+
+
+def test_no_grayline_lift_under_aurora():
+    from radiovaer import model as m
+    pd = {"muf": 10.0, "luf": 2.0, "bands": {b.name: {"rating": 1, "es": False} for b in m.BANDS}}
+    out = m.apply_grayline(pd, aurora=True)
+    assert out["grayline"] == [] and all(v["rating"] == 1 for v in out["bands"].values())

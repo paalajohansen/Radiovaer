@@ -60,10 +60,12 @@ def compare(job: dict) -> None:
     for a, b in zip(py["fc"], php["fc"]):
         assert a["time"] == b["time"] and a["kp"] == b["kp"]
         assert abs(a["fof2"] - b["fof2"]) < 0.011
+        assert a["grayline"] == b["grayline"], a["time"]
         for pid, pa in a["paths"].items():
             pb = b["paths"][pid]
             assert abs(pa["muf"] - pb["muf"]) < 0.02 and abs(pa["luf"] - pb["luf"]) < 0.02, (a["time"], pid)
             assert pa["bands"] == pb["bands"], (job["lat"], job["lon"], a["time"], pid)
+            assert pa.get("grayline") == pb.get("grayline"), (a["time"], pid)
 
 
 ROWS = None
@@ -128,6 +130,15 @@ def test_observed_es(lat, lon):
 def test_half_hour_steps(start):
     compare({"lat": 58.0, "lon": 22.0, "start": start, "hours": 20, "sfi": 130, "kp": 4, "corr": 0.8,
              "rows": rows(), "measured": ["nvis"], "step": 30, "events": {"xray": 3e-5, "protons": None}})
+
+
+@pytest.mark.parametrize("lat,lon,start", [
+    (59.91, 10.75, "2026-12-08T06:00:00Z"), (69.65, 18.96, "2026-03-08T03:00:00Z"), (-0.2, -78.5, "2026-06-01T09:00:00Z"),
+])
+def test_grayline(lat, lon, start):
+    compare({"lat": lat, "lon": lon, "start": start, "hours": 30, "sfi": 140, "kp": 2, "step": 30})
+    compare({"lat": lat, "lon": lon, "start": start, "hours": 30, "sfi": 140, "kp": 2, "step": 30,
+             "rows": rows(), "vsfi": 140})
 
 
 def test_wspr_correction():
