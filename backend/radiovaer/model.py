@@ -178,6 +178,52 @@ def es_observed(lat: float, lon: float, t: datetime, f: float, cells: list[dict]
     return best
 
 
+# ---------- Gråsone (sol-terminatoren) ----------
+
+# Rundt soloppgang og solnedgang er D-laget (som demper de lave båndene) nesten
+# borte, mens F-laget fortsatt er ionisert. Da går 160–40 m ofte langt bedre enn
+# ellers på lange avstander, særlig langs terminatoren. Gråsonen regnes her som
+# tiden sola står mellom GRAYLINE_ELEV grader og stiger eller synker minst
+# GRAYLINE_MIN_RATE grader i timen; uten det kravet ville polarnatt og midnattssol
+# gitt «gråsone» i mange timer rundt middag eller midnatt uten noen terminator.
+GRAYLINE_ELEV = (-6.0, 3.0)
+GRAYLINE_MIN_RATE = 2.0  # grader per time
+GRAYLINE_MAX_MHZ = 7.5  # 160, 80, 60 og 40 m
+GRAYLINE_PATHS = ("eu", "dx")
+
+
+def sun_elev(lat: float, lon: float, t: datetime) -> float:
+    """Solhøyden i grader (negativ under horisonten)."""
+    return math.asin(_clamp(sun_cos(lat, lon, t), -1, 1)) / RAD
+
+
+def grayline(lat: float, lon: float, t: datetime) -> dict | None:
+    """{"phase": "sunrise"|"sunset", "elev": grader} når stedet ligger i gråsonen, ellers None."""
+    e = sun_elev(lat, lon, t)
+    if not GRAYLINE_ELEV[0] <= e <= GRAYLINE_ELEV[1]:
+        return None
+    dt = timedelta(minutes=10)
+    rate = (sun_elev(lat, lon, t + dt) - sun_elev(lat, lon, t - dt)) * 3
+    if abs(rate) < GRAYLINE_MIN_RATE:
+        return None
+    return {"phase": "sunrise" if rate > 0 else "sunset", "elev": round(e, 1)}
+
+
+def apply_grayline(pd: dict, aurora: bool) -> dict:
+    """Hever 160–40 m ett trinn på lange avstander i gråsonen, så lenge båndet ligger
+    under MUF og det ikke er nordlysforhold. Bånd det gjelder listes i pd["grayline"]."""
+    names = []
+    if not aurora:
+        for b in BANDS:
+            if b.mhz > GRAYLINE_MAX_MHZ or b.mhz > pd["muf"]:
+                continue
+            old = pd["bands"][b.name]
+            pd["bands"][b.name] = {"rating": min(3, old["rating"] + 1), "es": old["es"]}
+            names.append(b.name)
+    pd["grayline"] = names
+    return pd
+
+
 # ---------- Justering mot målte ionosonder ----------
 
 NOWCAST_MAX_KM = 2000.0  # ionosonder lenger unna enn dette brukes ikke
@@ -556,6 +602,8 @@ def forecast(
     for dem i ANCHORED_PATHS festes VOACAP-MUF til målt foF2 den første timen,
     og festet klinger av mot tabellene med samme tidskonstant.
     VOACAP-tabellene har én verdi per UTC-time; mellom hele timer interpoleres de.
+    I gråsonen (`grayline`) heves 160–40 m ett trinn for Europa og DX; steget får
+    "grayline" med fase og solhøyde, og avstandene listen over bånd som ble hevet.
     """
     start = start.astimezone(timezone.utc).replace(second=0, microsecond=0)
     start = start.replace(minute=start.minute - start.minute % step_minutes if step_minutes < 60 else 0)
@@ -567,6 +615,7 @@ def forecast(
         kp = kp_at(t)
         raw = iono(lat, lon, t, sfi, kp)
         decay = math.exp(-ahead / NOWCAST_TAU_H)
+        gl = grayline(lat, lon, t)
         paths = {}
         for p in PATHS:
             c = correction[p.id] if isinstance(correction, dict) and p.id in correction else correction
@@ -590,6 +639,8 @@ def forecast(
                     for b in BANDS:
                         if b.mhz > pd["muf"]:
                             pd["bands"][b.name] = {"rating": 0, "es": False}
+            if gl and p.id in GRAYLINE_PATHS:
+                pd = apply_grayline(pd, io.aurora > 0)
             for b in BANDS:
                 if pd["bands"][b.name]["rating"] < 1 and es_possible(lat, lon, t, p, b.mhz):
                     pd["bands"][b.name] = {"rating": 1, "es": True}
@@ -608,6 +659,7 @@ def forecast(
             "fof2": round(raw.fof2 * correction_at(correction["nvis"] if isinstance(correction, dict) and "nvis" in correction
                                                      else correction, ahead, t), 2),
             "sun_cos": round(raw.sun_cos, 3),
+            "grayline": gl,
             "paths": paths,
         })
     return out

@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Om modellen · Radiovær</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<!--
+  SLIK LEGGER DU TIL EN FORKLARING
+
+  All forklaring av modellen bor på denne siden, ikke på hovedsiden (index.html).
+  Hovedsiden har bare en kort oppsummering og lenker hit.
+
+  * Hvert tema er én <section class="topic" id="…"> med en <h2>. Innholdsfortegnelsen
+    øverst bygges automatisk fra disse, så du trenger ikke røre den.
+  * Utvider du et tema som finnes, legg nye <p> nederst i den seksjonen.
+  * Nytt tema: bruk den ledige plassen som er merket med temaet ditt
+    («LEDIG: …») lenger ned, og erstatt kommentaren med seksjonen. Plassene ligger
+    hver for seg, så flere endringer samtidig ikke kolliderer i git.
+    Finnes ingen merket plass, legg seksjonen inn over «Treffsikkerhet».
+  * Vil du lenke fra hovedsiden, bruk modell.html#id-en til seksjonen.
+  * Underoverskrifter i en seksjon: <h3>. Formler/verdier: <code>. Tabeller: <div class="scroll"><table>.
+-->
+<style>
+:root {
+  --bg: #eef2f3; --surface: #ffffff; --ink: #13222c; --muted: #5a6b75; --line: #d3dcdf;
+  --accent: #c2571a; --code: #f5f7f8; --focus: #c2571a;
+  --f-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1a20; --surface: #16242c; --ink: #e2ebee; --muted: #93a6ae; --line: #2a3b44;
+          --accent: #f08a4b; --code: #0f1a20; --focus: #f08a4b; color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--f-body); font-size: 15px; line-height: 1.6; }
+.wrap { max-width: 800px; margin: 0 auto; padding: 20px 16px 56px; display: grid; gap: 22px; }
+h1, h2, h3 { font-family: var(--f-display); font-weight: 600; letter-spacing: 0.01em; margin: 0; text-wrap: balance; }
+h1 { font-size: 2.4rem; line-height: 1; }
+h2 { font-size: 1.5rem; }
+h3 { font-size: 1.15rem; margin-top: 4px; }
+p, ul, ol { margin: 0; }
+ul, ol { padding-left: 1.3em; display: grid; gap: 4px; }
+a { color: var(--accent); }
+.lead { color: var(--muted); }
+section.topic { display: grid; gap: 10px; scroll-margin-top: 12px; }
+section.topic h2 a.self { color: var(--line); text-decoration: none; margin-left: 8px; font-size: 1rem; }
+section.topic h2:hover a.self, section.topic h2 a.self:focus { color: var(--muted); }
+code { font-family: var(--f-mono); font-size: 0.85rem; background: var(--code); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+th, td { text-align: left; vertical-align: top; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; white-space: nowrap; }
+tr:last-child > * { border-bottom: 0; }
+.scroll { overflow-x: auto; }
+nav.toc { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }
+nav.toc ol { columns: 2 16em; column-gap: 24px; display: block; }
+nav.toc li { break-inside: avoid; margin-bottom: 2px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.muted { color: var(--muted); font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <p><a href="./">← Tilbake til Radiovær</a></p>
+    <h1>Om modellen</h1>
+  </header>
+
+  <p class="lead">Slik regner Radiovær ut prognosen: hvilke data den bygger på, hvordan grunnmodellen justeres etter målinger, og hva fargene betyr. Alt regnes for en tenkt stasjon med 100 W SSB og enkel antenne i boligstrøk.</p>
+
+  <nav class="toc" aria-label="Innhold"><ol id="toc"></ol></nav>
+
+  <section class="topic" id="kort">
+    <h2>Kort fortalt</h2>
+    <ol>
+      <li>Grunnlaget er <a href="#voacap">VOACAP</a>, som gir forventet signal/støy per bånd og time for en vanlig dag i måneden.</li>
+      <li>Romværet fra NOAA (Kp, <a href="#solutbrudd">solutbrudd og protoner</a>) flytter MUF og legger til dempning time for time.</li>
+      <li><a href="#ionosonder">Ionosonder</a> måler ionosfæren akkurat nå, og MUF justeres etter dem.</li>
+      <li><a href="#wspr">WSPR-spotter</a> fra siste time viser hva som faktisk går, og ratingen dras mot det.</li>
+      <li>Hver time sjekkes forrige times prognose mot spotter, så vi kan måle <a href="#treffsikkerhet">treffsikkerheten</a>.</li>
+    </ol>
+  </section>
+
+  <section class="topic" id="kilder">
+    <h2>Datakilder</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Kilde</th><th>Hva vi henter</th><th>Hvor ofte</th></tr></thead>
+      <tbody>
+        <tr><td><a href="https://www.swpc.noaa.gov/">NOAA SWPC</a></td><td>Solfluks F10.7, Kp (estimat fra minuttdata og 3-døgnsprognose), solflekktall</td><td>Hver time</td></tr>
+        <tr><td>GOES via NOAA SWPC</td><td>Røntgenfluks (solutbrudd) og protonfluks</td><td>Hver time</td></tr>
+        <tr><td><a href="https://www.voacap.com/">VOACAP</a> (<a href="https://github.com/jawatson/voacapl">voacapl</a>)</td><td>Grunnmodellen: signal/støy og MUF per bånd og time for et rutenett over kloden</td><td>Når måneden eller solflekktallet endrer seg</td></tr>
+        <tr><td><a href="https://prop.kc2g.com/">prop.kc2g.com</a> (GIRO, INGV)</td><td>Målt foF2, MUF(3000) og høyden på F2-toppen fra ionosonder verden over, og målingene de siste døgnene</td><td>Hver time, og på serveren når målingene er over fem minutter gamle</td></tr>
+        <tr><td><a href="https://wspr.live/">wspr.live</a> (WSPRnet)</td><td>WSPR-spotter: korreksjon nå, sporadisk E og treffsikkerhet</td><td>Hver time, og på serveren når spottene er over ti minutter gamle</td></tr>
+        <tr><td><a href="https://open-meteo.com/">Open-Meteo</a></td><td>Stedsnavn i søket</td><td>Når du søker</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="topic" id="voacap">
+    <h2>Grunnmodellen: VOACAP</h2>
+    <p>Grunnlaget for prognosen på 80–10 m er <a href="https://www.voacap.com/">VOACAP</a>, regnet ut med <a href="https://github.com/jawatson/voacapl">voacapl</a> for et rutenett over hele kloden (hver 5. breddegrad og 10. lengdegrad) hver gang måneden eller solflekktallet endrer seg. For hvert rutepunkt regnes kretser i flere retninger på tre avstander:</p>
+    <ul>
+      <li><strong>Nær</strong>: 200 km</li>
+      <li><strong>Europa</strong>: 1300 km</li>
+      <li><strong>DX</strong>: 6500 km</li>
+    </ul>
+    <p>Hver avstand får snittet av de beste halvparten av retningene. Stasjonen er tenkt som 100 W SSB med enkel antenne i boligstrøk.</p>
+    <p>VOACAP gir månedsmedianer, altså hvordan en typisk dag i måneden ser ut. Resten av modellen handler om å flytte denne medianen mot det som faktisk skjer i dag.</p>
+  </section>
+
+  <section class="topic" id="rating">
+    <h2>Fargene og ratingen</h2>
+    <p>Ratingen er median signal/støy fra VOACAP, i dB-Hz:</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Rating</th><th>Signal/støy</th><th>Hva det betyr</th></tr></thead>
+      <tbody>
+        <tr><td>Meget godt</td><td>fra 45 dB-Hz</td><td>God SSB</td></tr>
+        <tr><td>Godt</td><td>fra 30 dB-Hz</td><td>SSB brukbart</td></tr>
+        <tr><td>Svakt</td><td>fra 15 dB-Hz</td><td>CW og FT8</td></tr>
+        <tr><td>Stengt</td><td>under 15 dB-Hz</td><td>Lite eller ingenting kommer gjennom</td></tr>
+      </tbody>
+    </table></div>
+    <p>Bånd over median-MUF åpner mindre enn halvparten av dagene og vises høyst som svake. Ruter som er justert etter WSPR-spotter, er merket ↑ eller ↓.</p>
+  </section>
+
+  <section class="topic" id="halvtimer">
+    <h2>Halvtimer</h2>
+    <p>VOACAP regner hele UTC-timer, så halvtimene imellom interpoleres mellom timene på hver side.</p>
+  </section>
+
+  <section class="topic" id="kp">
+    <h2>Kp og geomagnetisk uro</h2>
+    <p>Kp for inneværende time er NOAAs estimat fra minuttdata; senere timer bruker 3-timersprognosen. Kp over 3 senker foF2 og dermed MUF med noen prosent per Kp-trinn, mest på høye geomagnetiske breddegrader.</p>
+  </section>
+
+  <section class="topic" id="solutbrudd">
+    <h2>Solutbrudd og protonhendelser</h2>
+    <p>Solutbrudd og protonhendelser hentes fra GOES-satellittene via NOAA SWPC. Et utbrudd fra M1 og oppover gir ekstra dempning i D-laget på dagsiden etter røntgenfluksen (som NOAAs D-RAP), og regnes å klinge av i løpet av noen timer.</p>
+    <p>En protonhendelse fra 10 pfu (S1) og oppover demper stier innenfor polkalotten, som kryper sørover når Kp stiger, og regnes å vare i døgnevis.</p>
+    <p>Bånd med 3, 6 og 10 dB ekstra dempning går ned ett, to eller tre trinn.</p>
+  </section>
+
+  <section class="topic" id="nordlys">
+    <h2>Nordlys og polarabsorpsjon</h2>
+    <p>Ved nordlysforhold kan de lave båndene ikke bli bedre enn en enkel absorpsjonsmodell sier.</p>
+  </section>
+
+  <section class="topic" id="ionosonder">
+    <h2>Ionosonder</h2>
+    <p>MUF flyttes etter målinger fra ionosonder der signalet reflekteres: målt foF2 på nær-avstanden, målt MUF(3000) for DX (den fanger også hvor høyt laget ligger) og snittet av de to for Europa:</p>
+    <ul>
+      <li><strong>Nær</strong>: over stedet</li>
+      <li><strong>Europa</strong>: 650 km ut i åtte retninger</li>
+      <li><strong>DX</strong>: midt på hvert av to hopp (1625 og 4875 km)</li>
+    </ul>
+    <p>Ionosonder inntil 2000 km fra et slikt punkt teller, mer jo nærmere, og der dekningen er tynn trekkes justeringen mot ren modell. Dataene kommer fra ionosondeoperatører verden over, distribuert gjennom GIRO og INGV og samlet av <a href="https://prop.kc2g.com/">prop.kc2g.com</a>. Justeringen mot ionosondene gjelder fullt ut nå.</p>
+    <p>For nær-avstanden settes MUF den første timen rett etter målt foF2, ikke bare som en justering av medianen, fordi medianen ofte bommer på kvelden når foF2 faller raskt. Bånd over den målte MUF-en vises da som stengt på nær-avstand de første timene, siden signalet går rett gjennom ionosfæren.</p>
+    <p>De neste timene går justeringen over mot en døgnprofil: hvor mye modellen har bommet til samme halvtime på døgnet de siste fem døgnene, målt av de samme ionosondene. Modellen bommer nemlig på samme måte dag etter dag, for eksempel for lavt ved soloppgang og i nordlyssonen og for høyt om kvelden. Har ingen ionosonde i nærheten ferske målinger, brukes profilen alene.</p>
+    <p>Hvor godt treffer det? I en tilbakeprøving over fire uker (10. november til 8. desember 2026) ble seks europeiske ionosonder spådd ut fra de andre. Feilen i foF2 var 36 % med ren modell, 24 % med justering nå og 26–28 % fra tre timer til et døgn fram. Uten døgnprofilen var den tilbake på 36 % etter et halvt døgn. For MUF(3000) falt feilen fra 41 % til 26–29 %. Nord i Norge er feilen større når Tromsø mangler, fordi nærmeste andre ionosonde ligger 1700 km unna.</p>
+    <p>Ionosondedataene kommer fra GIRO (Reinisch og Galkin, <cite>Earth, Planets and Space</cite> 63, 377–381, 2011) og INGV. Takk til Tromsø geofysiske observatorium ved UiT Norges arktiske universitet for ionosonden i Tromsø, og til KC2G for å samle dataene.</p>
+  </section>
+
+  <section class="topic" id="lag">
+    <h2>Ionosfærelagene</h2>
+    <p>Tabellen over lagene på hovedsiden viser D-, E-, F1- og F2-laget over stedet: høyde over bakken og tilstand nå. foE og foF1 regnes etter solhøyden, mens foF2 og høyden på F2-toppen er målt når det finnes ionosonder inntil 1500 km unna, og ellers kommer fra modellen.</p>
+  </section>
+
+  <section class="topic" id="lave-hoye-band">
+    <h2>160 m og 6 m</h2>
+    <p>160 m og 6 m ligger utenfor VOACAP. 160 m regnes med en forenklet modell (LUF fra D-lagsabsorpsjon), men vises aldri bedre enn 80 m. 6 m følger 10 m når MUF når over 50 MHz; ellers vises bare muligheten for <a href="#es">sporadisk E</a>.</p>
+  </section>
+
+  <section class="topic" id="es">
+    <h2>Sporadisk E</h2>
+    <p>Sporadisk E følges direkte: hver time hentes WSPR-spotter på 12, 10 og 6 m mellom 700 og 2300 km fra siste time (via <a href="https://wspr.live/">wspr.live</a>), og midtpunktet på hver forbindelse er der signalet reflekteres. Ligger et slikt midtpunkt inntil 500 km fra et av refleksjonspunktene for Europa-avstanden, vises båndet som godt i timen etter og svakt timen deretter.</p>
+    <p>Spotter på 6 m åpner også 12 og 10 m, siden en Es-sky som reflekterer 6 m også reflekterer de lavere båndene.</p>
+  </section>
+
+  <section class="topic" id="wspr">
+    <h2>Korreksjon etter WSPR-spotter</h2>
+    <p>Prognosen rettes også etter hva som faktisk går akkurat nå. Alle WSPR-spotter fra siste time hentes, og hver spot telles hos både sender og mottaker. For stedet du har valgt brukes stasjoner inntil 500 km unna, mer jo nærmere.</p>
+    <p>Har minst et par av dem spotter på en avstand (nær 50–400 km, Europa 500–2500 km, DX 3000–10 000 km), regnes båndet som åpent dit, med SNR omregnet til 100 W. Er det flere aktive stasjoner på båndet, men ingen hørt på Europa- eller DX-avstand, regnes den avstanden som stille.</p>
+    <p>Når båndet går, flyttes ratingen høyst ett trinn mot det spottene viser, og aldri til stengt. Et stille bånd vises høyst som svakt, siden WSPR sender med noen få watt og 100 W kan komme gjennom likevel. Justeringen gjelder fullt ut nå og avtar over de neste par timene, så prognosen ellers følger modellens døgnrytme. Ruter som er justert, er merket ↑ eller ↓.</p>
+    <p>Prognosen regnes på serveren, som henter nye spotter når de er mer enn ti minutter gamle. Ellers brukes timesfilen, og svarer ikke serveren, regner nettleseren selv.</p>
+  </section>
+
+  <!-- LEDIG: flere spot-kilder (f.eks. PSK Reporter, Reverse Beacon Network). Erstatt denne kommentaren med <section class="topic" id="spotkilder">. -->
+
+  <!-- LEDIG: retningsprognose. Erstatt denne kommentaren med <section class="topic" id="retning">. -->
+
+  <section class="topic" id="graasone">
+    <h2>Gråsone-forsterkning</h2>
+    <p>Rundt soloppgang og solnedgang er D-laget, som demper de lave båndene om dagen, nesten borte, mens F-laget fortsatt er ionisert etter dagen eller allerede bygger seg opp. I denne gråsonen langs sol-terminatoren går 160, 80, 60 og 40 m ofte langt bedre enn ellers på lange avstander.</p>
+    <p>Modellen regner stedet som i gråsonen mens sola står mellom 6° under og 3° over horisonten og stiger eller synker med minst 2° i timen. Kravet om bevegelse gjør at polarnatt og midnattssol, der sola nesten står stille nær horisonten, ikke gir gråsone i mange timer. I Oslo i desember varer gråsonen rundt halvannen time morgen og ettermiddag, ved ekvator under en halvtime.</p>
+    <p>I gråsonen heves 160–40 m ett trinn for Europa og DX, så lenge båndet ligger under MUF og det ikke er nordlysforhold (da demper nordlyssonen de lave båndene uansett). Nær-avstanden endres ikke. Gråsonen vises i en egen rad i tabellen, med ↗ ved soloppgang og ↘ ved solnedgang, og bånd som er hevet får en stripe øverst. I API-et heter feltet <code>grayline</code>.</p>
+    <p>Modellen ser bare på terminatoren ved ditt eget sted. Den beste DX-en kommer når begge ender ligger i gråsonen samtidig, men det krever en bestemt motstasjon.</p>
+  </section>
+
+  <section class="topic" id="vinkel">
+    <h2>Utstrålingsvinkel</h2>
+    <p>Kalkulatoren på hovedsiden finner vinkelen som når en stasjon på gitt avstand, med jordkrumning. Vinkelen regnes fra den <strong>virtuelle</strong> høyden, ikke den reelle.</p>
+    <p>I ionosfæren går signalet saktere og bøyer gradvis av, men etter Breit–Tuves og Martyns teoremer treffer det samme sted som et speil i den virtuelle høyden en ionosonde måler rett opp på frekvensen <code>f·cos(innfallsvinkel)</code>. Den reelle høyden der signalet snur, ligger lavere, og en trekant tegnet til den gir for lav vinkel, mest nær MUF.</p>
+    <p>Lagene er parabolske med kritisk frekvens fra modellen og ionosonder: foE og foF1 etter solhøyden, foF2 og F2-toppen målt når det finnes ionosonder inntil 1500 km unna.</p>
+    <h3>Slik bruker du kalkulatoren</h3>
+    <ul>
+      <li>Oppgi motstasjonens lokator, eller avstand og eventuelt asimut. Med lokator regnes avstand og asimut ut langs storsirkelen.</li>
+      <li>Uten asimut brukes lagene over ditt sted; med asimut brukes midtpunktet.</li>
+      <li>Tomt felt for ditt sted betyr stedet øverst på siden.</li>
+      <li>Kalkulatoren velger færrest mulige hopp, og vinkler under 3° regnes som urealistiske.</li>
+    </ul>
+  </section>
+
+  <section class="topic" id="treffsikkerhet">
+    <h2>Treffsikkerhet</h2>
+    <p>Hver time sjekkes prognosen for timen før mot spotter fra <a href="https://wspr.live/">WSPR</a> (WSPRnet-data via wspr.live). Spottene grupperes etter senderens lokator, bånd og avstand, SNR regnes om til dB-Hz ved 100 W, og den målte ratingen sammenlignes med det modellen sa for samme sted og time.</p>
+    <p>WSPR hører signaler ned til omtrent −28 dB, og bare spotter som kom gjennom telles, så svake åpninger ser litt bedre ut i målingene enn de er. Resultatene brukes til å justere tersklene og dempningen i modellen.</p>
+  </section>
+
+  <!-- LEDIG: kalibrering over tid (WSPR-historikk). Erstatt denne kommentaren med <section class="topic" id="kalibrering">. -->
+
+  <footer class="muted">
+    <p><a href="./">Radiovær</a> · <a href="api.html">Lese-API</a></p>
+  </footer>
+</div>
+<script>
+// Bygger innholdsfortegnelsen fra alle <section class="topic"> og legger til #-lenker på overskriftene.
+(function () {
+  var toc = document.getElementById("toc");
+  document.querySelectorAll("section.topic[id]").forEach(function (s) {
+    var h = s.querySelector("h2");
+    if (!h) return;
+    var li = document.createElement("li"), a = document.createElement("a");
+    a.href = "#" + s.id;
+    a.textContent = h.textContent;
+    li.appendChild(a);
+    toc.appendChild(li);
+    var self = document.createElement("a");
+    self.className = "self";
+    self.href = "#" + s.id;
+    self.textContent = "#";
+    self.setAttribute("aria-label", "Lenke til " + h.textContent);
+    h.appendChild(self);
+  });
+})();
+</script>
+</body>
+</html>

@@ -111,6 +111,15 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
         "dx":   { "muf": 16.8, "luf": 3.1, "ratings": [0,0,0,1,1,2,3,2,1,0,0],
                   "es": ["10m"] }
       } },
+    { "time": "2026-12-02T07:30:00Z", "kp": 2.0, "fof2": 3.6, "sun_cos": -0.06,
+      "grayline": { "phase": "sunrise", "elev": -3.6 },
+      "paths": {
+        "nvis": { "muf": 3.8,  "luf": 1.7, "ratings": [0,0,0,0,0,0,0,0,1,3,2] },
+        "eu":   { "muf": 9.7,  "luf": 2.1, "ratings": [0,0,0,0,0,0,1,3,3,3,2],
+                  "grayline": ["40m", "60m", "80m", "160m"] },
+        "dx":   { "muf": 12.4, "luf": 2.6, "ratings": [0,0,0,0,0,1,2,3,2,2,1],
+                  "grayline": ["40m", "60m", "80m", "160m"] }
+      } },
     ...
   ]
 }</code></pre>
@@ -122,6 +131,7 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
         <tr><th>muf, luf</th><td>Høyeste og laveste brukbare frekvens i MHz for avstandsklassen.</td></tr>
         <tr><th>es</th><td>Bånd der ratingen skyldes mulig sporadisk E. Feltet er med bare når listen ikke er tom.</td></tr>
         <tr><th>wspr</th><td>Bånd der ratingen er flyttet etter WSPR-spotter siste time, med hvor mange trinn (for eksempel <code>{"20m": -1}</code>). Feltet er med bare når noe er flyttet, og bare når siden selv bruker WSPR-justeringen.</td></tr>
+        <tr><th>grayline</th><td>I steget: stedet ligger i gråsonen rundt soloppgang (<code>sunrise</code>) eller solnedgang (<code>sunset</code>), med solhøyden i grader (<code>elev</code>). Gråsonen regnes fra 6° under til 3° over horisonten mens sola stiger eller synker. I en avstandsklasse: båndene på 160–40 m som er hevet ett trinn for gråsone-forsterkning (bare <code>eu</code> og <code>dx</code>, bare under MUF og ikke ved nordlysforhold). Feltene er med bare i gråsonen.</td></tr>
         <tr><th>kp, fof2, sun_cos</th><td>Kp brukt i steget, foF2 i MHz over stedet etter justering mot ionosonder, og cosinus til solens senitvinkel (under 0 er natt).</td></tr>
         <tr><th>model</th><td>Hva prognosen bygger på: VOACAP-tabellene (måned og solflekktall), solfluksen, justeringen mot målte ionosonder per avstandsklasse nå (foF2 og MUF(3000)) og hvilke ionosonder som ble brukt. Timene framover går justeringen over mot ionosondenes døgnprofil de siste fem døgnene.</td></tr>
       </tbody>
