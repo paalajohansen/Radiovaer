@@ -217,9 +217,10 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
     var srcs = a.last14.sources || {}, srows = Object.keys(srcs).map(function (k) {
       var s = srcs[k];
       return "<tr><td>" + esc(SRC[k] || k) + "</td><td>" + s.groups.toLocaleString("nb-NO") + "</td><td>" + (s.spots || 0).toLocaleString("nb-NO") +
-        "</td><td>" + pct(s.hit_raw) + "</td><td>" + pct(s.hit_cal) + "</td><td>" + pct(s.within1_cal) + "</td></tr>";
+        "</td><td>" + pct(s.hit_raw) + "</td><td>" + pct(s.hit_cal) + "</td><td>" + pct(s.within1_cal) +
+        "</td><td>" + (s.snr_groups ? s.snr_groups.toLocaleString("nb-NO") : "–") + "</td><td>" + db(s.mae_cal) + "</td></tr>";
     }).join("");
-    $("srcTable").innerHTML = srows ? "<table><thead><tr><th>Kilde</th><th>Grupper</th><th>Spotter</th><th>Treff alene</th><th>Treff kalibrert</th><th>±1 kalibrert</th></tr></thead><tbody>" + srows + "</tbody></table>"
+    $("srcTable").innerHTML = srows ? "<table><thead><tr><th>Kilde</th><th>Grupper</th><th>Spotter</th><th>Treff alene</th><th>Treff kalibrert</th><th>±1 kalibrert</th><th>Grupper med SNR</th><th>SNR-avvik kalibrert</th></tr></thead><tbody>" + srows + "</tbody></table>"
       : '<p class="muted">Ingen data ennå.</p>';
     $("bandTable").innerHTML = rows ? "<table><thead><tr><th>Avstand og bånd</th><th>Grupper</th><th>Treff alene</th><th>Treff kalibrert</th><th>SNR-avvik alene</th><th>SNR-avvik kalibrert</th><th>Avvik (snitt)</th><th>Korreksjon nå</th></tr></thead><tbody>" + rows + "</tbody></table>"
       : '<p class="muted">Ingen data ennå.</p>';
