@@ -7,8 +7,9 @@
  *
  * Bruker de samme dataene som nettsiden (data/indices.json, ionosondes.json og
  * VOACAP-tabellene fra timesjobben), men WSPR-spotter som er høyst 10 minutter
- * gamle og ionosondemålinger som er høyst 5 minutter gamle (lib/ionosonde.php).
- * Svaret har samme form som prognosen i nettleseren (model.js).
+ * gamle, ionosondemålinger som er høyst 5 minutter gamle (lib/ionosonde.php) og
+ * kalibreringen mot WSPR over tid (data/calib/calibration.json). Svaret har samme form
+ * som prognosen i nettleseren (model.js).
  */
 declare(strict_types=1);
 
@@ -78,7 +79,9 @@ if ($meta) {
     }
 }
 
-$fc = M\forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin);
+// Kalibreringen mot WSPR over tid (lib/calib.php, regnes ut én gang i døgnet på serveren).
+$cal = read_json("$dataDir/calib/calibration.json");
+$fc = M\forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin, $cal);
 
 // Til slutt: flytt de nærmeste timene mot det WSPR-spottene rundt stedet viser nå.
 [$wspr, $wsrc] = M\wspr_latest($dataDir, $now);
@@ -94,6 +97,7 @@ echo json_encode([
     'place' => ['lat' => $lat, 'lon' => $lon],
     'sfi' => $sfi, 'kp_now' => $live['kp_now'], 'ssn' => round(M\ssn_from_sfi($sfi)),
     'voacap' => $vc !== null, 'step_minutes' => $stepMin,
+    'calibration' => ($cal && $vc !== null) ? ['generated_at' => $cal['generated_at'] ?? null, 'groups' => $cal['groups'] ?? null] : null,
     'nowcast' => $nc,
     'ionosondes' => ['source' => $isrc, 'fetched_at' => $itime],
     'wspr' => $wspr ? ['time' => $wspr['time'], 'source' => $wsrc, 'obs' => $wn ?: new stdClass()] : null,

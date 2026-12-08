@@ -99,6 +99,9 @@ class Inputs:
         self.stations = (_read(data_dir / "ionosondes.json", {}) or {}).get("stations", [])
         self.rows, self.meta = load_voacap_rows(data_dir)
         self.wspr = _read(data_dir / "wspr.json")
+        # Kalibreringen mot spotter over tid, regnet ut på serveren (frontend/api/v1/lib/calib.php).
+        cal = _read(data_dir / "calib" / "calibration.json")
+        self.cal = cal if cal and cal.get("snr") else None
         ix = self.indices
         self.sfi = ix["sfi"]
         self.kp_at = kp_function(ix)
@@ -117,7 +120,7 @@ class Inputs:
         steps = model.forecast(
             lat, lon, self.now, HOURS * 60 // self.step, self.sfi, self.kp_at,
             nc, voacap=vc, voacap_sfi=self.vsfi if vc else None,
-            events=self.events, measured=[p for p, c in nc.items() if c["stations"]], **kw)
+            events=self.events, measured=[p for p, c in nc.items() if c["stations"]], calibration=self.cal, **kw)
         if self.use_wspr:
             obs = model.wspr_nowcast(lat, lon, self.wspr["cells"])
             model.apply_wspr(steps, obs, datetime.fromisoformat(self.wspr["time"].replace("Z", "+00:00")))
@@ -161,6 +164,8 @@ def forecast_doc(inp: Inputs, lat: float, lon: float, place: dict) -> dict:
             "ionosonde_factor": {p: c["factor"] for p, c in nc.items()},
             "ionosondes": sorted({s["code"] for c in nc.values() for s in c["stations"]}),
             "wspr": inp.use_wspr,
+            "calibration": {"generated_at": inp.cal.get("generated_at"), "groups": inp.cal.get("groups")}
+            if inp.cal and inp.meta else None,
         },
         "forecast": [_step(s) for s in steps],
     }

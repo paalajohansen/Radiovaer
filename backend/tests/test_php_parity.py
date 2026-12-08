@@ -40,7 +40,8 @@ def python(job: dict) -> dict:
     vc = model.voacap_at(job["lat"], job["lon"], job["rows"]) if "rows" in job else None
     fc = model.forecast(job["lat"], job["lon"], start, job["hours"], job["sfi"], kp_at, correction=corr,
                         voacap=vc, voacap_sfi=job.get("vsfi"), events=job.get("events"),
-                        measured=job.get("measured", []), step_minutes=job.get("step", 60))
+                        measured=job.get("measured", []), step_minutes=job.get("step", 60),
+                        calibration=job.get("cal"), trace=job.get("trace", False))
     if "wspr" in job:
         wn = model.wspr_nowcast(job["lat"], job["lon"], job["wspr"])
         fc = model.apply_wspr(fc, wn, datetime.fromisoformat(job["wspr_time"].replace("Z", "+00:00")))
@@ -72,9 +73,26 @@ def compare(job: dict) -> None:
             assert abs(pa["muf"] - pb["muf"]) < 0.02 and abs(pa["luf"] - pb["luf"]) < 0.02, (a["time"], pid)
             assert pa["bands"] == pb["bands"], (job["lat"], job["lon"], a["time"], pid)
             assert pa.get("grayline") == pb.get("grayline"), (a["time"], pid)
+            if "snr" in pa:
+                assert pa["snr"].keys() == pb["snr"].keys()
+                assert all(abs(pa["snr"][k] - pb["snr"][k]) < 0.11 for k in pa["snr"]), (a["time"], pid)
 
 
 ROWS = None
+NBLOCK = 24 // model.CALIB_BLOCK_H
+
+
+def make_cal(scale: float = 1.0) -> dict:
+    """En kalibrering med ulike tall i hver celle, så feil oppslag synes."""
+    snr = {}
+    for pi, pid in enumerate(("nvis", "eu", "dx")):
+        snr[pid] = {}
+        for bi, b in enumerate(model.VOACAP_BANDS):
+            snr[pid][b.name] = [[[round(scale * (((pi * 7 + bi * 3 + blk * 5 + z * 2 + k) % 21) - 10), 1)
+                                  for k in range(2)] for z in range(3)] for blk in range(NBLOCK)]
+    return {"version": 1, "generated_at": "2026-12-08T03:30:00Z", "groups": 1234, "snr": snr}
+
+
 
 
 def rows():
@@ -222,6 +240,9 @@ def test_forecast_endpoint_matches_python(tmp_path):
     (data / "ionosondes.json").write_text(json.dumps({"stations": stations}))
     wspr = {"time": _iso(now - timedelta(minutes=10)), "window_min": 60, "cells": wspr_cells()}
     (data / "wspr.json").write_text(json.dumps(wspr))
+    cal = make_cal()
+    (data / "calib").mkdir()
+    (data / "calib" / "calibration.json").write_text(json.dumps(cal))
 
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -249,12 +270,14 @@ def test_forecast_endpoint_matches_python(tmp_path):
     rows_ = [json.loads((FX / f"voacap_lat{x}.json").read_text()) for x in (55, 60)]
     fc = model.forecast(lat, lon, now, 48, 150.0, kp_at, nc,
                         voacap=model.voacap_at(lat, lon, rows_), voacap_sfi=model.sfi_from_ssn(90),
-                        events={"xray": 2e-6, "protons": 0.5}, measured=[p for p, c in nc.items() if c["stations"]], step_minutes=30)
+                        events={"xray": 2e-6, "protons": 0.5}, measured=[p for p, c in nc.items() if c["stations"]], step_minutes=30,
+                        calibration=cal)
     fc = model.apply_wspr(fc, model.wspr_nowcast(lat, lon, wspr["cells"]),
                           datetime.fromisoformat(wspr["time"].replace("Z", "+00:00")))
     assert php["wspr"]["source"] == "hourly" and php["voacap"] is True and php["ionosondes"]["source"] == "hourly"
     assert abs(php["nowcast"]["nvis"]["factor"] - nc["nvis"]["factor"]) < 0.002
     assert len(php["hours"]) == 48 and php["step_minutes"] == 30
+    assert php["calibration"] == {"generated_at": cal["generated_at"], "groups": cal["groups"]}
     for a, b in zip(fc, php["hours"]):
         assert a["time"] == b["time"] and a["kp"] == b["kp"]
         for pid in a["paths"]:
