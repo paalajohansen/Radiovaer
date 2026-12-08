@@ -6,8 +6,8 @@
  * step er minutter per steg (60 eller 30, standard 30) og steps antall steg (standard 48 timer).
  *
  * Bruker de samme dataene som nettsiden (data/indices.json, ionosondes.json og
- * VOACAP-tabellene fra timesjobben), men WSPR-spotter som er høyst 10 minutter
- * gamle, ionosondemålinger som er høyst 5 minutter gamle (lib/ionosonde.php) og
+ * VOACAP-tabellene fra timesjobben), men faktiske spotter som er høyst 10 minutter
+ * gamle (WSPR, PSKReporter, Reverse Beacon Network og DX-cluster), ionosondemålinger som er høyst 5 minutter gamle (lib/ionosonde.php) og
  * kalibreringen mot WSPR over tid (data/calib/calibration.json). Svaret har samme form
  * som prognosen i nettleseren (model.js).
  */
@@ -15,6 +15,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/lib/model.php';
 require __DIR__ . '/lib/wspr.php';
+require __DIR__ . '/lib/spots.php';
 require __DIR__ . '/lib/ionosonde.php';
 
 use Radiovaer as M;
@@ -83,12 +84,18 @@ if ($meta) {
 $cal = read_json("$dataDir/calib/calibration.json");
 $fc = M\forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin, $cal);
 
-// Til slutt: flytt de nærmeste timene mot det WSPR-spottene rundt stedet viser nå.
+// Til slutt: flytt de nærmeste timene mot det spottene rundt stedet viser nå.
 [$wspr, $wsrc] = M\wspr_latest($dataDir, $now);
-$wn = null;
+[$sets, $sources] = M\spots_latest($dataDir, $lat, $lon, $now);
 if ($wspr) {
-    $wn = M\wspr_nowcast($lat, $lon, $wspr['cells']);
-    $fc = M\apply_wspr($fc, $wn, M\parse_time($wspr['time']));
+    array_unshift($sets, ['time' => $wspr['time'], 'cells' => $wspr['cells']]);
+    $sources = ['wspr' => ['time' => $wspr['time'], 'from' => $wsrc, 'cells' => count($wspr['cells'])]] + $sources;
+}
+$spots = M\merge_spots($sets);
+$wn = null;
+if ($spots) {
+    $wn = M\wspr_nowcast($lat, $lon, $spots['cells']);
+    $fc = M\apply_wspr($fc, $wn, M\parse_time($spots['time']));
 }
 
 header('Cache-Control: public, max-age=120');
@@ -101,7 +108,9 @@ echo json_encode([
     'calibration' => ($cal && $vc !== null) ? ['generated_at' => $cal['generated_at'] ?? null, 'groups' => $cal['groups'] ?? null] : null,
     'nowcast' => $nc,
     'ionosondes' => ['source' => $isrc, 'fetched_at' => $itime],
-    'wspr' => $wspr ? ['time' => $wspr['time'], 'source' => $wsrc, 'obs' => $wn ?: new stdClass()] : null,
+    // "spots" har alle kildene; "wspr" er med for bakoverkompatibilitet og har samme obs.
+    'spots' => $spots ? ['time' => $spots['time'], 'sources' => $sources ?: new stdClass(), 'obs' => $wn ?: new stdClass()] : null,
+    'wspr' => $spots ? ['time' => $spots['time'], 'source' => $wspr ? $wsrc : 'none', 'obs' => $wn ?: new stdClass()] : null,
     'hours' => $fc,
 ], JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
 

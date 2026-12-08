@@ -6,7 +6,8 @@ Kjøres av GitHub Actions hver time før filene publiseres:
 
 Skriver `indices.json` (NOAA SWPC), `ionosondes.json` (målt foF2 med døgnprofil),
 `ionosonde_history.json` (målingene de siste døgnene, se ionosondes.py) og
-`wspr.json` (hvilke bånd som gikk siste time, fra WSPR-spotter). Avslutter
+`wspr.json` (hvilke bånd som gikk siste time, fra WSPR-spotter) og
+`spots.json` (det samme fra Reverse Beacon Network og DX-cluster). Avslutter
 med feilkode hvis NOAA ikke svarte i det hele tatt, slik at publiseringen
 hopper over datafilene og serveren beholder forrige gode versjon. Feiler bare
 ionosondene, skrives indeksene likevel, og siden viser ren modell.
@@ -26,6 +27,7 @@ from .es import fetch_es
 from .events import fetch_events
 from .ionosondes import fetch_export, fetch_raw, stations_with_profiles, update_history
 from .swpc import SwpcClient
+from . import spots as spotsrc
 from .wsprnow import fetch_wspr, summary
 
 
@@ -119,6 +121,14 @@ def main(argv: list[str]) -> int:
         print(f"Skrev wspr.json: {summary(wspr)}, {(out / 'wspr.json').stat().st_size // 1024} kB")
     except Exception as e:  # noqa: BLE001 - siden virker uten WSPR-justering
         print(f"Fikk ikke hentet WSPR-spotter: {e}", file=sys.stderr)
+    # RBN og DX-cluster (PSKReporter hentes bare live på serveren, per lokatorrute).
+    try:
+        sp = spotsrc.fetch_spots()
+        if sp["sources"]:
+            (out / "spots.json").write_text(json.dumps(sp, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            print(f"Skrev spots.json: {spotsrc.summary(sp)}, {(out / 'spots.json').stat().st_size // 1024} kB")
+    except Exception as e:  # noqa: BLE001 - siden virker uten
+        print(f"Fikk ikke hentet RBN/DX-cluster: {e}", file=sys.stderr)
     return 0
 
 

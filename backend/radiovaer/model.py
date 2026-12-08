@@ -711,13 +711,14 @@ def forecast(
     return out
 
 
-# ---------- Justering mot WSPR-spotter siste time ----------
+# ---------- Justering mot faktiske spotter siste time ----------
 
-# Celler fra `wsprnow.py` inntil så langt fra stedet teller, mer jo nærmere.
+# Celler fra `wsprnow.py` (WSPR) og `spots.py` (PSKReporter, Reverse Beacon
+# Network og DX-cluster) inntil så langt fra stedet teller, mer jo nærmere.
 WSPR_RADIUS_KM = 500.0
 WSPR_SCALE_KM = 250.0
-# Så mange stasjoner (vektet etter avstand) med spotter på en avstand før
-# båndet regnes som åpent der.
+# Så mange stasjoner (vektet etter avstand og kilde) med spotter på en avstand
+# før båndet regnes som åpent der.
 WSPR_OPEN_MIN = 2.0
 # Så mange aktive stasjoner (vektet) på båndet uten én eneste spot på en avstand
 # før den avstanden regnes som stengt. Bare for Europa og DX: på nær-avstand er
@@ -727,41 +728,57 @@ WSPR_CLOSED_PATHS = ("eu", "dx")
 # Justeringen gjelder fullt ut nå og klinger av mot modellen med denne tidskonstanten.
 WSPR_TAU_H = 2.0
 WSPR_MAX_AGE_H = 2.0
+# Hvor mye én stasjon fra hver kilde teller. DX-cluster er spotter lagt inn av
+# folk, som helst melder det sjeldne, så der teller hver stasjon halvt.
+# Celler uten "src" er WSPR.
+SPOT_WEIGHT = {"wspr": 1.0, "pskr": 1.0, "rbn": 1.0, "dxc": 0.5}
 
 
 def wspr_nowcast(lat: float, lon: float, cells: list[dict]) -> dict:
-    """Hva WSPR-spottene rundt stedet sier om hvert bånd og hver avstand.
+    """Hva spottene rundt stedet sier om hvert bånd og hver avstand.
 
-    Svarer med {avstand: {bånd: {"st", "act", "snr", "obs"}}}, der `obs` er
-    den observerte ratingen (1–3 når båndet går, 0 når det er stille tross
-    aktivitet) eller None når spottene ikke sier noe sikkert.
+    Svarer med {avstand: {bånd: {"st", "act", "snr", "obs", "open", "src"}}}, der
+    `obs` er den observerte ratingen (1–3 når båndet går og SNR er kjent, 0 når
+    det er stille tross aktivitet) eller None når spottene ikke sier noe sikkert
+    om styrken. `open` er sann når båndet går (også når bare DX-cluster uten SNR
+    har sett det), og `src` er antall stasjoner med spotter per kilde.
     """
     acc: dict[str, dict] = {}
     for c in cells:
         d = distance_km(lat, lon, c["lat"], c["lon"])
         if d > WSPR_RADIUS_KM:
             continue
-        w = 1 / (1 + (d / WSPR_SCALE_KM) ** 2)
+        src = c.get("src", "wspr")
+        w = SPOT_WEIGHT.get(src, 1.0) / (1 + (d / WSPR_SCALE_KM) ** 2)
         for p in PATHS:
-            a = acc.setdefault(p.id, {}).setdefault(c["band"], {"st": 0.0, "act": 0.0, "raw": 0, "snr": 0.0})
-            a["act"] += w * c["act"]
+            a = acc.setdefault(p.id, {}).setdefault(
+                c["band"], {"st": 0.0, "act": 0.0, "raw": 0, "snr": 0.0, "sw": 0.0, "src": {}})
+            a["act"] += w * c.get("act", 0)
             s = c.get(p.id)
             if s:
                 a["st"] += w * s[0]
                 a["raw"] += s[0]
-                a["snr"] += w * s[0] * s[1]
+                a["src"][src] = a["src"].get(src, 0) + s[0]
+                if s[1] is not None:
+                    a["sw"] += w * s[0]
+                    a["snr"] += w * s[0] * s[1]
     out: dict[str, dict] = {}
     for pid, bands in acc.items():
         for band, a in bands.items():
-            snr = a["snr"] / a["st"] if a["st"] > 0 else None
+            snr = a["snr"] / a["sw"] if a["sw"] > 0 else None
             obs = None
-            if a["st"] >= WSPR_OPEN_MIN:
-                obs = max(1, snr_rate(snr))
+            is_open = a["st"] >= WSPR_OPEN_MIN
+            if is_open:
+                obs = None if snr is None else max(1, snr_rate(snr))
             elif pid in WSPR_CLOSED_PATHS and a["raw"] == 0 and a["act"] >= WSPR_ACTIVE_MIN:
                 obs = 0
             out.setdefault(pid, {})[band] = {"st": round(a["st"], 2), "act": round(a["act"], 2),
-                                            "snr": None if snr is None else round(snr, 1), "obs": obs}
+                                            "snr": None if snr is None else round(snr, 1), "obs": obs,
+                                            "open": is_open, "src": a["src"]}
     return out
+
+
+spots_nowcast = wspr_nowcast
 
 
 def wspr_target(model_rating: int, obs: int) -> int:
@@ -796,10 +813,14 @@ def apply_wspr(hours: list[dict], obs: dict, obs_time: datetime) -> list[dict]:
         return hours
     for pid, bands in obs.items():
         for band, o in bands.items():
-            if o["obs"] is None:
+            m0 = hours[0]["paths"][pid]["bands"][band]["rating"]
+            if o["obs"] is not None:
+                delta = wspr_target(m0, o["obs"]) - m0
+            elif o.get("open"):
+                # Åpent, men uten kjent styrke (bare DX-cluster): i alle fall svakt.
+                delta = max(1, m0) - m0
+            else:
                 continue
-            delta = wspr_target(hours[0]["paths"][pid]["bands"][band]["rating"], o["obs"]) \
-                - hours[0]["paths"][pid]["bands"][band]["rating"]
             if delta == 0:
                 continue
             for h in hours:
@@ -814,3 +835,21 @@ def apply_wspr(hours: list[dict], obs: dict, obs_time: datetime) -> list[dict]:
                     h["paths"][pid]["bands"][band] = {"rating": r, "es": old["es"] and r > 0,
                                                       "wspr": r - old["rating"]}
     return hours
+
+
+def merge_spots(sets: list) -> dict | None:
+    """Slår sammen spotdata fra flere kilder (wspr.json, spots.json, live-henting).
+
+    Hvert sett har "time" og "cells". Sett som er mer enn WSPR_MAX_AGE_H eldre enn
+    det nyeste, tas ikke med. Tiden for det samlede settet er det eldste som er
+    med, så justeringen ikke gjelder fullt ut lenger enn den eldste kilden tilsier.
+    """
+    sets = [s for s in sets if s and s.get("cells") is not None and s.get("time")]
+    if not sets:
+        return None
+    ts = [datetime.fromisoformat(s["time"].replace("Z", "+00:00")) for s in sets]
+    newest = max(ts)
+    keep = [(t, s) for t, s in zip(ts, sets) if (newest - t).total_seconds() <= WSPR_MAX_AGE_H * 3600]
+    oldest = min(t for t, _ in keep)
+    return {"time": oldest.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+            "cells": [c for _, s in keep for c in s["cells"]]}

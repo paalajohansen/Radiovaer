@@ -1,0 +1,16 @@
+{"spots": [
+ {"dxcall": "LA7X", "band": "20M", "mode": "CW", "freq": 14025.0, "age": 30, "skimmers": [{"call": "W3LPL", "snr": 12}, {"call": "K3LR", "snr": 9}, {"call": "DK0TE", "snr": 25}, {"call": "OH6BG", "snr": 30}]},
+ {"dxcall": "SM5AAA", "band": "40M", "mode": "CW", "freq": 7012.3, "age": 400, "skimmers": [{"call": "LA6TPA", "snr": 28}, {"call": "DK0TE", "snr": 18}]},
+ {"dxcall": "UNKNOWN1", "band": "40M", "mode": "CW", "freq": 7020.0, "age": 10, "skimmers": [{"call": "DK0TE", "snr": 5}]},
+ {"dxcall": "JA1XYZ", "band": "20M", "mode": "CW", "freq": 14010.0, "age": 100, "skimmers": [{"call": "LA6TPA", "snr": 8}, {"call": "NOWHERE", "snr": 8}]}
+],
+"locations": [
+ {"call": "DK0TE", "grid": "JO42", "lat": 52.5, "lon": 9.0, "source": "skimmer"},
+ {"call": "JA1XYZ", "grid": "PM95", "lat": 35.5, "lon": 139.0, "source": "dxcc"},
+ {"call": "K3LR", "grid": "EN91", "lat": 41.5, "lon": -81.0, "source": "skimmer"},
+ {"call": "LA6TPA", "grid": "JO59", "lat": 59.5, "lon": 11.0, "source": "skimmer"},
+ {"call": "LA7X", "grid": "JO59", "lat": 59.5, "lon": 11.0, "source": "callbook"},
+ {"call": "OH6BG", "grid": "KP22", "lat": 62.5, "lon": 25.0, "source": "skimmer"},
+ {"call": "SM5AAA", "grid": "JO89", "lat": 59.5, "lon": 17.0, "source": "callbook"},
+ {"call": "W3LPL", "grid": "FM19", "lat": 39.5, "lon": -77.0, "source": "skimmer"}
+]}

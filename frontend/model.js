@@ -457,34 +457,52 @@
     return out;
   }
 
-  // ---------- Justering mot WSPR-spotter siste time (som wspr_nowcast og apply_wspr i model.py) ----------
+  // ---------- Justering mot faktiske spotter siste time (som wspr_nowcast og apply_wspr i model.py) ----------
   var WSPR_RADIUS_KM = 500, WSPR_SCALE_KM = 250, WSPR_OPEN_MIN = 2, WSPR_ACTIVE_MIN = 4;
   var WSPR_CLOSED_PATHS = ["eu", "dx"], WSPR_TAU_H = 2, WSPR_MAX_AGE_H = 2;
+  var SPOT_WEIGHT = { wspr: 1, pskr: 1, rbn: 1, dxc: 0.5 };
 
   function wsprNowcast(lat, lon, cells) {
     var acc = {}, out = {};
     (cells || []).forEach(function (c) {
       var d = distanceKm(lat, lon, c.lat, c.lon);
       if (d > WSPR_RADIUS_KM) return;
-      var w = 1 / (1 + Math.pow(d / WSPR_SCALE_KM, 2));
+      var src = c.src || "wspr", sw = SPOT_WEIGHT[src] != null ? SPOT_WEIGHT[src] : 1;
+      var w = sw / (1 + Math.pow(d / WSPR_SCALE_KM, 2));
       PATHS.forEach(function (p) {
         acc[p.id] = acc[p.id] || {};
-        var a = acc[p.id][c.band] = acc[p.id][c.band] || { st: 0, act: 0, raw: 0, snr: 0 };
-        a.act += w * c.act;
+        var a = acc[p.id][c.band] = acc[p.id][c.band] || { st: 0, act: 0, raw: 0, snr: 0, sw: 0, src: {} };
+        a.act += w * (c.act || 0);
         var s = c[p.id];
-        if (s) { a.st += w * s[0]; a.raw += s[0]; a.snr += w * s[0] * s[1]; }
+        if (s) {
+          a.st += w * s[0]; a.raw += s[0]; a.src[src] = (a.src[src] || 0) + s[0];
+          if (s[1] != null) { a.sw += w * s[0]; a.snr += w * s[0] * s[1]; }
+        }
       });
     });
     Object.keys(acc).forEach(function (pid) {
       Object.keys(acc[pid]).forEach(function (band) {
-        var a = acc[pid][band], snr = a.st > 0 ? a.snr / a.st : null, obs = null;
-        if (a.st >= WSPR_OPEN_MIN) obs = Math.max(1, snrRate(snr));
+        var a = acc[pid][band], snr = a.sw > 0 ? a.snr / a.sw : null, obs = null, open = a.st >= WSPR_OPEN_MIN;
+        if (open) obs = snr == null ? null : Math.max(1, snrRate(snr));
         else if (WSPR_CLOSED_PATHS.indexOf(pid) >= 0 && a.raw === 0 && a.act >= WSPR_ACTIVE_MIN) obs = 0;
         out[pid] = out[pid] || {};
-        out[pid][band] = { st: round2(a.st), act: round2(a.act), snr: snr == null ? null : Math.round(snr * 10) / 10, obs: obs };
+        out[pid][band] = { st: round2(a.st), act: round2(a.act), snr: snr == null ? null : Math.round(snr * 10) / 10, obs: obs, open: open, src: a.src };
       });
     });
     return out;
+  }
+
+  /* Slår sammen spotdata fra flere kilder (som merge_spots i model.py). */
+  function mergeSpots(sets) {
+    sets = (sets || []).filter(function (s) { return s && s.cells && s.time; });
+    if (!sets.length) return null;
+    var ts = sets.map(function (s) { return Date.parse(s.time); }), newest = Math.max.apply(null, ts), oldest = null, cells = [];
+    sets.forEach(function (s, i) {
+      if (newest - ts[i] > WSPR_MAX_AGE_H * 3600e3) return;
+      oldest = oldest == null ? ts[i] : Math.min(oldest, ts[i]);
+      cells = cells.concat(s.cells);
+    });
+    return { time: new Date(oldest).toISOString().slice(0, 19) + "Z", cells: cells };
   }
 
   function wsprTarget(model, obs) {
@@ -501,8 +519,10 @@
     Object.keys(obs).forEach(function (pid) {
       Object.keys(obs[pid]).forEach(function (band) {
         var o = obs[pid][band];
-        if (o.obs == null) return;
-        var m0 = hours[0].paths[pid].bands[band].rating, delta = wsprTarget(m0, o.obs) - m0;
+        var m0 = hours[0].paths[pid].bands[band].rating, delta;
+        if (o.obs != null) delta = wsprTarget(m0, o.obs) - m0;
+        else if (o.open) delta = Math.max(1, m0) - m0;
+        else return;
         if (delta === 0) return;
         for (var i = 0; i < hours.length; i++) {
           var h = hours[i], ahead = Math.max(0, (Date.parse(h.time) - obsMs) / 3600e3);
@@ -535,7 +555,7 @@
     kpWithEstimate: kpWithEstimate, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esObserved: esObserved, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
     sunElev: sunElev, grayline: grayline, GRAYLINE_MAX_MHZ: GRAYLINE_MAX_MHZ, GRAYLINE_PATHS: GRAYLINE_PATHS,
     calibrationCell: calibrationCell, calibrationOffsets: calibrationOffsets,
-    wsprNowcast: wsprNowcast, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM
+    wsprNowcast: wsprNowcast, spotsNowcast: wsprNowcast, mergeSpots: mergeSpots, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RadiovaerModel = api;

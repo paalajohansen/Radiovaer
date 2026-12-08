@@ -582,7 +582,7 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
     return $out;
 }
 
-// ---------- Justering mot WSPR-spotter siste time ----------
+// ---------- Justering mot faktiske spotter siste time (som wspr_nowcast i model.py) ----------
 const WSPR_RADIUS_KM = 500.0;
 const WSPR_SCALE_KM = 250.0;
 const WSPR_OPEN_MIN = 2.0;
@@ -590,6 +590,7 @@ const WSPR_ACTIVE_MIN = 4.0;
 const WSPR_CLOSED_PATHS = ['eu', 'dx'];
 const WSPR_TAU_H = 2.0;
 const WSPR_MAX_AGE_H = 2.0;
+const SPOT_WEIGHT = ['wspr' => 1.0, 'pskr' => 1.0, 'rbn' => 1.0, 'dxc' => 0.5];
 
 function wspr_nowcast(float $lat, float $lon, array $cells): array
 {
@@ -597,15 +598,20 @@ function wspr_nowcast(float $lat, float $lon, array $cells): array
     foreach ($cells as $c) {
         $d = distance_km($lat, $lon, $c['lat'], $c['lon']);
         if ($d > WSPR_RADIUS_KM) continue;
-        $w = 1 / (1 + ($d / WSPR_SCALE_KM) ** 2);
+        $src = $c['src'] ?? 'wspr';
+        $w = (SPOT_WEIGHT[$src] ?? 1.0) / (1 + ($d / WSPR_SCALE_KM) ** 2);
         foreach (PATHS as $p) {
-            $a = $acc[$p['id']][$c['band']] ?? ['st' => 0.0, 'act' => 0.0, 'raw' => 0, 'snr' => 0.0];
-            $a['act'] += $w * $c['act'];
+            $a = $acc[$p['id']][$c['band']] ?? ['st' => 0.0, 'act' => 0.0, 'raw' => 0, 'snr' => 0.0, 'sw' => 0.0, 'src' => []];
+            $a['act'] += $w * ($c['act'] ?? 0);
             if (!empty($c[$p['id']])) {
                 $s = $c[$p['id']];
                 $a['st'] += $w * $s[0];
                 $a['raw'] += $s[0];
-                $a['snr'] += $w * $s[0] * $s[1];
+                $a['src'][$src] = ($a['src'][$src] ?? 0) + $s[0];
+                if ($s[1] !== null) {
+                    $a['sw'] += $w * $s[0];
+                    $a['snr'] += $w * $s[0] * $s[1];
+                }
             }
             $acc[$p['id']][$c['band']] = $a;
         }
@@ -613,15 +619,32 @@ function wspr_nowcast(float $lat, float $lon, array $cells): array
     $out = [];
     foreach ($acc as $pid => $bands) {
         foreach ($bands as $band => $a) {
-            $snr = $a['st'] > 0 ? $a['snr'] / $a['st'] : null;
+            $snr = $a['sw'] > 0 ? $a['snr'] / $a['sw'] : null;
             $obs = null;
-            if ($a['st'] >= WSPR_OPEN_MIN) $obs = max(1, snr_rate($snr));
+            $open = $a['st'] >= WSPR_OPEN_MIN;
+            if ($open) $obs = $snr === null ? null : max(1, snr_rate($snr));
             elseif (in_array($pid, WSPR_CLOSED_PATHS, true) && $a['raw'] == 0 && $a['act'] >= WSPR_ACTIVE_MIN) $obs = 0;
             $out[$pid][$band] = ['st' => round2($a['st']), 'act' => round2($a['act']),
-                'snr' => $snr === null ? null : round($snr, 1), 'obs' => $obs];
+                'snr' => $snr === null ? null : round($snr, 1), 'obs' => $obs, 'open' => $open, 'src' => (object)$a['src']];
         }
     }
     return $out;
+}
+
+/** Som merge_spots i model.py: slår sammen spotdata fra flere kilder. */
+function merge_spots(array $sets): ?array
+{
+    $sets = array_values(array_filter($sets, fn($s) => is_array($s) && isset($s['cells'], $s['time'])));
+    if (!$sets) return null;
+    $ts = array_map(fn($s) => parse_time($s['time']), $sets);
+    $newest = max($ts);
+    $oldest = null; $cells = [];
+    foreach ($sets as $i => $s) {
+        if ($newest - $ts[$i] > WSPR_MAX_AGE_H * 3600) continue;
+        $oldest = $oldest === null ? $ts[$i] : min($oldest, $ts[$i]);
+        foreach ($s['cells'] as $c) $cells[] = $c;
+    }
+    return ['time' => iso($oldest), 'cells' => $cells];
 }
 
 function wspr_target(int $model, int $obs): int
@@ -638,9 +661,10 @@ function apply_wspr(array $hours, array $obs, float $obsTime): array
     if (abs(parse_time($hours[0]['time']) - $obsTime) > WSPR_MAX_AGE_H * 3600) return $hours;
     foreach ($obs as $pid => $bands) {
         foreach ($bands as $band => $o) {
-            if ($o['obs'] === null) continue;
             $m0 = $hours[0]['paths'][$pid]['bands'][$band]['rating'];
-            $delta = wspr_target($m0, $o['obs']) - $m0;
+            if ($o['obs'] !== null) $delta = wspr_target($m0, $o['obs']) - $m0;
+            elseif (!empty($o['open'])) $delta = max(1, $m0) - $m0;
+            else continue;
             if ($delta === 0) continue;
             foreach ($hours as $i => $h) {
                 $ahead = max(0.0, (parse_time($h['time']) - $obsTime) / 3600);

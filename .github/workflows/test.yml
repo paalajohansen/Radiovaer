@@ -58,3 +58,25 @@ jobs:
         working-directory: frontend/api/v1
         run: |
           php -r 'require "lib/calib.php"; $h = intdiv(time(), 3600) * 3600 - 7200; $g = Radiovaer\calib_fetch($h); if (!$g) { fwrite(STDERR, "ingen grupper\n"); exit(1); } echo count($g), " grupper, f.eks. ", json_encode($g[0]), "\n";'
+      # De andre spotkildene: RBN og DX-cluster via HamQTH (timesjobben) og PSKReporter for én rute (serveren).
+      - name: Hent spotter fra RBN, DX-cluster og PSKReporter
+        run: |
+          python - <<'PY'
+          from radiovaer import model, spots
+          data = spots.fetch_spots()
+          print(spots.summary(data))
+          assert set(data["sources"]) == {"rbn", "dxc"}, data["sources"]
+          for name, lat, lon in [("Oslo", 59.91, 10.75), ("München", 48.14, 11.58)]:
+              wn = model.wspr_nowcast(lat, lon, data["cells"])
+              print(name, {p: {b: (o["obs"], o["open"], o["src"]) for b, o in bs.items() if o["open"] or o["obs"] is not None} for p, bs in wn.items()})
+          PY
+      - name: Hent spotter fra PHP
+        working-directory: frontend/api/v1
+        run: |
+          php -r 'require "lib/model.php"; require "lib/wspr.php"; require "lib/spots.php"; use Radiovaer as M;
+            $t = time();
+            $p = M\pskr_fetch("JO59", $t); $r = M\rbn_fetch($t); $d = M\dxc_fetch($t);
+            foreach (["pskr" => $p, "rbn" => $r, "dxc" => $d] as $k => $v) echo $k, ": ", $v ? count($v["cells"]) . " celler" : "feilet", "\n";
+            if (!$p || !$r || !$d || !$p["cells"] || !$r["cells"]) exit(1);
+            $m = M\merge_spots([$p, $r, $d]); $wn = M\wspr_nowcast(59.91, 10.75, $m["cells"]);
+            echo json_encode($wn["dx"] ?? []), "\n";'

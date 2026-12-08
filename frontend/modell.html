@@ -83,7 +83,7 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
       <li>Grunnlaget er <a href="#voacap">VOACAP</a>, som gir forventet signal/støy per bånd og time for en vanlig dag i måneden.</li>
       <li>Romværet fra NOAA (Kp, <a href="#solutbrudd">solutbrudd og protoner</a>) flytter MUF og legger til dempning time for time.</li>
       <li><a href="#ionosonder">Ionosonder</a> måler ionosfæren akkurat nå, og MUF justeres etter dem.</li>
-      <li><a href="#wspr">WSPR-spotter</a> fra siste time viser hva som faktisk går, og ratingen dras mot det.</li>
+      <li><a href="#wspr">Faktiske spotter</a> fra siste time (WSPR, og <a href="#spotkilder">PSKReporter, Reverse Beacon Network og DX-cluster</a>) viser hva som faktisk går, og ratingen dras mot det.</li>
       <li>Hver time sjekkes forrige times prognose mot spotter, så vi kan måle <a href="#treffsikkerhet">treffsikkerheten</a>.</li>
     </ol>
   </section>
@@ -98,6 +98,9 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
         <tr><td><a href="https://www.voacap.com/">VOACAP</a> (<a href="https://github.com/jawatson/voacapl">voacapl</a>)</td><td>Grunnmodellen: signal/støy og MUF per bånd og time for et rutenett over kloden</td><td>Når måneden eller solflekktallet endrer seg</td></tr>
         <tr><td><a href="https://prop.kc2g.com/">prop.kc2g.com</a> (GIRO, INGV)</td><td>Målt foF2, MUF(3000) og høyden på F2-toppen fra ionosonder verden over, og målingene de siste døgnene</td><td>Hver time, og på serveren når målingene er over fem minutter gamle</td></tr>
         <tr><td><a href="https://wspr.live/">wspr.live</a> (WSPRnet)</td><td>WSPR-spotter: korreksjon nå, sporadisk E og treffsikkerhet</td><td>Hver time, og på serveren når spottene er over ti minutter gamle</td></tr>
+        <tr><td><a href="https://pskreporter.info/">PSKReporter</a></td><td>FT8-spotter for lokatorruten stedet ligger i: korreksjon nå</td><td>På serveren, høyst hvert tiende minutt per rute</td></tr>
+        <tr><td><a href="https://www.reversebeacon.net/">Reverse Beacon Network</a> via <a href="https://www.hamqth.com/">HamQTH.com</a></td><td>CW-spotter fra skimmere over hele verden: korreksjon nå</td><td>Hver time, og på serveren høyst hvert femte minutt</td></tr>
+        <tr><td>DX-cluster via <a href="https://www.hamqth.com/">HamQTH.com</a></td><td>Spotter lagt inn av radioamatører: korreksjon nå</td><td>Hver time, og på serveren høyst hvert femte minutt</td></tr>
         <tr><td><a href="https://open-meteo.com/">Open-Meteo</a></td><td>Stedsnavn i søket</td><td>Når du søker</td></tr>
       </tbody>
     </table></div>
@@ -184,14 +187,24 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
   </section>
 
   <section class="topic" id="wspr">
-    <h2>Korreksjon etter WSPR-spotter</h2>
+    <h2>Korreksjon etter faktiske spotter</h2>
     <p>Prognosen rettes også etter hva som faktisk går akkurat nå. Alle WSPR-spotter fra siste time hentes, og hver spot telles hos både sender og mottaker. For stedet du har valgt brukes stasjoner inntil 500 km unna, mer jo nærmere.</p>
     <p>Har minst et par av dem spotter på en avstand (nær 50–400 km, Europa 500–2500 km, DX 3000–10 000 km), regnes båndet som åpent dit, med SNR omregnet til 100 W. Er det flere aktive stasjoner på båndet, men ingen hørt på Europa- eller DX-avstand, regnes den avstanden som stille.</p>
     <p>Når båndet går, flyttes ratingen høyst ett trinn mot det spottene viser, og aldri til stengt. Et stille bånd vises høyst som svakt, siden WSPR sender med noen få watt og 100 W kan komme gjennom likevel. Justeringen gjelder fullt ut nå og avtar over de neste par timene, så prognosen ellers følger modellens døgnrytme. Ruter som er justert, er merket ↑ eller ↓.</p>
     <p>Prognosen regnes på serveren, som henter nye spotter når de er mer enn ti minutter gamle. Ellers brukes timesfilen, og svarer ikke serveren, regner nettleseren selv.</p>
   </section>
 
-  <!-- LEDIG: flere spot-kilder (f.eks. PSK Reporter, Reverse Beacon Network). Erstatt denne kommentaren med <section class="topic" id="spotkilder">. -->
+  <section class="topic" id="spotkilder">
+    <h2>Flere spotkilder: PSKReporter, RBN og DX-cluster</h2>
+    <p>WSPR er presist, men det er få WSPR-stasjoner, og på mange bånd og steder er det for få spotter til å si noe. Derfor brukes også tre andre kilder i den samme korreksjonen. Alle telles på samme måte som WSPR: hver spot hos både sender og mottaker, stasjoner inntil 500 km fra stedet, og avstandsklassene nær, Europa og DX.</p>
+    <ul>
+      <li><b>PSKReporter</b> samler FT8-mottak fra tusenvis av stasjoner. Serveren henter de siste 15 minuttene for lokatorruten (4 tegn) stedet ligger i, høyst hvert tiende minutt per rute. FT8-SNR i 2500 Hz regnes om til dB-Hz som for WSPR, og effekten antas å være 100 W siden den ikke er kjent.</li>
+      <li><b>Reverse Beacon Network</b> er CW-skimmere som automatisk hører alle som kaller CQ på CW, med posisjon for både skimmer og hørt stasjon (via HamQTH.com). Skimmer-SNR er målt i smalere båndbredde, og de som kaller CQ på CW er ofte sterkere enn 100 W og enkel antenne, så SNR + 22 brukes som dB-Hz ved 100 W. Siste 15 minutter.</li>
+      <li><b>DX-cluster</b> er spotter folk legger inn selv, også på SSB. De har ingen SNR, så de sier bare at båndet går, og hver stasjon teller halvt, siden folk helst melder det sjeldne. Siste time.</li>
+    </ul>
+    <p>SNR fra kildene som har det, slås sammen vektet etter antall stasjoner og avstand. Har bare DX-cluster sett et bånd, flyttes et stengt bånd til svakt, men et bånd som allerede går, beholdes. Stillhet teller fra alle kildene med aktivitet: er mange stasjoner aktive på et bånd rundt deg, men ingen er hørt på Europa- eller DX-avstand, vises den avstanden høyst som svak.</p>
+    <p>Timesjobben henter RBN og DX-cluster for hele verden, så også de statiske API-filene og nettleseren bruker dem. PSKReporter hentes bare av serveren for stedet du ser på. Hvilke kilder som er med for ditt sted, står under «Rådata for denne timen».</p>
+  </section>
 
   <!-- LEDIG: retningsprognose. Erstatt denne kommentaren med <section class="topic" id="retning">. -->
 

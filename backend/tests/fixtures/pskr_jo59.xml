@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<receptionReports >
+  <lastSequenceNumber value="75725275108"/>
+  <maxFlowStartSeconds value="1796760377"/>
+  <receptionReport receiverCallsign="DK7ZT" receiverLocator="JO40ht85" senderCallsign="LA9GX" senderLocator="JO59bf" frequency="14074682" flowStartSeconds="1796760371" mode="FT8" isSender="1" isReceiver="0" senderDXCC="Norway" sNR="-4" />
+  <receptionReport receiverCallsign="G4ABC" receiverLocator="IO91wm" senderCallsign="LA9GX" senderLocator="JO59bf" frequency="14075100" flowStartSeconds="1796760340" mode="FT8" isSender="1" isReceiver="0" sNR="-12" />
+  <receptionReport receiverCallsign="EA4XYZ" receiverLocator="IN80dk" senderCallsign="LA1AB" senderLocator="JO59jw" frequency="14074900" flowStartSeconds="1796760300" mode="FT8" sNR="-15" />
+  <receptionReport receiverCallsign="VU24DX-1" receiverLocator="MK71UH" senderCallsign="LA9GX" senderLocator="JO59bf" frequency="1840681" flowStartSeconds="1796760360" mode="FT8" sNR="-19" />
+  <receptionReport receiverCallsign="LA1AB" receiverLocator="JO59jw" senderCallsign="K1ABC" senderLocator="FN42" frequency="14075500" flowStartSeconds="1796760200" mode="FT8" sNR="-18" />
+  <receptionReport receiverCallsign="LA1AB" receiverLocator="JO59jw" senderCallsign="W2XYZ" senderLocator="FN31pr" frequency="14075800" flowStartSeconds="1796760210" mode="FT8" sNR="-21" />
+  <receptionReport receiverCallsign="LA3Q" receiverLocator="JO59ix" senderCallsign="LA9GX" senderLocator="JO59bf" frequency="7074500" flowStartSeconds="1796760250" mode="FT8" sNR="3" />
+  <receptionReport receiverCallsign="LA5Y" receiverLocator="JP40" senderCallsign="LA9GX" senderLocator="JO59bf" frequency="7074600" flowStartSeconds="1796760255" mode="FT8" sNR="1" />
+  <receptionReport receiverCallsign="SM5&#196;" receiverLocator="JO89" senderCallsign="LA1AB" senderLocator="JO59jw" frequency="7075000" flowStartSeconds="1796760256" mode="FT8" sNR="-2" />
+  <receptionReport receiverCallsign="NOLOC" receiverLocator="" senderCallsign="LA1AB" senderLocator="JO59jw" frequency="7075000" flowStartSeconds="1796760256" mode="FT8" sNR="-2" />
+  <receptionReport receiverCallsign="OUTBAND" receiverLocator="JO40" senderCallsign="LA1AB" senderLocator="JO59jw" frequency="144174000" flowStartSeconds="1796760256" mode="FT8" sNR="-2" />
+</receptionReports>

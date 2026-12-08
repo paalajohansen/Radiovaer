@@ -1,0 +1,13 @@
+{"spots": [
+ {"spotter": "LA2QQ", "dxcall": "3W9T", "freq": 14074.0, "band": "20M", "mode": "DIGI", "comment": "FT8", "time": "2026-12-08T20:07:00Z", "dxcc": 293, "country": "Vietnam", "continent": "AS", "lotw": false, "eqsl": false},
+ {"spotter": "LA8OM", "dxcall": "PJ2T", "freq": 21025.0, "band": "15M", "mode": "CW", "comment": "", "time": "2026-12-08T19:50:00Z", "dxcc": 520, "country": "Curacao", "continent": "SA", "lotw": true, "eqsl": false},
+ {"spotter": "LA8OM", "dxcall": "VK2XX", "freq": 21030.0, "band": "15M", "mode": "CW", "comment": "", "time": "2026-12-08T18:30:00Z", "dxcc": 150, "country": "Australia", "continent": "OC", "lotw": true, "eqsl": false},
+ {"spotter": "PP5DKD", "dxcall": "CE4RAB", "freq": 28410.0, "band": "10M", "mode": "SSB", "comment": "73", "time": "2026-12-08T20:07:00Z", "dxcc": 112, "country": "Chile", "continent": "SA", "lotw": false, "eqsl": true}
+],
+"locations": [
+ {"call": "3W9T", "grid": "OL21", "lat": 21.04, "lon": 105.82, "source": "dxcc"},
+ {"call": "LA2QQ", "grid": "JO59", "lat": 59.5, "lon": 11.0, "source": "callbook"},
+ {"call": "LA8OM", "grid": "JO59", "lat": 59.5, "lon": 10.0, "source": "callbook"},
+ {"call": "PJ2T", "grid": "FK52", "lat": 12.5, "lon": -69.0, "source": "dxcc"},
+ {"call": "VK2XX", "grid": "QF56", "lat": -33.5, "lon": 151.0, "source": "dxcc"}
+]}
