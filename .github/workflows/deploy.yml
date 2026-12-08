@@ -23,7 +23,7 @@ jobs:
       LOGIN: ${{ secrets.DEPLOY_USER || vars.DEPLOY_USER }}
       DIR: ${{ secrets.DEPLOY_DIR || vars.DEPLOY_DIR }}
       METHOD: ${{ secrets.DEPLOY_METHOD || vars.DEPLOY_METHOD || 'ftp' }}
-      # Offentlig adresse; WSPR-sjekken henter forrige historikk herfra.
+      # Offentlig adresse; WSPR-sjekken og ionosondene henter forrige historikk herfra.
       SITE_URL: ${{ vars.SITE_URL || 'https://lb7pj.no/radiovaer' }}
     steps:
       - name: Sjekk oppsettet
@@ -49,6 +49,29 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Forrige treffhistorikk og ionosondehistorikk hentes rett fra serveren (siden kan
+      # sende videre til et annet vertsnavn over HTTP). Med SSH, eller hvis dette feiler,
+      # brukes SITE_URL.
+      - name: Hent forrige historikk
+        if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ftp'
+        continue-on-error: true
+        env:
+          LFTP_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
+          FTP_PORT: ${{ secrets.DEPLOY_PORT || vars.DEPLOY_PORT || '21' }}
+          VERIFY: ${{ secrets.DEPLOY_FTP_VERIFY_CERT || vars.DEPLOY_FTP_VERIFY_CERT || 'yes' }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null
+          lftp -c "
+            set ftp:ssl-allow yes
+            set ssl:verify-certificate $VERIFY
+            set net:max-retries 2
+            open --env-password -u \"$LOGIN\" -p $FTP_PORT \"$HOST\"
+            get \"$DIR/data/validation.json\" -o \"$RUNNER_TEMP/validation.json\"
+            get \"$DIR/data/ionosonde_history.json\" -o \"$RUNNER_TEMP/ionosonde_history.json\"
+          "
+
+      # Ionosondenes døgnprofil trenger målingene fra de siste døgnene: forrige historikk
+      # fylles på med det som er kommet siden (se backend/radiovaer/ionosondes.py).
       - name: Hent romvær fra NOAA
         if: steps.config.outputs.enabled == 'true'
         id: data
@@ -56,7 +79,9 @@ jobs:
         working-directory: backend
         run: |
           pip install -q -r requirements.txt
-          python -m radiovaer.static_build ../frontend/data
+          PREV="$SITE_URL/data/ionosonde_history.json"
+          if [ -s "$RUNNER_TEMP/ionosonde_history.json" ]; then PREV="$RUNNER_TEMP/ionosonde_history.json"; fi
+          python -m radiovaer.static_build ../frontend/data "$PREV"
 
       # VOACAP-tabellene avhenger bare av måned og solflekktall (rundet til nærmeste 5),
       # så de regnes ut på nytt bare når en av dem endres og ellers hentes fra cache.
@@ -100,25 +125,6 @@ jobs:
         run: |
           if [ -f frontend/data/voacap/meta.json ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
           else echo "Ingen VOACAP-tabeller denne gangen; serveren beholder de forrige."; echo "ok=false" >> "$GITHUB_OUTPUT"; fi
-
-      # Forrige treffhistorikk hentes rett fra serveren (siden kan sende videre til et
-      # annet vertsnavn over HTTP). Med SSH, eller hvis dette feiler, brukes SITE_URL.
-      - name: Hent forrige treffhistorikk
-        if: steps.data.outcome == 'success' && env.METHOD == 'ftp'
-        continue-on-error: true
-        env:
-          LFTP_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
-          FTP_PORT: ${{ secrets.DEPLOY_PORT || vars.DEPLOY_PORT || '21' }}
-          VERIFY: ${{ secrets.DEPLOY_FTP_VERIFY_CERT || vars.DEPLOY_FTP_VERIFY_CERT || 'yes' }}
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null
-          lftp -c "
-            set ftp:ssl-allow yes
-            set ssl:verify-certificate $VERIFY
-            set net:max-retries 2
-            open --env-password -u \"$LOGIN\" -p $FTP_PORT \"$HOST\"
-            get \"$DIR/data/validation.json\" -o \"$RUNNER_TEMP/validation.json\"
-          "
 
       # Sammenligner forrige times prognose med WSPR-spotter og legger timen til historikken.
       - name: Sjekk prognosen mot WSPR

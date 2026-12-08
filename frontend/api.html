@@ -123,7 +123,7 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
         <tr><th>es</th><td>Bånd der ratingen skyldes mulig sporadisk E. Feltet er med bare når listen ikke er tom.</td></tr>
         <tr><th>wspr</th><td>Bånd der ratingen er flyttet etter WSPR-spotter siste time, med hvor mange trinn (for eksempel <code>{"20m": -1}</code>). Feltet er med bare når noe er flyttet, og bare når siden selv bruker WSPR-justeringen.</td></tr>
         <tr><th>kp, fof2, sun_cos</th><td>Kp brukt i steget, foF2 i MHz over stedet etter justering mot ionosonder, og cosinus til solens senitvinkel (under 0 er natt).</td></tr>
-        <tr><th>model</th><td>Hva prognosen bygger på: VOACAP-tabellene (måned og solflekktall), solfluksen, justeringen mot målt foF2 per avstandsklasse og hvilke ionosonder som ble brukt.</td></tr>
+        <tr><th>model</th><td>Hva prognosen bygger på: VOACAP-tabellene (måned og solflekktall), solfluksen, justeringen mot målte ionosonder per avstandsklasse nå (foF2 og MUF(3000)) og hvilke ionosonder som ble brukt. Timene framover går justeringen over mot ionosondenes døgnprofil de siste fem døgnene.</td></tr>
       </tbody>
     </table></div>
   </section>
@@ -205,7 +205,7 @@ curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>angle.php?l
 
   <section>
     <h2>Vilkår</h2>
-    <p>Prognosen er en modell (VOACAP justert mot målinger) og kan ta feil. Data fra NOAA SWPC, ionosonder via GIRO/INGV og <a href="https://prop.kc2g.com/">prop.kc2g.com</a>, og WSPR-spotter via <a href="https://wspr.live/">wspr.live</a>. Bruk den gjerne, men oppgi Radiovær som kilde og hold antall kall moderat. Mer om hvordan prognosen regnes ut står nederst på <a href="./">forsiden</a>.</p>
+    <p>Prognosen er en modell (VOACAP justert mot målinger) og kan ta feil. Data fra NOAA SWPC, ionosonder fra <a href="https://giro.uml.edu/">GIRO</a> (Reinisch og Galkin, Earth Planets Space 63, 377–381, 2011) og INGV via <a href="https://prop.kc2g.com/">prop.kc2g.com</a>, og WSPR-spotter via <a href="https://wspr.live/">wspr.live</a>. Bruk den gjerne, men oppgi Radiovær som kilde og hold antall kall moderat. Mer om hvordan prognosen regnes ut står nederst på <a href="./">forsiden</a>.</p>
   </section>
 </div>
 

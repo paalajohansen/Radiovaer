@@ -86,10 +86,12 @@
     var p = state.place, now = Date.now();
     // Modellen justeres mot målte ionosonder i nærheten.
     // Én justering per avstand, regnet der signalet reflekteres (midtveis på hvert hopp).
-    var none = { factor: 1, stations: [] };
+    // Timene framover går justeringen over mot døgnprofilen: hvor mye modellen har bommet
+    // til samme tid de siste døgnene.
+    var none = { factor: 1, stations: [], profile: null };
     var nc = !state.ionosondes ? { nvis: none, eu: none, dx: none }
       : M.nowcastPaths(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt);
-    var corr = { nvis: nc.nvis.factor, eu: nc.eu.factor, dx: nc.dx.factor };
+    var corr = nc;
     function measuredPaths(nc) { return Object.keys(nc).filter(function (k) { return nc[k].stations.length > 0; }); }
     var vc = voacapHere(), meta = state.voacap.meta, vsfi = vc ? M.sfiFromSsn(meta.ssn) : null;
     // Til slutt flyttes de nærmeste timene mot det WSPR-spottene rundt stedet viste siste time.
@@ -340,12 +342,13 @@
       ["foF2 enkel modell", num(io.fof2, 2) + " MHz (rolig dag " + num(base, 2) + ")"],
       ["Ionosondejustering", M.PATHS.map(function (pp) {
         var n = nc[pp.id];
-        return SHORT[pp.id] + " × " + num(n.factor, 3) + " (" + (n.stations.length ? n.stations.slice(0, 3).map(function (x) {
+        var pf = n.profile ? n.profile[M.profileSlot(t)] : null;
+        return SHORT[pp.id] + " × " + num(n.factor, 3) + (pf != null ? ", døgnprofil × " + num(Math.exp(pf), 3) : "") + " (" + (n.stations.length ? n.stations.slice(0, 3).map(function (x) {
           return esc(x.code) + " " + num(x.fof2, 2) + "/" + num(x.model, 2);
         }).join(", ") : "ingen") + ")";
       }).join(" · ") + " <small>målt/modell MHz</small>"],
       ["foF2 brukt", num(corr, 2) + " MHz over stedet · MUF-faktor mot VOACAP " + M.PATHS.map(function (pp) {
-        return SHORT[pp.id] + " × " + num(io.fof2 * nc[pp.id].factor / base, 3);
+        return SHORT[pp.id] + " × " + num(io.fof2 * M.correctionAt(nc[pp.id], 0, t) / base, 3);
       }).join(", ")],
       ["Ekstra D-lagsdempning", ["nvis", "eu", "dx"].map(function (pid) {
         var kk = M.dlayerK(p.lat, p.lon, t, 0, kp, k.xray, k.protons) * M.DLAYER_PASSES[pid];
@@ -419,15 +422,23 @@
     var nc = state.data.nowcast, el = $("iono");
     var all = {};
     M.PATHS.forEach(function (p) { nc[p.id].stations.forEach(function (s) { all[s.code] = s; }); });
-    if (!Object.keys(all).length) { el.textContent = "Ingen ionosonde har ferske målinger nær deg eller langs stiene, så prognosen er ren modell."; return; }
+    var hasProfile = M.PATHS.some(function (p) { return nc[p.id].profile; });
+    var profText = "De neste timene går justeringen over mot døgnprofilen: hvor mye modellen har bommet til samme tid på døgnet de siste " +
+      "fem døgnene, målt av de samme ionosondene.";
+    if (!Object.keys(all).length) {
+      el.textContent = hasProfile ? "Ingen ionosonde har ferske målinger nær deg eller langs stiene, så prognosen justeres bare etter døgnprofilen: " +
+        "hvor mye modellen har bommet til samme tid på døgnet de siste fem døgnene."
+        : "Ingen ionosonde har målinger nær deg eller langs stiene, så prognosen er ren modell.";
+      return;
+    }
     var parts = M.PATHS.map(function (p) {
       var pct = Math.round((nc[p.id].factor - 1) * 100);
       return SHORT[p.id] + " " + (nc[p.id].stations.length ? (pct > 0 ? "+" : "") + pct + " %" : "ingen data");
     });
     var near = nc.nvis.stations[0];
-    el.textContent = "MUF justert mot målt foF2 der signalet reflekteres: " + parts.join(", ") + ". " +
+    el.textContent = "MUF justert mot målinger der signalet reflekteres (foF2 på kort hold, MUF(3000) for DX): " + parts.join(", ") + ". " +
       (near ? "Nærmeste ionosonde: " + near.name.split(",")[0] + " " + near.fof2.toFixed(1) + " MHz (modellen sa " + near.model.toFixed(1) + "). " : "") +
-      "Justeringen avtar mot ren modell de neste timene.";
+      (hasProfile ? profText : "Justeringen avtar mot ren modell de neste timene.");
   }
 
 

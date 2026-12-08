@@ -61,11 +61,11 @@ def test_js_nowcast_and_corrected_forecast_match_python():
     stations = parse_stations(raw, now)
     for lat, lon in ((59.91, 10.75), (69.65, 18.96), (52.52, 13.4)):
         py = model.nowcast(lat, lon, now, stations, 145, lambda _t: 2)
-        py_fc = model.forecast(lat, lon, now, 12, 145, lambda _t: 2, correction=py["factor"])
+        py_fc = model.forecast(lat, lon, now, 30, 145, lambda _t: 2, correction=py["factor"])
         script = f"""
 const m = require({json.dumps(str(MODEL_JS))});
 const nc = m.nowcast({lat}, {lon}, {int(now.timestamp() * 1000)}, {json.dumps(stations)}, 145, () => 2);
-const fc = m.forecast({lat}, {lon}, {int(now.timestamp() * 1000)}, 12, 145, () => 2, nc.factor);
+const fc = m.forecast({lat}, {lon}, {int(now.timestamp() * 1000)}, 30, 145, () => 2, nc.factor);
 process.stdout.write(JSON.stringify({{nc, fc}}));
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
@@ -137,24 +137,21 @@ def test_js_path_nowcast_matches_python():
     from radiovaer.ionosondes import parse_stations
 
     now = datetime(2026, 10, 11, 5, 0, tzinfo=timezone.utc)
-    stations = parse_stations(json.loads((Path(__file__).parent / "fixtures" / "kc2g_stations.json").read_text()), now)
-    stations += [
-        {"code": "X1", "name": "X1", "lat": 50.0, "lon": 4.6, "cs": 80, "time": "2026-10-11T04:45:00Z", "fof2": 5.1},
-        {"code": "X2", "name": "X2", "lat": 37.9, "lon": 23.6, "cs": -1, "time": "2026-10-11T04:15:00", "fof2": 6.4},
-    ]
+    from tests.test_php_parity import profiled_stations
+    stations = profiled_stations(now)
     fx = Path(__file__).parent / "fixtures"
     rows = [json.loads((fx / f"voacap_lat{lat}.json").read_text()) for lat in (55, 60)]
     for lat, lon in ((59.91, 10.75), (69.65, 18.96), (52.52, 13.4)):
         py = model.nowcast_paths(lat, lon, now, stations, 145, lambda _t: 2)
-        corr = {k: v["factor"] for k, v in py.items()}
+        corr = py
         vc = model.voacap_at(lat, lon, rows)
-        py_fc = model.forecast(lat, lon, now, 12, 145, lambda _t: 2, correction=corr, voacap=vc, voacap_sfi=140)
+        py_fc = model.forecast(lat, lon, now, 30, 145, lambda _t: 2, correction=corr, voacap=vc, voacap_sfi=140)
         script = f"""
 const m = require({json.dumps(str(MODEL_JS))});
 const nc = m.nowcastPaths({lat}, {lon}, {int(now.timestamp() * 1000)}, {json.dumps(stations)}, 145, () => 2);
-const corr = {{}}; Object.keys(nc).forEach(k => corr[k] = nc[k].factor);
+const corr = nc;
 const vc = m.voacapAt({lat}, {lon}, {json.dumps(rows)});
-const fc = m.forecast({lat}, {lon}, {int(now.timestamp() * 1000)}, 12, 145, () => 2, corr, vc, 140);
+const fc = m.forecast({lat}, {lon}, {int(now.timestamp() * 1000)}, 30, 145, () => 2, corr, vc, 140);
 process.stdout.write(JSON.stringify({{nc, fc}}));
 """
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
@@ -162,6 +159,9 @@ process.stdout.write(JSON.stringify({{nc, fc}}));
         for pid in py:
             assert abs(js["nc"][pid]["factor"] - py[pid]["factor"]) < 0.0015, (lat, pid)
             assert [s["code"] for s in js["nc"][pid]["stations"]] == [s["code"] for s in py[pid]["stations"]]
+            pp, pj = py[pid]["profile"], js["nc"][pid]["profile"]
+            assert [x is None for x in pp] == [x is None for x in pj]
+            assert all(abs(x - y) < 0.0015 for x, y in zip(pp, pj) if x is not None), (lat, pid)
         for a, b in zip(py_fc, js["fc"]):
             assert abs(a["fof2"] - b["fof2"]) < 0.011
             for pid in a["paths"]:

@@ -131,7 +131,7 @@ def compare(groups: list[dict], hour: datetime, indices: dict, stations: list[di
             vc = model.voacap_at(g["lat"], g["lon"], voacap_rows_around(g["lat"], rows)) if rows else None
             corr = model.nowcast_paths(g["lat"], g["lon"], hour + timedelta(minutes=30), stations, sfi, kp_at)
             f = cache[g["loc"]] = model.forecast(
-                g["lat"], g["lon"], hour, 1, sfi, kp_at, {p: c["factor"] for p, c in corr.items()},
+                g["lat"], g["lon"], hour, 1, sfi, kp_at, corr,
                 voacap=vc, voacap_sfi=vsfi, events=events,
                 measured=[p for p, c in corr.items() if c["stations"]])[0]
         g["model"] = f["paths"][g["path"]]["bands"][g["band"]]["rating"]

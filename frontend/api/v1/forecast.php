@@ -7,12 +7,14 @@
  *
  * Bruker de samme dataene som nettsiden (data/indices.json, ionosondes.json og
  * VOACAP-tabellene fra timesjobben), men WSPR-spotter som er høyst 10 minutter
- * gamle. Svaret har samme form som prognosen i nettleseren (model.js).
+ * gamle og ionosondemålinger som er høyst 5 minutter gamle (lib/ionosonde.php).
+ * Svaret har samme form som prognosen i nettleseren (model.js).
  */
 declare(strict_types=1);
 
 require __DIR__ . '/lib/model.php';
 require __DIR__ . '/lib/wspr.php';
+require __DIR__ . '/lib/ionosonde.php';
 
 use Radiovaer as M;
 
@@ -53,10 +55,11 @@ $sfi = (float)$live['sfi'];
 $events = ['xray' => $live['xray']['flux'] ?? null, 'protons' => $live['protons']['flux'] ?? null];
 if (!empty($live['es']['cells'])) $events['es'] = $live['es']['cells'];
 
-// Ionosonder: én justering per avstand, regnet der signalet reflekteres.
-$stations = read_json("$dataDir/ionosondes.json")['stations'] ?? [];
+// Ionosonder: én justering per avstand, regnet der signalet reflekteres, med
+// døgnprofil for timene framover (se nowcast() og correction_at() i model.py).
+[$stations, $isrc, $itime] = M\ionosonde_stations($dataDir, $now);
 $nc = M\nowcast_paths($lat, $lon, $now, $stations, $sfi, $kpAt);
-$corr = array_map(fn($n) => $n['factor'], $nc);
+$corr = $nc;
 $measured = array_keys(array_filter($nc, fn($n) => count($n['stations']) > 0));
 
 // VOACAP: de to breddegradsradene rundt stedet.
@@ -92,6 +95,7 @@ echo json_encode([
     'sfi' => $sfi, 'kp_now' => $live['kp_now'], 'ssn' => round(M\ssn_from_sfi($sfi)),
     'voacap' => $vc !== null, 'step_minutes' => $stepMin,
     'nowcast' => $nc,
+    'ionosondes' => ['source' => $isrc, 'fetched_at' => $itime],
     'wspr' => $wspr ? ['time' => $wspr['time'], 'source' => $wsrc, 'obs' => $wn ?: new stdClass()] : null,
     'hours' => $fc,
 ], JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);

@@ -13,7 +13,7 @@ $corr = $job['corr'] ?? 1.0;
 $measured = $job['measured'] ?? [];
 if (isset($job['stations'])) {
     $nc = M\nowcast_paths($job['lat'], $job['lon'], $start, $job['stations'], (float)$job['sfi'], $kpAt);
-    $corr = array_map(fn($n) => $n['factor'], $nc);
+    $corr = !empty($job['full']) ? $nc : array_map(fn($n) => $n['factor'], $nc);
     $out['nc'] = $nc;
 }
 $vc = isset($job['rows']) ? M\voacap_at($job['lat'], $job['lon'], $job['rows']) : null;
