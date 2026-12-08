@@ -92,14 +92,15 @@
     var corr = { nvis: nc.nvis.factor, eu: nc.eu.factor, dx: nc.dx.factor };
     function measuredPaths(nc) { return Object.keys(nc).filter(function (k) { return nc[k].stations.length > 0; }); }
     var vc = voacapHere(), meta = state.voacap.meta, vsfi = vc ? M.sfiFromSsn(meta.ssn) : null;
-    // Til slutt flyttes de nærmeste timene mot det WSPR-spottene rundt stedet viste siste time.
-    var ws = state.wspr, wn = ws ? M.wsprNowcast(p.lat, p.lon, ws.cells) : null;
+    // Til slutt flyttes de nærmeste timene mot det spottene rundt stedet viste siste time
+    // (WSPR, Reverse Beacon Network og DX-cluster fra timesjobben; serveren legger til PSKReporter).
+    var ws = M.mergeSpots([state.wspr, state.spots]), wn = ws ? M.wsprNowcast(p.lat, p.lon, ws.cells) : null;
     var hours = M.forecast(p.lat, p.lon, now, STEPS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc), STEP_MIN);
     if (wn) M.applyWspr(hours, wn, Date.parse(ws.time));
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
       locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc, voacap: !!vc,
-      hours: hours, wspr: wn, wsprTime: ws ? ws.time : null, server: false,
+      hours: hours, wspr: wn, wsprTime: ws ? ws.time : null, spotSources: localSources(), server: false,
       raw: { now: now, kpAt: kpAt, events: events, vc: vc, vsfi: vsfi }
     };
     render();
@@ -107,7 +108,7 @@
     fetchServerForecast(p, state.data);
   }
 
-  // Prognosen regnes også på serveren (api/v1/forecast.php), med WSPR-spotter som er
+  // Prognosen regnes også på serveren (api/v1/forecast.php), med spotter (WSPR, PSKReporter, RBN, DX-cluster) som er
   // høyst 10 minutter gamle. Svarer den, erstatter den utregningen i nettleseren;
   // ellers blir nettleserens prognose stående.
   function fetchServerForecast(place, local) {
@@ -121,6 +122,7 @@
       local.nowcast = f.nowcast;
       local.wspr = f.wspr ? f.wspr.obs : null;
       local.wsprTime = f.wspr ? f.wspr.time : null;
+      if (f.spots) { local.wspr = f.spots.obs; local.wsprTime = f.spots.time; local.spotSources = f.spots.sources; }
       local.server = true;
       render();
       try { document.dispatchEvent(new Event("radiovaer:data")); } catch (e) {}
@@ -176,8 +178,24 @@
     }).then(function (d) { state.wspr = d; }).catch(function () { state.wspr = null; });
   }
 
+  function loadSpots() {
+    return fetch("data/spots.json", { cache: "no-cache" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (d) { state.spots = d; }).catch(function () { state.spots = null; });
+  }
+
+  // Kildene nettleseren selv har spotter fra (samme form som "sources" fra serveren).
+  function localSources() {
+    var out = {};
+    if (state.wspr) out.wspr = { time: state.wspr.time, from: "hourly", cells: state.wspr.cells.length };
+    var sp = state.spots && state.spots.sources;
+    if (sp) Object.keys(sp).forEach(function (k) { out[k] = { time: sp[k].time, from: "hourly", cells: sp[k].cells }; });
+    return out;
+  }
+
   function loadAll() {
-    return loadIonosondes().then(loadWspr).then(loadVoacapMeta).then(loadVoacapRows).then(loadIndices);
+    return loadIonosondes().then(loadWspr).then(loadSpots).then(loadVoacapMeta).then(loadVoacapRows).then(loadIndices);
   }
 
   function loadIndices() {
@@ -248,7 +266,7 @@
     var m = state.voacap.meta, el = $("model");
     if (state.data.voacap) {
       var month = new Intl.DateTimeFormat("nb-NO", { month: "long" }).format(new Date(Date.UTC(m.year, m.month - 1, 15)));
-      el.textContent = "Prognose fra VOACAP (median for " + month + ", solflekktall " + m.ssn + "), justert for Kp, målt foF2 og WSPR-spotter" +
+      el.textContent = "Prognose fra VOACAP (median for " + month + ", solflekktall " + m.ssn + "), justert for Kp, målt foF2 og faktiske spotter" +
         (state.data.server ? ", regnet på serveren." : ".");
       el.className = "src";
     } else {
@@ -303,20 +321,29 @@
     }).join(" · ") + " <small>midtpunkter fra WSPR</small>";
   }
 
-  // Det WSPR-spottene rundt stedet sier per avstand: bånd som går (med SNR) og bånd som er stille.
+  var SPOT_NAMES = { wspr: "WSPR", pskr: "PSKReporter", rbn: "RBN", dxc: "DX-cluster" };
+
+  // Det spottene rundt stedet sier per avstand: bånd som går (med SNR) og bånd som er stille.
   function wsprSeen(wn) {
     if (!state.data.wsprTime) return "ingen data";
-    if (!wn || !Object.keys(wn).length) return "ingen WSPR-stasjoner inntil " + M.WSPR_RADIUS_KM + " km";
+    if (!wn || !Object.keys(wn).length) return "ingen spottende stasjoner inntil " + M.WSPR_RADIUS_KM + " km";
     return M.PATHS.map(function (pp) {
       var bs = wn[pp.id] || {}, open = [], quiet = [];
       M.BANDS.forEach(function (b) {
         var o = bs[b.name];
-        if (!o || o.obs == null) return;
+        if (!o) return;
         if (o.obs > 0) open.push(bandLabel(b.name) + " " + num(o.snr, 0));
-        else quiet.push(bandLabel(b.name));
+        else if (o.obs == null && o.open) open.push(bandLabel(b.name));
+        else if (o.obs === 0) quiet.push(bandLabel(b.name));
       });
       return SHORT[pp.id] + ": " + (open.length ? open.join(", ") : "ingen") + (quiet.length ? " · stille: " + quiet.join(", ") : "");
-    }).join(" · ") + " <small>åpne bånd med SNR i dB-Hz ved 100 W, hentet " + esc(state.data.wsprTime.slice(11, 16)) + " UTC</small>";
+    }).join(" · ") + " <small>åpne bånd med SNR i dB-Hz ved 100 W, hentet " + esc(state.data.wsprTime.slice(11, 16)) + " UTC fra " +
+      esc(spotSourceList()) + "</small>";
+  }
+
+  function spotSourceList() {
+    var s = state.data.spotSources || {};
+    return Object.keys(s).filter(function (k) { return s[k].cells > 0; }).map(function (k) { return SPOT_NAMES[k] || k; }).join(", ") || "ingen kilder";
   }
 
   function renderRaw() {
@@ -352,7 +379,7 @@
         return SHORT[pid] + " " + (kk > 0 ? num(kk / 49, 1) + " dB på 40 m" : "0");
       }).join(" · ")],
       ["Sporadisk E sett", esSeen(p, k.es, l.es)],
-      ["WSPR siste time", wsprSeen(d.wspr)],
+      ["Spotter siste time", wsprSeen(d.wspr)],
       ["VOACAP", m ? (d.voacap ? "median for " + m.year + "-" + String(m.month).padStart(2, "0") + ", regnet " + esc(m.generated_at.replace("T", " ").slice(0, 16)) + " UTC" : "tabeller ikke lastet") : "mangler"]
     ];
     var html = '<table class="raw"><tbody>' + rows.map(function (x) { return "<tr><th scope=\"row\">" + x[0] + "</th><td>" + x[1] + "</td></tr>"; }).join("") + "</tbody></table>";
@@ -441,9 +468,9 @@
         M.BANDS.forEach(function (b) { var w = h.paths[p.id].bands[b.name].wspr; if (w > 0) up++; if (w < 0) down++; });
       });
     });
-    M.PATHS.forEach(function (p) { Object.keys(wn[p.id] || {}).forEach(function (b) { if (wn[p.id][b].obs != null) n++; }); });
-    el.textContent = !n ? "For få WSPR-stasjoner nær deg siste time til å justere prognosen." :
-      "WSPR-spotter nær deg siste time: " + (up || down ? (up ? up + " bånd hevet" : "") + (up && down ? " og " : "") + (down ? down + " senket" : "") +
+    M.PATHS.forEach(function (p) { Object.keys(wn[p.id] || {}).forEach(function (b) { if (wn[p.id][b].obs != null || wn[p.id][b].open) n++; }); });
+    el.textContent = !n ? "For få spottende stasjoner nær deg siste time til å justere prognosen." :
+      "Spotter nær deg siste time (" + spotSourceList() + "): " + (up || down ? (up ? up + " bånd hevet" : "") + (up && down ? " og " : "") + (down ? down + " senket" : "") +
         " nå (merket ↑ ↓), og justeringen avtar de neste par timene." : "prognosen stemmer med det som går nå.");
   }
 
@@ -507,7 +534,7 @@
         var c = h.paths[state.path].bands[b.name], gl = (h.paths[state.path].grayline || []).indexOf(b.name) >= 0;
         out += '<td' + cls(h, i, "r" + c.rating + (gl ? " gl" : "")) + ' title="' + bandLabel(b.name) + " kl. " + timeOf(h.time) + ": " + RLABEL[c.rating] + (c.es ? " (sporadisk E)" : "") +
           (gl ? " (gråsone-forsterkning)" : "") +
-          (c.wspr ? " (" + (c.wspr > 0 ? "hevet" : "senket") + " etter WSPR-spotter)" : "") + '">' + (c.es ? "Es" : c.wspr ? (c.wspr > 0 ? "↑" : "↓") : "") + '</td>';
+          (c.wspr ? " (" + (c.wspr > 0 ? "hevet" : "senket") + " etter faktiske spotter)" : "") + '">' + (c.es ? "Es" : c.wspr ? (c.wspr > 0 ? "↑" : "↓") : "") + '</td>';
       });
       out += '</tr>';
     });

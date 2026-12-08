@@ -191,6 +191,13 @@ def test_forecast_endpoint_matches_python(tmp_path):
     (data / "ionosondes.json").write_text(json.dumps({"stations": stations}))
     wspr = {"time": _iso(now - timedelta(minutes=10)), "window_min": 60, "cells": wspr_cells()}
     (data / "wspr.json").write_text(json.dumps(wspr))
+    from tests.test_spots import all_cells
+    sc = all_cells()
+    spots_file = {"time": _iso(now - timedelta(minutes=20)),
+                  "sources": {"rbn": {"time": _iso(now - timedelta(minutes=20)), "window_min": 15, "cells": len(sc["rbn"])},
+                              "dxc": {"time": _iso(now - timedelta(minutes=20)), "window_min": 60, "cells": len(sc["dxc"])}},
+                  "cells": sc["rbn"] + sc["dxc"]}
+    (data / "spots.json").write_text(json.dumps(spots_file))
 
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -219,9 +226,14 @@ def test_forecast_endpoint_matches_python(tmp_path):
     fc = model.forecast(lat, lon, now, 48, 150.0, kp_at, {p: c["factor"] for p, c in nc.items()},
                         voacap=model.voacap_at(lat, lon, rows_), voacap_sfi=model.sfi_from_ssn(90),
                         events={"xray": 2e-6, "protons": 0.5}, measured=[p for p, c in nc.items() if c["stations"]], step_minutes=30)
-    fc = model.apply_wspr(fc, model.wspr_nowcast(lat, lon, wspr["cells"]),
-                          datetime.fromisoformat(wspr["time"].replace("Z", "+00:00")))
+    merged = model.merge_spots([wspr, {"time": spots_file["time"], "cells": sc["rbn"]},
+                                {"time": spots_file["time"], "cells": sc["dxc"]}])
+    fc = model.apply_wspr(fc, model.wspr_nowcast(lat, lon, merged["cells"]),
+                          datetime.fromisoformat(merged["time"].replace("Z", "+00:00")))
     assert php["wspr"]["source"] == "hourly" and php["voacap"] is True
+    assert php["spots"]["time"] == merged["time"]
+    assert {k: v["from"] for k, v in php["spots"]["sources"].items()} == {"wspr": "hourly", "rbn": "hourly", "dxc": "hourly"}
+    assert php["spots"]["obs"] == json.loads(json.dumps(model.wspr_nowcast(lat, lon, merged["cells"])))
     assert abs(php["nowcast"]["nvis"]["factor"] - nc["nvis"]["factor"]) < 0.002
     assert len(php["hours"]) == 48 and php["step_minutes"] == 30
     for a, b in zip(fc, php["hours"]):
