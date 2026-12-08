@@ -37,13 +37,14 @@ def python(job: dict) -> dict:
         nc = model.nowcast_paths(job["lat"], job["lon"], start, job["stations"], job["sfi"], kp_at)
         corr = nc if job.get("full") else {k: v["factor"] for k, v in nc.items()}
         out["nc"] = nc
+    st = model.station_profile(job["station"].get("mode"), job["station"].get("power"), job["station"].get("gain")) if "station" in job else None
     vc = model.voacap_at(job["lat"], job["lon"], job["rows"]) if "rows" in job else None
     fc = model.forecast(job["lat"], job["lon"], start, job["hours"], job["sfi"], kp_at, correction=corr,
                         voacap=vc, voacap_sfi=job.get("vsfi"), events=job.get("events"),
                         measured=job.get("measured", []), step_minutes=job.get("step", 60),
-                        calibration=job.get("cal"), trace=job.get("trace", False))
+                        calibration=job.get("cal"), trace=job.get("trace", False), station=st)
     if "wspr" in job:
-        wn = model.wspr_nowcast(job["lat"], job["lon"], job["wspr"])
+        wn = model.wspr_nowcast(job["lat"], job["lon"], job["wspr"], st)
         fc = model.apply_wspr(fc, wn, datetime.fromisoformat(job["wspr_time"].replace("Z", "+00:00")))
         out["wn"] = wn
     out["fc"] = fc
@@ -279,6 +280,10 @@ def test_forecast_endpoint_matches_python(tmp_path):
             except OSError:
                 time.sleep(0.1)
         php = json.loads(body)
+        php_st = json.loads(urllib.request.urlopen(url + "&mode=ft8&power=10&gain=-3", timeout=10).read())
+        for bad in ("mode=rtty", "power=0", "power=abc", "gain=30"):
+            with pytest.raises(urllib.error.HTTPError):
+                urllib.request.urlopen(f"{url}&{bad}", timeout=10)
         with pytest.raises(urllib.error.HTTPError):
             urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/forecast.php?lat=95&lon=0", timeout=10)
     finally:
@@ -305,6 +310,20 @@ def test_forecast_endpoint_matches_python(tmp_path):
     assert php["calibration"] == {"generated_at": cal["generated_at"], "groups": cal["groups"]}
     for a, b in zip(fc, php["hours"]):
         assert a["time"] == b["time"] and a["kp"] == b["kp"]
+        for pid in a["paths"]:
+            assert a["paths"][pid]["bands"] == b["paths"][pid]["bands"], (a["time"], pid)
+
+    # Med egen stasjon (mode, power, gain).
+    st = model.station_profile("ft8", 10, -3)
+    assert php["station"] is None and php_st["station"] == json.loads(json.dumps(st))
+    fc = model.forecast(lat, lon, now, 48, 150.0, kp_at, nc,
+                        voacap=model.voacap_at(lat, lon, rows_), voacap_sfi=model.sfi_from_ssn(90),
+                        events={"xray": 2e-6, "protons": 0.5}, measured=[p for p, c in nc.items() if c["stations"]], step_minutes=30,
+                        calibration=cal, station=st)
+    wn = model.wspr_nowcast(lat, lon, merged["cells"], st)
+    fc = model.apply_wspr(fc, wn, datetime.fromisoformat(merged["time"].replace("Z", "+00:00")))
+    assert php_st["spots"]["obs"] == json.loads(json.dumps(wn))
+    for a, b in zip(fc, php_st["hours"]):
         for pid in a["paths"]:
             assert a["paths"][pid]["bands"] == b["paths"][pid]["bands"], (a["time"], pid)
 
