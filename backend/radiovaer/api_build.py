@@ -100,6 +100,9 @@ class Inputs:
         self.rows, self.meta = load_voacap_rows(data_dir)
         self.wspr = _read(data_dir / "wspr.json")
         self.spots_file = _read(data_dir / "spots.json")
+        # Kalibreringen mot spotter over tid, regnet ut på serveren (frontend/api/v1/lib/calib.php).
+        cal = _read(data_dir / "calib" / "calibration.json")
+        self.cal = cal if cal and cal.get("snr") else None
         ix = self.indices
         self.sfi = ix["sfi"]
         self.kp_at = kp_function(ix)
@@ -123,8 +126,8 @@ class Inputs:
         kw = {"step_minutes": self.step} if self.step != 60 else {}
         steps = model.forecast(
             lat, lon, self.now, HOURS * 60 // self.step, self.sfi, self.kp_at,
-            {p: c["factor"] for p, c in nc.items()}, voacap=vc, voacap_sfi=self.vsfi if vc else None,
-            events=self.events, measured=[p for p, c in nc.items() if c["stations"]], **kw)
+            nc, voacap=vc, voacap_sfi=self.vsfi if vc else None,
+            events=self.events, measured=[p for p, c in nc.items() if c["stations"]], calibration=self.cal, **kw)
         if self.use_wspr:
             obs = model.wspr_nowcast(lat, lon, self.spots["cells"])
             model.apply_wspr(steps, obs, datetime.fromisoformat(self.spots["time"].replace("Z", "+00:00")))
@@ -170,6 +173,8 @@ def forecast_doc(inp: Inputs, lat: float, lon: float, place: dict) -> dict:
             "wspr": inp.use_wspr,
             # Hvilke spotkilder justeringen bygger på (wspr, rbn, dxc).
             "spot_sources": inp.spot_sources if inp.use_wspr else [],
+            "calibration": {"generated_at": inp.cal.get("generated_at"), "groups": inp.cal.get("groups")}
+            if inp.cal and inp.meta else None,
         },
         "forecast": [_step(s) for s in steps],
     }

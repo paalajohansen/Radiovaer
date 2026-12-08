@@ -53,6 +53,11 @@ jobs:
         run: |
           php -v | head -1
           php -r 'require "lib/model.php"; require "lib/wspr.php"; $d = Radiovaer\wspr_fetch(time()); if (!$d || !$d["cells"]) { fwrite(STDERR, "ingen celler\n"); exit(1); } echo count($d["cells"]), " celler fra PHP\n";'
+      # Det samme for kalibreringen: grupper for én time med den ekte spørringen i calib.php.
+      - name: Hent en time med WSPR-grupper fra PHP (kalibreringen)
+        working-directory: frontend/api/v1
+        run: |
+          php -r 'require "lib/calib.php"; $h = intdiv(time(), 3600) * 3600 - 7200; $g = Radiovaer\calib_fetch($h); if (!$g) { fwrite(STDERR, "ingen grupper\n"); exit(1); } echo count($g), " grupper, f.eks. ", json_encode($g[0]), "\n";'
       # De andre spotkildene: RBN og DX-cluster via HamQTH (timesjobben) og PSKReporter for én rute (serveren).
       - name: Hent spotter fra RBN, DX-cluster og PSKReporter
         run: |

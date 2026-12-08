@@ -2,9 +2,10 @@
 
 Kjøres av GitHub Actions hver time før filene publiseres:
 
-    python -m radiovaer.static_build ../frontend/data
+    python -m radiovaer.static_build ../frontend/data [forrige ionosonde_history.json, sti eller URL]
 
-Skriver `indices.json` (NOAA SWPC), `ionosondes.json` (målt foF2) og
+Skriver `indices.json` (NOAA SWPC), `ionosondes.json` (målt foF2 med døgnprofil),
+`ionosonde_history.json` (målingene de siste døgnene, se ionosondes.py) og
 `wspr.json` (hvilke bånd som gikk siste time, fra WSPR-spotter) og
 `spots.json` (det samme fra Reverse Beacon Network og DX-cluster). Avslutter
 med feilkode hvis NOAA ikke svarte i det hele tatt, slik at publiseringen
@@ -19,10 +20,12 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
+
 from . import model
 from .es import fetch_es
 from .events import fetch_events
-from .ionosondes import fetch_stations
+from .ionosondes import fetch_export, fetch_raw, stations_with_profiles, update_history
 from .swpc import SwpcClient
 from . import spots as spotsrc
 from .wsprnow import fetch_wspr, summary
@@ -51,9 +54,50 @@ def _write(path: Path, data) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+def read_previous(src: str | None) -> dict | None:
+    """Forrige historikk fra en fil eller en URL; None hvis den ikke finnes eller er ødelagt."""
+    if not src:
+        return None
+    try:
+        if src.startswith("http"):
+            r = httpx.get(src, timeout=30, follow_redirects=True)
+            r.raise_for_status()
+            return r.json()
+        return json.loads(Path(src).read_text(encoding="utf-8"))
+    except Exception as e:  # noqa: BLE001 - da bygges historikken opp på nytt
+        print(f"Fant ikke forrige ionosondehistorikk ({src}): {e}", file=sys.stderr)
+        return None
+
+
+def ionosondes(out: Path, data: dict, prev_src: str | None) -> None:
+    from .validate import kp_function
+    now = datetime.now(timezone.utc)
+    prev = read_previous(prev_src)
+    try:
+        raw = fetch_raw()
+    except Exception as e:  # noqa: BLE001 - siden virker uten ionosondedata
+        print(f"Fikk ikke hentet ionosondedata: {e}", file=sys.stderr)
+        # Behold forrige historikk, så den ikke slettes på serveren ved neste opplasting.
+        if prev:
+            (out / "ionosonde_history.json").write_text(json.dumps(prev, separators=(",", ":")), encoding="utf-8")
+        return
+    hist = update_history(prev, raw, now, fetch_export())
+    (out / "ionosonde_history.json").write_text(json.dumps(hist, separators=(",", ":")), encoding="utf-8")
+    stations = stations_with_profiles(raw, hist, now, data["sfi"], kp_function(data))
+    _write(out / "ionosondes.json", {
+        "fetched_at": now.isoformat().replace("+00:00", "Z"),
+        "source": "GIRO/INGV via prop.kc2g.com",
+        "profile_days": model.PROFILE_DAYS,
+        "stations": stations,
+    })
+    n_prof = sum(1 for s in stations if s.get("profile"))
+    print(f"Skrev ionosondes.json: {len(stations)} ionosonder, {n_prof} med døgnprofil "
+          f"(historikk {'videreført' if prev else 'bygd på nytt'}, {len(hist['stations'])} ionosonder)")
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("Bruk: python -m radiovaer.static_build <datamappe>", file=sys.stderr)
+    if len(argv) not in (2, 3):
+        print("Bruk: python -m radiovaer.static_build <datamappe> [forrige ionosonde_history.json]", file=sys.stderr)
         return 2
     out = Path(argv[1])
     data = indices_json(SwpcClient())
@@ -66,15 +110,9 @@ def main(argv: list[str]) -> int:
           f"røntgen {data['xray'] and data['xray']['flux']}, protoner {data['protons'] and data['protons']['flux']}, "
           f"Es-celler {data['es'] and len(data['es']['cells'])}")
     try:
-        stations = fetch_stations()
-        _write(out / "ionosondes.json", {
-            "fetched_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-            "source": "GIRO/INGV via prop.kc2g.com",
-            "stations": stations,
-        })
-        print(f"Skrev ionosondes.json: {len(stations)} ionosonder")
+        ionosondes(out, data, argv[2] if len(argv) == 3 else None)
     except Exception as e:  # noqa: BLE001 - siden virker uten ionosondedata
-        print(f"Fikk ikke hentet ionosondedata: {e}", file=sys.stderr)
+        print(f"Fikk ikke laget ionosondes.json: {e}", file=sys.stderr)
     # Feiler WSPR, skrives ingen fil; publiseringen sletter da den gamle, så
     # siden aldri justerer etter spotter som er flere timer gamle.
     try:

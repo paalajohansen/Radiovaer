@@ -172,34 +172,74 @@ function control_points(float $lat, float $lon, string $pid): array
     return $pts;
 }
 
+// MUF(3000), døgnprofil og overgangen mellom dem; som i model.py.
+const M3000_REF = 3.2;
+const NOWCAST_KIND = ['nvis' => 'f', 'eu' => 'fu', 'dx' => 'u'];
+const PROFILE_SLOTS = 48;
+const PROFILE_TAU_H = 3.0;
+
+function log_limits(): array { return [log(0.5), log(1.8)]; }
+
+function station_ratio(array $st, float $modelled, string $kind): float
+{
+    $f = log($st['fof2'] / $modelled);
+    if ($kind === 'f' || empty($st['mufd'])) return $f;
+    $u = log($st['mufd'] / ($modelled * M3000_REF));
+    return $kind === 'u' ? $u : ($f + $u) / 2;
+}
+
+function profile_slot(float $t): int
+{
+    return intdiv((int)gmdate('G', (int)$t) * 60 + (int)gmdate('i', (int)$t) + 15, 30) % PROFILE_SLOTS;
+}
+
 function nowcast(float $lat, float $lon, float $now, array $stations, float $sfi, callable $kpAt,
-                 ?array $points = null, float $prior = 0.0): array
+                 ?array $points = null, float $prior = 0.0, string $kind = 'f'): array
 {
     $points = $points ?: [[$lat, $lon]];
     $num = $den = 0.0;
+    $pnum = array_fill(0, PROFILE_SLOTS, 0.0);
+    $pden = array_fill(0, PROFILE_SLOTS, 0.0);
     $used = [];
     foreach ($stations as $st) {
-        $t = parse_time($st['time']);
-        $ageH = ($now - $t) / 3600;
-        if (!isset($st['fof2']) || !($ageH >= -0.25 && $ageH <= NOWCAST_MAX_AGE_H)) continue;
         $dists = array_map(fn($p) => distance_km($p[0], $p[1], $st['lat'], $st['lon']), $points);
         $dmin = min($dists);
         if ($dmin > NOWCAST_MAX_KM) continue;
+        $ws = 0.0;
+        foreach ($dists as $d) if ($d <= NOWCAST_MAX_KM) $ws += 1 / (1 + ($d / 500) ** 2);
+        $prof = $st['profile'][$kind === 'u' ? 'u' : 'f'] ?? null;
+        $profF = $st['profile']['f'] ?? null;
+        if ($prof) {
+            for ($k = 0; $k < PROFILE_SLOTS; $k++) {
+                $v = $prof[$k];
+                if ($kind === 'fu' && $v !== null && $profF && $profF[$k] !== null) $v = ($v + $profF[$k]) / 2;
+                elseif ($kind !== 'f' && $v === null && $profF) $v = $profF[$k];
+                if ($v === null) continue;
+                $pnum[$k] += $ws * $v;
+                $pden[$k] += $ws;
+            }
+        }
+        $t = parse_time($st['time']);
+        $ageH = ($now - $t) / 3600;
+        if (!isset($st['fof2']) || !($ageH >= -0.25 && $ageH <= NOWCAST_MAX_AGE_H)) continue;
         $modelled = iono($st['lat'], $st['lon'], $t, $sfi, $kpAt($t))['fof2'];
         $q = (($st['cs'] ?? 50) / 100) * exp(-max(0.0, $ageH) / 2);
-        foreach ($dists as $d) {
-            if ($d > NOWCAST_MAX_KM) continue;
-            $w = $q / (1 + ($d / 500) ** 2);
-            $num += $w * log($st['fof2'] / $modelled);
-            $den += $w;
-        }
+        $num += $q * $ws * station_ratio($st, $modelled, $kind);
+        $den += $q * $ws;
         $used[$st['code']] = ['code' => $st['code'], 'name' => $st['name'], 'km' => (int)round($dmin),
             'fof2' => $st['fof2'], 'model' => round2($modelled), 'time' => $st['time']];
     }
-    if ($den == 0) return ['factor' => 1.0, 'stations' => []];
+    $profile = null;
+    if (max($pden) > 0) {
+        $profile = [];
+        for ($k = 0; $k < PROFILE_SLOTS; $k++) {
+            $profile[] = $pden[$k] > 0 ? round(clamp($pnum[$k] / ($pden[$k] + $prior), ...log_limits()), 3) : null;
+        }
+    }
+    if ($den == 0) return ['factor' => 1.0, 'stations' => [], 'profile' => $profile];
     $used = array_values($used);
     usort($used, fn($a, $b) => $a['km'] <=> $b['km']);
-    return ['factor' => round(clamp(exp($num / ($den + $prior)), 0.5, 1.8), 3), 'stations' => $used];
+    return ['factor' => round(clamp(exp($num / ($den + $prior)), 0.5, 1.8), 3), 'stations' => $used, 'profile' => $profile];
 }
 
 function nowcast_paths(float $lat, float $lon, float $now, array $stations, float $sfi, callable $kpAt): array
@@ -207,9 +247,21 @@ function nowcast_paths(float $lat, float $lon, float $now, array $stations, floa
     $out = [];
     foreach (array_keys(CONTROL_POINTS) as $pid) {
         $out[$pid] = nowcast($lat, $lon, $now, $stations, $sfi, $kpAt, control_points($lat, $lon, $pid),
-            $pid === 'nvis' ? 0.0 : NOWCAST_PRIOR);
+            $pid === 'nvis' ? 0.0 : NOWCAST_PRIOR, NOWCAST_KIND[$pid]);
     }
     return $out;
+}
+
+/** foF2-faktoren $ahead timer fram ved tidspunkt $t; se correction_at i model.py. */
+function correction_at($c, float $ahead, float $t): float
+{
+    if (!is_array($c)) return (float)$c ** exp(-$ahead / NOWCAST_TAU_H);
+    $f = (float)($c['factor'] ?? 1.0);
+    $p = !empty($c['profile']) ? $c['profile'][profile_slot($t)] : null;
+    if ($p === null) return $f ** exp(-$ahead / NOWCAST_TAU_H);
+    if (empty($c['stations'])) return exp($p);
+    $w = exp(-$ahead / PROFILE_TAU_H);
+    return exp($w * log($f) + (1 - $w) * $p);
 }
 
 // ---------- VOACAP-tabeller ----------
@@ -281,7 +333,10 @@ function voacap_hour(array $vp, float $t): array
     return ['muf' => [$vp['muf'][$h] + ($vp['muf'][$n] - $vp['muf'][$h]) * $f], 'snr' => [$snr]];
 }
 
-function voacap_path(array $vp, int $hour, float $ratio, array $simple, bool $aurora): array
+/** Se voacap_path i model.py. $offsets er [bånd => dB] fra kalibreringen; med $trace får svaret
+ * også 'snr' => [bånd => dB] før kalibreringen. */
+function voacap_path(array $vp, int $hour, float $ratio, array $simple, bool $aurora,
+                     ?array $offsets = null, bool $trace = false): array
 {
     $vb = voacap_bands();
     $order = array_keys($vb);
@@ -292,10 +347,13 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple, bool $au
     foreach ($snr as $k => $s) if ($s > $snr[$peak]) $peak = $k;
     $muf = $vp['muf'][$hour] * $ratio;
     $bands = $simple['bands'];
+    $cal = array_map(fn($k) => (float)($offsets[$vb[$k]['name']] ?? 0.0), $order);
+    $raw = [];
     foreach ($freqs as $k => $f) {
         $name = $vb[$order[$k]]['name'];
         $s = $k > $peak ? snr_at($freqs, $snr, max($freqs[$peak], $f / $ratio)) : $snr[$k];
-        $r = snr_rate($s);
+        $raw[$name] = round($s, 1);
+        $r = snr_rate($s + $cal[$k]);
         if ($f > $muf) $r = min($r, 1);
         if ($aurora && $k <= $peak) $r = min($r, $simple['bands'][$name]['rating']);
         $bands[$name] = ['rating' => $r, 'es' => false];
@@ -309,6 +367,11 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple, bool $au
         }
     }
     $good = SNR_LEVELS[0];
+    if (count(array_filter($cal, fn($c) => $c != 0.0)) > 0) {
+        foreach ($snr as $k => $x) $snr[$k] = $x + $cal[$k];
+        $peak = 0;
+        foreach ($snr as $k => $s) if ($s > $snr[$peak]) $peak = $k;
+    }
     if ($snr[$peak] < $good) {
         $luf = $muf;
     } elseif ($snr[0] >= $good) {
@@ -319,7 +382,33 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple, bool $au
         $w = ($good - $snr[$k - 1]) / ($snr[$k] - $snr[$k - 1]);
         $luf = $freqs[$k - 1] * ($freqs[$k] / $freqs[$k - 1]) ** $w;
     }
-    return ['muf' => round2($muf), 'luf' => round2(min($luf, $muf)), 'bands' => $bands];
+    $out = ['muf' => round2($muf), 'luf' => round2(min($luf, $muf)), 'bands' => $bands];
+    if ($trace) $out['snr'] = $raw;
+    return $out;
+}
+
+// ---------- Kalibrering mot WSPR over tid (som calibration_offsets i model.py) ----------
+const CALIB_BLOCK_H = 3;
+const CALIB_ZONES = [40.0, 55.0];
+const CALIB_KP_SPLIT = 4.0;
+
+function calibration_cell(float $lat, float $lon, float $t, float $kp): array
+{
+    $solar = fmod(fmod((int)gmdate('G', (int)$t) + (int)gmdate('i', (int)$t) / 60 + $lon / 15, 24) + 24, 24);
+    $gm = abs(geomag_lat($lat, $lon));
+    $zone = count(array_filter(CALIB_ZONES, fn($z) => $gm >= $z));
+    return [((int)floor($solar / CALIB_BLOCK_H)) % intdiv(24, CALIB_BLOCK_H), $zone, $kp >= CALIB_KP_SPLIT ? 1 : 0];
+}
+
+function calibration_offsets(?array $cal, float $lat, float $lon, float $t, float $kp): array
+{
+    if (!$cal || empty($cal['snr'])) return [];
+    [$b, $z, $k] = calibration_cell($lat, $lon, $t, $kp);
+    $out = [];
+    foreach ($cal['snr'] as $pid => $bands) {
+        foreach ($bands as $band => $v) $out[$pid][$band] = (float)$v[$b][$z][$k];
+    }
+    return $out;
 }
 
 // ---------- Solutbrudd, protonhendelser og fersk Kp ----------
@@ -425,16 +514,17 @@ function apply_grayline(array $pd, bool $aurora): array
 }
 
 /** Prognose i steg på $stepMinutes (60 eller 30); se forecast() i model.py. $hours er antall steg.
- * $correction er tall eller [avstand => faktor]. */
+ * $correction er tall eller [avstand => faktor eller svaret fra nowcast()]. */
 function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, callable $kpAt,
                   $correction = 1.0, ?array $voacap = null, ?float $voacapSfi = null, ?array $events = null,
-                  array $measured = [], int $stepMinutes = 60): array
+                  array $measured = [], int $stepMinutes = 60, ?array $calibration = null,
+                  bool $trace = false): array
 {
     $step = $stepMinutes * 60;
     $start = floor($start / $step) * $step;
     $out = [];
     $anchor = [];
-    $corr = fn(string $pid): float => is_array($correction) ? (float)$correction[$pid] : (float)$correction;
+    $corr = fn(string $pid) => is_array($correction) && array_key_exists($pid, $correction) ? $correction[$pid] : $correction;
     for ($i = 0; $i < $hours; $i++) {
         $t = $start + $i * $step;
         $ahead = $i * $stepMinutes / 60;
@@ -442,10 +532,11 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
         $raw = iono($lat, $lon, $t, $sfi, $kp);
         $decay = exp(-$ahead / NOWCAST_TAU_H);
         $gl = grayline($lat, $lon, $t);
+        $offs = $voacap ? calibration_offsets($calibration, $lat, $lon, $t, $kp) : [];
         $paths = [];
         foreach (PATHS as $p) {
             $io = $raw;
-            $io['fof2'] = $raw['fof2'] * $corr($p['id']) ** $decay;
+            $io['fof2'] = $raw['fof2'] * correction_at($corr($p['id']), $ahead, $t);
             [$muf, $luf] = path_freqs($io, $p);
             $bands = [];
             foreach (BANDS as $b) $bands[$b['name']] = ['rating' => rate($b['mhz'], $muf, $luf), 'es' => false];
@@ -460,7 +551,7 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
                     }
                     $ratio *= $anchor[$p['id']] ** $decay;
                 }
-                $pd = voacap_path($vp, 0, $ratio, $pd, $io['aurora'] > 0);
+                $pd = voacap_path($vp, 0, $ratio, $pd, $io['aurora'] > 0, $offs[$p['id']] ?? null, $trace);
                 if (isset($anchor[$p['id']]) && $decay >= ANCHOR_CLOSED_MIN) {
                     foreach (BANDS as $b) if ($b['mhz'] > $pd['muf']) $pd['bands'][$b['name']] = ['rating' => 0, 'es' => false];
                 }
@@ -485,7 +576,7 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
             }
             $paths[$p['id']] = $pd;
         }
-        $out[] = ['time' => iso($t), 'kp' => $kp, 'fof2' => round2($raw['fof2'] * $corr('nvis') ** $decay),
+        $out[] = ['time' => iso($t), 'kp' => $kp, 'fof2' => round2($raw['fof2'] * correction_at($corr('nvis'), $ahead, $t)),
             'sun_cos' => round($raw['sun_cos'], 3), 'grayline' => $gl, 'paths' => $paths];
     }
     return $out;

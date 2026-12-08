@@ -19,9 +19,15 @@ Europa og DX.
 - **Solutbrudd og protonhendelser**: røntgen- og protonfluks fra GOES (NOAA SWPC)
   gir ekstra D-lagsdempning på dagsiden og over polkalotten (`backend/radiovaer/events.py`
   og `dlayer_k` i modellen). Kp for inneværende time er estimert fra minuttdata.
-- **Ionosonder**: målt foF2 (GIRO/INGV via prop.kc2g.com) der signalet reflekteres,
-  midt på hvert hopp for hver avstand (`nowcast_paths`), justerer
-  prognosen nå, og justeringen klinger av de neste timene.
+- **Ionosonder**: målt foF2 og MUF(3000) (GIRO/INGV via prop.kc2g.com) der signalet
+  reflekteres, midt på hvert hopp for hver avstand (`nowcast_paths`), justerer
+  prognosen nå: foF2 på kort hold, MUF(3000) for DX og snittet for Europa. De neste
+  timene går justeringen over mot en døgnprofil: hvor mye modellen har bommet til samme
+  UTC-halvtime de siste fem døgnene (`correction_at`, historikken i
+  `ionosondes.py`). Serveren (`api/v1/lib/ionosonde.php`) henter ferske målinger hvert
+  5. minutt. Tilbakeprøving 10.11.–8.12.2026 (6 europeiske ionosonder, hver spådd fra
+  de andre): feilen i foF2 falt fra 36 % (ren modell) til 24 % nå og 26–28 % 3–24 timer
+  fram (før: 32–36 %).
 - **Sporadisk E nå** (`backend/radiovaer/es.py`): WSPR-spotter på 12–6 m mellom
   700 og 2300 km siste time (wspr.live), samlet etter midtpunkt. Der et midtpunkt
   ligger nær et refleksjonspunkt for Europa-avstanden, åpner modellen båndet i et

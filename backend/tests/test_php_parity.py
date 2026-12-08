@@ -1,6 +1,7 @@
 """Sjekker at modellen i PHP (frontend/api/v1/lib/model.php) regner likt som Python-modellen."""
 
 import json
+import math
 import shutil
 import subprocess
 from datetime import datetime, timezone
@@ -34,12 +35,13 @@ def python(job: dict) -> dict:
     corr = job.get("corr", 1.0)
     if "stations" in job:
         nc = model.nowcast_paths(job["lat"], job["lon"], start, job["stations"], job["sfi"], kp_at)
-        corr = {k: v["factor"] for k, v in nc.items()}
+        corr = nc if job.get("full") else {k: v["factor"] for k, v in nc.items()}
         out["nc"] = nc
     vc = model.voacap_at(job["lat"], job["lon"], job["rows"]) if "rows" in job else None
     fc = model.forecast(job["lat"], job["lon"], start, job["hours"], job["sfi"], kp_at, correction=corr,
                         voacap=vc, voacap_sfi=job.get("vsfi"), events=job.get("events"),
-                        measured=job.get("measured", []), step_minutes=job.get("step", 60))
+                        measured=job.get("measured", []), step_minutes=job.get("step", 60),
+                        calibration=job.get("cal"), trace=job.get("trace", False))
     if "wspr" in job:
         wn = model.wspr_nowcast(job["lat"], job["lon"], job["wspr"])
         fc = model.apply_wspr(fc, wn, datetime.fromisoformat(job["wspr_time"].replace("Z", "+00:00")))
@@ -54,6 +56,11 @@ def compare(job: dict) -> None:
         for pid in py["nc"]:
             assert abs(php["nc"][pid]["factor"] - py["nc"][pid]["factor"]) < 0.0015, pid
             assert [s["code"] for s in php["nc"][pid]["stations"]] == [s["code"] for s in py["nc"][pid]["stations"]]
+            pp, pq = py["nc"][pid]["profile"], php["nc"][pid]["profile"]
+            assert (pp is None) == (pq is None), pid
+            if pp:
+                assert [x is None for x in pp] == [x is None for x in pq]
+                assert all(abs(x - y) < 0.0015 for x, y in zip(pp, pq) if x is not None), pid
     if "wn" in py:
         assert php["wn"] == json.loads(json.dumps(py["wn"]))
     assert len(py["fc"]) == len(php["fc"])
@@ -66,9 +73,26 @@ def compare(job: dict) -> None:
             assert abs(pa["muf"] - pb["muf"]) < 0.02 and abs(pa["luf"] - pb["luf"]) < 0.02, (a["time"], pid)
             assert pa["bands"] == pb["bands"], (job["lat"], job["lon"], a["time"], pid)
             assert pa.get("grayline") == pb.get("grayline"), (a["time"], pid)
+            if "snr" in pa:
+                assert pa["snr"].keys() == pb["snr"].keys()
+                assert all(abs(pa["snr"][k] - pb["snr"][k]) < 0.11 for k in pa["snr"]), (a["time"], pid)
 
 
 ROWS = None
+NBLOCK = 24 // model.CALIB_BLOCK_H
+
+
+def make_cal(scale: float = 1.0) -> dict:
+    """En kalibrering med ulike tall i hver celle, så feil oppslag synes."""
+    snr = {}
+    for pi, pid in enumerate(("nvis", "eu", "dx")):
+        snr[pid] = {}
+        for bi, b in enumerate(model.VOACAP_BANDS):
+            snr[pid][b.name] = [[[round(scale * (((pi * 7 + bi * 3 + blk * 5 + z * 2 + k) % 21) - 10), 1)
+                                  for k in range(2)] for z in range(3)] for blk in range(NBLOCK)]
+    return {"version": 1, "generated_at": "2026-12-08T03:30:00Z", "groups": 1234, "snr": snr}
+
+
 
 
 def rows():
@@ -114,6 +138,30 @@ def test_ionosonde_nowcast(lat, lon):
     ]
     compare({"lat": lat, "lon": lon, "start": _iso(now), "hours": 12, "sfi": 145, "kp": 2,
              "stations": stations, "rows": rows(), "vsfi": 140, "measured": ["nvis"]})
+
+
+def profiled_stations(now):
+    """Ionosonder med MUF(3000) og døgnprofil (noen halvtimer mangler), én uten fersk måling."""
+    st = parse_stations(json.loads((FX / "kc2g_stations.json").read_text()), now)
+    st += [
+        {"code": "X1", "name": "X1", "lat": 50.0, "lon": 4.6, "cs": 80, "time": "2026-10-11T04:45:00Z", "fof2": 5.1,
+         "mufd": 17.0},
+        {"code": "X3", "name": "X3", "lat": 61.0, "lon": 25.0, "cs": 90, "time": "2026-10-09T04:45:00Z", "fof2": 4.0},
+    ]
+    for i, s in enumerate(st):
+        s["profile"] = {
+            "f": [None if (k + i) % 7 == 0 else round(0.3 * math.sin(k / 7 + i), 3) for k in range(48)],
+            "u": None if i == 1 else [None if (k + i) % 5 == 0 else round(0.2 * math.cos(k / 5 + i), 3) for k in range(48)],
+        }
+    return st
+
+
+@pytest.mark.parametrize("lat,lon", [(59.91, 10.75), (69.65, 18.96), (52.52, 13.4)])
+@pytest.mark.parametrize("step", [60, 30])
+def test_ionosonde_profile_and_muf3000(lat, lon, step):
+    now = datetime(2026, 10, 11, 5, 10, tzinfo=timezone.utc)
+    compare({"lat": lat, "lon": lon, "start": _iso(now), "hours": 30, "sfi": 145, "kp": 2, "full": True,
+             "stations": profiled_stations(now), "rows": rows(), "vsfi": 140, "measured": ["nvis"], "step": step})
 
 
 @pytest.mark.parametrize("lat,lon", [(59.9, 10.7), (57.5, 15.0), (40.4, -3.7)])
@@ -187,7 +235,8 @@ def test_forecast_endpoint_matches_python(tmp_path):
                "xray": {"flux": 2e-6}, "protons": {"flux": 0.5}, "es": None}
     (data / "indices.json").write_text(json.dumps(indices))
     stations = [{"code": "JR055", "name": "Juliusruh", "lat": 54.6, "lon": 13.4, "cs": 90,
-                 "time": _iso(now - timedelta(minutes=20)), "fof2": 4.1}]
+                 "time": _iso(now - timedelta(minutes=20)), "fof2": 4.1, "mufd": 13.0,
+                 "profile": {"f": [round(0.2 * math.sin(k / 8), 3) for k in range(48)], "u": None}}]
     (data / "ionosondes.json").write_text(json.dumps({"stations": stations}))
     wspr = {"time": _iso(now - timedelta(minutes=10)), "window_min": 60, "cells": wspr_cells()}
     (data / "wspr.json").write_text(json.dumps(wspr))
@@ -198,6 +247,9 @@ def test_forecast_endpoint_matches_python(tmp_path):
                               "dxc": {"time": _iso(now - timedelta(minutes=20)), "window_min": 60, "cells": len(sc["dxc"])}},
                   "cells": sc["rbn"] + sc["dxc"]}
     (data / "spots.json").write_text(json.dumps(spots_file))
+    cal = make_cal()
+    (data / "calib").mkdir()
+    (data / "calib" / "calibration.json").write_text(json.dumps(cal))
 
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -223,20 +275,58 @@ def test_forecast_endpoint_matches_python(tmp_path):
     kp_at = validate.kp_function(indices)
     nc = model.nowcast_paths(lat, lon, now, stations, 150.0, kp_at)
     rows_ = [json.loads((FX / f"voacap_lat{x}.json").read_text()) for x in (55, 60)]
-    fc = model.forecast(lat, lon, now, 48, 150.0, kp_at, {p: c["factor"] for p, c in nc.items()},
+    fc = model.forecast(lat, lon, now, 48, 150.0, kp_at, nc,
                         voacap=model.voacap_at(lat, lon, rows_), voacap_sfi=model.sfi_from_ssn(90),
-                        events={"xray": 2e-6, "protons": 0.5}, measured=[p for p, c in nc.items() if c["stations"]], step_minutes=30)
+                        events={"xray": 2e-6, "protons": 0.5}, measured=[p for p, c in nc.items() if c["stations"]], step_minutes=30,
+                        calibration=cal)
     merged = model.merge_spots([wspr, {"time": spots_file["time"], "cells": sc["rbn"]},
                                 {"time": spots_file["time"], "cells": sc["dxc"]}])
     fc = model.apply_wspr(fc, model.wspr_nowcast(lat, lon, merged["cells"]),
                           datetime.fromisoformat(merged["time"].replace("Z", "+00:00")))
-    assert php["wspr"]["source"] == "hourly" and php["voacap"] is True
+    assert php["wspr"]["source"] == "hourly" and php["voacap"] is True and php["ionosondes"]["source"] == "hourly"
     assert php["spots"]["time"] == merged["time"]
     assert {k: v["from"] for k, v in php["spots"]["sources"].items()} == {"wspr": "hourly", "rbn": "hourly", "dxc": "hourly"}
     assert php["spots"]["obs"] == json.loads(json.dumps(model.wspr_nowcast(lat, lon, merged["cells"])))
     assert abs(php["nowcast"]["nvis"]["factor"] - nc["nvis"]["factor"]) < 0.002
     assert len(php["hours"]) == 48 and php["step_minutes"] == 30
+    assert php["calibration"] == {"generated_at": cal["generated_at"], "groups": cal["groups"]}
     for a, b in zip(fc, php["hours"]):
         assert a["time"] == b["time"] and a["kp"] == b["kp"]
         for pid in a["paths"]:
             assert a["paths"][pid]["bands"] == b["paths"][pid]["bands"], (a["time"], pid)
+
+
+def test_live_ionosondes_merge_with_hourly_profiles(tmp_path):
+    """lib/ionosonde.php: ferske målinger fra KC2G (her lagt i cachen) erstatter timesjobbens,
+    men døgnprofilen fra timesjobben beholdes."""
+    import os
+
+    lib = Path(__file__).resolve().parents[2] / "frontend" / "api" / "v1" / "lib"
+    data = tmp_path / "data"
+    data.mkdir()
+    prof = {"f": [0.1] * 48, "u": None}
+    (data / "ionosondes.json").write_text(json.dumps({"fetched_at": "x", "stations": [
+        {"code": "JR055", "name": "Juliusruh", "lat": 54.6, "lon": 13.4, "cs": 90,
+         "time": "2026-12-08T19:00:00Z", "fof2": 3.0, "profile": prof}]}))
+    raw = json.loads((FX / "kc2g_stations.json").read_text())
+    for r in raw:
+        if r["station"]["code"] == "JR055":
+            r["time"] = "2026-12-08T19:55:00"
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    script = f"""
+require {json.dumps(str(lib / 'model.php'))};
+require {json.dumps(str(lib / 'ionosonde.php'))};
+$p = Radiovaer\\iono_parse(json_decode({json.dumps(json.dumps(raw))}, true));
+$f = sys_get_temp_dir() . '/radiovaer-iono-' . md5({json.dumps(str(lib))}) . '.json';
+file_put_contents($f, json_encode(['fetched' => time(), 'stations' => $p]));
+echo json_encode(Radiovaer\\ionosonde_stations({json.dumps(str(data))}));
+"""
+    res = subprocess.run(["php", "-r", script], capture_output=True, text=True, check=True,
+                         env={**os.environ, "TMPDIR": str(tmp)})
+    stations, src, _t = json.loads(res.stdout)
+    assert src == "cache"
+    by = {s["code"]: s for s in stations}
+    assert by["JR055"]["time"] == "2026-12-08T19:55:00Z" and by["JR055"]["profile"] == prof
+    assert by["JR055"]["mufd"] is not None
+    assert "TR169" in by and "profile" not in by["TR169"]
