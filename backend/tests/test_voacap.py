@@ -133,3 +133,32 @@ def test_compute_row_with_real_voacapl(tmp_path):  # pragma: no cover - kjøres 
     row = voacap.compute_row(itshfbc, 60, 2026, 10, 90)
     assert len(row["points"]) == len(voacap.LONS)
     assert set(row["points"][0]["paths"]) == set(voacap.DIRECTIONS)
+    # Med retningstabeller: én oppføring per avstand, én rad per retning, polare stier svakere.
+    full = voacap.compute_row(itshfbc, 60, 2026, 10, 90, targets=True)
+    pt = full["points"][1]
+    assert pt["paths"] == row["points"][1]["paths"]
+    assert [s["km"] for s in pt["targets"]] == [km for km, _ in voacap.TARGET_SETS]
+    dx = pt["targets"][2]
+    assert len(dx["muf"]) == len(dx["az"]) == 16 and len(dx["snr"][0][12]) == len(voacap.BANDS)
+
+
+def test_build_writes_one_direction_file_per_grid_point(tmp_path, monkeypatch):
+    def fake_row(_itshfbc, lat, _y, _m, _ssn, _v="voacapl", targets=False):
+        circ = {"muf": [10.0] * 24, "snr": [[20] * len(voacap.BANDS)] * 24}
+        pts = []
+        for lon in voacap.LONS:
+            pt = {"lon": lon, "paths": {pid: circ for pid in voacap.DIRECTIONS}}
+            if targets:
+                pt["targets"] = [voacap.target_set([circ] * len(azs), km, azs) for km, azs in voacap.TARGET_SETS]
+            pts.append(pt)
+        return {"lat": lat, "points": pts}
+
+    monkeypatch.setattr(voacap, "compute_row", fake_row)
+    meta = voacap.build(Path("."), tmp_path, 90, datetime(2026, 12, 1, tzinfo=timezone.utc), workers=2)
+    assert meta["targets"]["file"] == "dir/{lat}_{lon}.json"
+    files = list((tmp_path / "dir").glob("*.json"))
+    assert len(files) == len(voacap.LATS) * len(voacap.LONS)
+    d = json.loads((tmp_path / voacap.target_file(60, -180)).read_text())
+    assert d["lat"] == 60 and d["lon"] == -180 and [s["km"] for s in d["sets"]] == [1300, 3500, 6500, 12000]
+    row = json.loads((tmp_path / "lat60.json").read_text())
+    assert "targets" not in row["points"][0]

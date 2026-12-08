@@ -206,7 +206,18 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
     <p>Timesjobben henter RBN og DX-cluster for hele verden, så også de statiske API-filene og nettleseren bruker dem. PSKReporter hentes bare av serveren for stedet du ser på. Hvilke kilder som er med for ditt sted, står under «Rådata for denne timen».</p>
   </section>
 
-  <!-- LEDIG: retningsprognose. Erstatt denne kommentaren med <section class="topic" id="retning">. -->
+  <section class="topic" id="retning">
+    <h2>Prognose mot et mål</h2>
+    <p>Avstandsklassene (nær, Europa og DX) er snitt over mange retninger. Velger du et mål på hovedsiden, for eksempel USA, Japan eller Australia, regnes prognosen i stedet langs storsirkelen dit, fra ditt sted til målet. Da teller det om stien går over polen, gjennom nordlyssonen eller langs dagsiden.</p>
+    <h3>VOACAP for retningen</h3>
+    <p>For hvert rutepunkt regnes VOACAP også per retning i fire avstander: 1300 og 3500 km i 8 retninger, og 6500 og 12 000 km i 16 retninger (hver 22,5°). Prognosen mot målet leses av i retningen og avstanden til målet, lineært mellom retningene og logaritmisk mellom avstandene, og interpoleres mellom de fire rutepunktene rundt deg. Under 1300 km brukes 1300 km med lavere MUF for det brattere hoppet. Over 12 000 km beholdes MUF, og signalet dempes med det ekstra spredningstapet (<code>20·log10(avstand / 12 000)</code> dB).</p>
+    <h3>Stien i den enkle modellen</h3>
+    <p>Stien deles i like lange hopp på høyst 4000 km. MUF styres av punktene der signalet reflekteres: midtveis på stier opp til 4000 km, ellers 2000 km inn fra hver ende (samme metode som VOACAP). Det punktet med lavest foF2 bestemmer, og MUF er foF2 der ganget med en faktor for hopplengden (1,05 rett opp, 2,7 ved 1300 km og 3,2 fra 3250 km). foF2 i det punktet sammenlignet med en rolig dag flytter MUF-siden av VOACAP-kurven, på samme måte som for avstandsklassene.</p>
+    <p>LUF følger dagslyset der hoppene krysser D-laget, og <a href="#solutbrudd">solutbrudd og protoner</a> gir ekstra dempning i hvert hopp: tre passeringer av D-laget per hopp. Nordlyssonen sjekkes langs hele banen, hver 500. km. Ligger et punkt i den under geomagnetisk uro, blir de lave båndene ikke bedre enn den enkle modellen sier, og LUF heves.</p>
+    <h3>Målinger og gråsone</h3>
+    <p><a href="#ionosonder">Ionosonder</a> inntil 2000 km fra punktene som styrer MUF, brukes til å justere foF2 for stien. <a href="#es">Sporadisk E</a> regnes bare for stier med ett hopp på 500–2500 km, ved midtpunktet. <a href="#graasone">Gråsone</a> hever 160–40 m når terminatoren passerer den ene enden mens den andre er i mørke eller også i gråsonen, for eksempel soloppgang hos deg og solnedgang hos målet.</p>
+    <p>Korreksjonen etter <a href="#wspr">WSPR-spotter</a> gjelder avstandsklassene og ikke målet, siden spottene rundt deg ikke sier hvilken retning de gikk. Er målet nærmere enn 400 km, er prognosen den samme som for nær-avstanden.</p>
+  </section>
 
   <section class="topic" id="graasone">
     <h2>Gråsone-forsterkning</h2>

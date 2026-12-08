@@ -853,3 +853,272 @@ def merge_spots(sets: list) -> dict | None:
     oldest = min(t for t, _ in keep)
     return {"time": oldest.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
             "cells": [c for _, s in keep for c in s["cells"]]}
+
+
+# ---------- Prognose mot et valgt mål ----------
+
+# Kortere enn dette er målet «nær», og prognosen er den samme som for nær-avstanden.
+TARGET_NVIS_KM = 400.0
+# Lengste hopp i F2-laget; lengre stier deles i like lange hopp.
+TARGET_HOP_KM = 4000.0
+# Stier opp til så lange reflekteres midtveis; lengre stier styres av to punkter
+# så langt inn fra hver ende (CCIR-metoden VOACAP også bruker).
+TARGET_CP_SINGLE_KM = 4000.0
+TARGET_CP_END_KM = 2000.0
+# MUF-faktor (MUF = foF2 × M) etter hopplengde, lineært mellom punktene. Samme
+# verdier som avstandsklassene: nær 1,05, Europa (1300 km) 2,7 og DX 3,2.
+TARGET_M = [(0.0, 1.05), (1300.0, 2.7), (3250.0, 3.2), (4000.0, 3.2)]
+# Hvor mange ganger signalet går gjennom D-laget per hopp (skrått innfall).
+TARGET_PASSES_PER_HOP = 3.0
+# Sporadisk E kan bære ett hopp på denne avstanden.
+TARGET_ES_KM = (500.0, 2500.0)
+
+
+def bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Retning (grader fra nord) langs storsirkelen fra punkt 1 mot punkt 2."""
+    p1, p2, dl = lat1 * RAD, lat2 * RAD, (lon2 - lon1) * RAD
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.atan2(y, x) / RAD + 360) % 360
+
+
+def _interp(table: list[tuple[float, float]], x: float) -> float:
+    if x <= table[0][0]:
+        return table[0][1]
+    for (x0, y0), (x1, y1) in zip(table, table[1:]):
+        if x <= x1:
+            return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    return table[-1][1]
+
+
+def target_class(km: float) -> str:
+    """Avstandsklassen som passer til en stilengde (for LUF, Es og dempning)."""
+    return "nvis" if km < TARGET_NVIS_KM else "eu" if km <= 2500 else "dx"
+
+
+def target_path(lat: float, lon: float, tlat: float, tlon: float) -> dict:
+    """Geometrien mot målet: avstand, retning, hopp og punktene som styrer MUF.
+
+    `points` er refleksjonspunktene som bestemmer MUF (ett midtveis på stier opp
+    til 4000 km, ellers 2000 km inn fra hver ende), `hops` midtpunktet på hvert hopp
+    (der D-laget krysses og dempningen regnes) og `samples` hele banen med høyst
+    500 km mellomrom (for nordlyssonen).
+    """
+    km = distance_km(lat, lon, tlat, tlon)
+    az = bearing(lat, lon, tlat, tlon)
+    n = max(1, math.ceil(km / TARGET_HOP_KM))
+    hop = km / n
+    if km <= TARGET_CP_SINGLE_KM:
+        points = [destination(lat, lon, az, km / 2)]
+    else:
+        points = [destination(lat, lon, az, TARGET_CP_END_KM), destination(lat, lon, az, km - TARGET_CP_END_KM)]
+    hops = [destination(lat, lon, az, hop * (i + 0.5)) for i in range(n)]
+    m = max(1, math.ceil(km / 500))
+    samples = [destination(lat, lon, az, km * i / m) for i in range(m + 1)]
+    return {"lat": tlat, "lon": tlon, "km": round(km), "az": round(az, 1), "hops": n,
+            "hop_km": round(hop), "m": round(_interp(TARGET_M, hop), 3), "class": target_class(km),
+            "points": [[round(a, 3), round(b, 3)] for a, b in points],
+            "hop_points": [[round(a, 3), round(b, 3)] for a, b in hops],
+            "samples": [[round(a, 3), round(b, 3)] for a, b in samples]}
+
+
+def _target_corner(c: dict, az: float, km: float) -> dict:
+    """VOACAP for retning `az` og avstand `km` fra ett rutepunkt (lineært i retning, log i avstand)."""
+    def at_az(s: dict) -> dict:
+        n = len(s["az"])
+        x = (az % 360) / (360 / n)
+        i = int(math.floor(x)) % n
+        f = x - math.floor(x)
+        j = (i + 1) % n
+        return {"muf": [a + (b - a) * f for a, b in zip(s["muf"][i], s["muf"][j])],
+                "snr": [[a + (b - a) * f for a, b in zip(ra, rb)] for ra, rb in zip(s["snr"][i], s["snr"][j])]}
+
+    sets = c["sets"]
+    if km <= sets[0]["km"]:
+        # Kortere enn første avstand: lavere MUF (brattere hopp), samme SNR.
+        v = at_az(sets[0])
+        k = _interp(TARGET_M, km) / _interp(TARGET_M, sets[0]["km"])
+        return {"muf": [x * k for x in v["muf"]], "snr": v["snr"]}
+    if km >= sets[-1]["km"]:
+        # Lengre enn siste avstand: samme MUF, mer spredningstap.
+        v = at_az(sets[-1])
+        loss = 20 * math.log10(km / sets[-1]["km"])
+        return {"muf": v["muf"], "snr": [[x - loss for x in row] for row in v["snr"]]}
+    k = next(k for k in range(1, len(sets)) if km <= sets[k]["km"])
+    a, b = at_az(sets[k - 1]), at_az(sets[k])
+    f = math.log(km / sets[k - 1]["km"]) / math.log(sets[k]["km"] / sets[k - 1]["km"])
+    return _mix({"t": a}, {"t": b}, f)["t"]
+
+
+def target_corners(lat: float, lon: float, lats: list[int], lons: list[int]) -> list[tuple[int, int]]:
+    """De fire rutepunktene rundt stedet (færre ved kanten av rutenettet)."""
+    lo, hi = lats[0], lats[-1]
+    for la in lats:
+        if la <= lat:
+            lo = la
+    for la in reversed(lats):
+        if la >= lat:
+            hi = la
+    if lat < lats[0]:
+        hi = lo
+    if lat > lats[-1]:
+        lo = hi
+    step = lons[1] - lons[0]
+    x = (lon - lons[0]) % 360
+    i = int(math.floor(x / step)) % len(lons)
+    j = (i + 1) % len(lons)
+    out = []
+    for la in ([lo] if lo == hi else [lo, hi]):
+        out += [(la, lons[i]), (la, lons[j])]
+    return out
+
+
+def voacap_target(lat: float, lon: float, corners: list[dict], az: float, km: float) -> dict:
+    """VOACAP-tabellen mot målet: {"muf": [24], "snr": [24][bånd]}.
+
+    `corners` er retningsfilene (`voacap.target_file`) for rutepunktene rundt
+    stedet, som `target_corners` gir dem. Hvert punkt leses av i retning og
+    avstand, og så interpoleres det mellom punktene som i `voacap_at`.
+    """
+    vals = {(c["lat"], c["lon"]): _target_corner(c, az, km) for c in corners}
+    lats = sorted({c["lat"] for c in corners})
+    rows = []
+    for la in lats:
+        pts = sorted((c for c in corners if c["lat"] == la), key=lambda c: c["lon"])
+        if len(pts) == 1:
+            rows.append(vals[(la, pts[0]["lon"])])
+            continue
+        a, b = pts
+        if (b["lon"] - a["lon"]) % 360 > 180:  # over datolinja: b ligger vest for a
+            a, b = b, a
+        step = (b["lon"] - a["lon"]) % 360
+        f = ((lon - a["lon"]) % 360) / step
+        rows.append(_mix({"t": vals[(la, a["lon"])]}, {"t": vals[(la, b["lon"])]}, _clamp(f, 0, 1))["t"])
+    if len(rows) == 1:
+        return rows[0]
+    f = _clamp((lat - lats[0]) / (lats[1] - lats[0]), 0, 1)
+    return _mix({"t": rows[0]}, {"t": rows[1]}, f)["t"]
+
+
+def nowcast_target(lat: float, lon: float, now: datetime, stations: list[dict], sfi: float,
+                   kp_at: Callable[[datetime], float], path: dict) -> dict:
+    """Ionosondejustering regnet der signalet mot målet reflekteres."""
+    pts = [tuple(p) for p in path["points"]]
+    return nowcast(lat, lon, now, stations, sfi, kp_at, pts, NOWCAST_PRIOR, NOWCAST_KIND[path["class"]])
+
+
+def add_target(
+    hours: list[dict],
+    lat: float,
+    lon: float,
+    path: dict,
+    sfi: float,
+    kp_at: Callable[[datetime], float],
+    correction: float | dict = 1.0,
+    vtarget: dict | None = None,
+    voacap_sfi: float | None = None,
+    events: dict | None = None,
+    calibration: dict | None = None,
+) -> list[dict]:
+    """Legger prognosen mot målet inn som `paths["target"]` i hvert steg av `forecast`.
+
+    `path` er fra `target_path`. Den enkle modellen regnes langs banen: MUF er
+    den laveste av foF2 × M i punktene som styrer stien, LUF følger dagslyset der
+    hoppene krysser D-laget og nordlyssonen langs hele banen. `correction` er
+    foF2-faktoren (eller hele svaret) fra `nowcast_target`, og den går over i
+    døgnprofilen som i `forecast` (`correction_at`). `calibration` er kalibreringen
+    mot spotter; avstandsklassen stien ligner mest, bestemmer hvilken som brukes.
+    `vtarget` er VOACAP-tabellen fra `voacap_target`; bånd- og MUF-siden flyttes
+    som for avstandsklassene, med foF2-forholdet i punktet som styrer MUF.
+    Ekstra D-lagsdempning (utbrudd, protoner) regnes i hvert hopp. Er målet
+    nærmere enn 400 km, er prognosen den samme som for nær-avstanden.
+    """
+    if not hours:
+        return hours
+    if path["class"] == "nvis":
+        for h in hours:
+            nv = h["paths"]["nvis"]
+            h["paths"]["target"] = {"muf": nv["muf"], "luf": nv["luf"],
+                                    "bands": {b: dict(v) for b, v in nv["bands"].items()}}
+        return hours
+    p = next(x for x in PATHS if x.id == path["class"])
+    t0 = datetime.fromisoformat(hours[0]["time"].replace("Z", "+00:00"))
+    pts = [tuple(x) for x in path["points"]]
+    hop_pts = [tuple(x) for x in path["hop_points"]]
+    samples = [tuple(x) for x in path["samples"]]
+    for h in hours:
+        t = datetime.fromisoformat(h["time"].replace("Z", "+00:00"))
+        ahead = (t - t0).total_seconds() / 3600
+        kp = kp_at(t)
+        c = correction_at(correction, ahead, t)
+        # MUF: punktet med lavest foF2 × M styrer.
+        best = None
+        for q in pts:
+            fo = iono(q[0], q[1], t, sfi, kp).fof2 * c
+            if best is None or fo < best[1]:
+                best = (q, fo)
+        muf = best[1] * path["m"]
+        absorption = max(iono(q[0], q[1], t, sfi, kp).absorption for q in hop_pts)
+        aurora = max(_aurora(q[0], q[1], kp) for q in samples)
+        luf = p.luf_base + p.luf_day * absorption + aurora * p.aurora_weight
+        bands = {b.name: {"rating": rate(b.mhz, muf, luf), "es": False} for b in BANDS}
+        pd = {"muf": round(muf, 2), "luf": round(luf, 2), "bands": bands}
+        if vtarget:
+            q = best[0]
+            base = iono(q[0], q[1], t, sfi if voacap_sfi is None else voacap_sfi, 0).fof2
+            offs = calibration_offsets(calibration, lat, lon, t, kp).get(p.id)
+            pd = voacap_path(voacap_hour(vtarget, t), 0, best[1] / base, pd, aurora > 0, offs)
+        ends = target_grayline(lat, lon, path["lat"], path["lon"], t)
+        if ends:
+            pd = apply_grayline(pd, aurora > 0)
+            pd["grayline_at"] = ends
+        mid = hop_pts[0]
+        es_ok = path["hops"] == 1 and TARGET_ES_KM[0] <= path["km"] <= TARGET_ES_KM[1]
+        if es_ok:
+            for b in BANDS:
+                if pd["bands"][b.name]["rating"] < 1 and es_possible(mid[0], mid[1], t, PATHS[1], b.mhz):
+                    pd["bands"][b.name] = {"rating": 1, "es": True}
+            if events and events.get("es"):
+                for b in BANDS:
+                    r = _es_seen_at(mid, t, b.mhz, events["es"]) if b.mhz >= 24 else 0
+                    if r > pd["bands"][b.name]["rating"]:
+                        pd["bands"][b.name] = {"rating": r, "es": b.mhz > pd["muf"]}
+        if events:
+            k = sum(dlayer_k(q[0], q[1], t, ahead, kp, events.get("xray"), events.get("protons"))
+                    for q in hop_pts) / len(hop_pts)
+            pd = apply_absorption(pd, k, TARGET_PASSES_PER_HOP * len(hop_pts))
+        h["paths"]["target"] = pd
+    return hours
+
+
+def target_grayline(lat: float, lon: float, tlat: float, tlon: float, t: datetime) -> list[dict]:
+    """Gråsone på stien mot målet: terminatoren passerer den ene enden mens den
+    andre også er i mørke eller gråsone. Svarer med endene som ligger i gråsonen
+    ({"end": "here"|"target", "phase", "elev"}), eller tom liste."""
+    here, there = grayline(lat, lon, t), grayline(tlat, tlon, t)
+    out = []
+    if here and sun_elev(tlat, tlon, t) <= GRAYLINE_ELEV[1]:
+        out.append({"end": "here", **here})
+    if there and sun_elev(lat, lon, t) <= GRAYLINE_ELEV[1]:
+        out.append({"end": "target", **there})
+    return out
+
+
+def _aurora(lat: float, lon: float, kp: float) -> float:
+    """Ekstra LUF fra nordlysabsorpsjon ved et punkt (samme formel som i `iono`)."""
+    gm = abs(geomag_lat(lat, lon))
+    return max(0.0, kp - 3) * 1.4 * _clamp((gm - 58) / 10, 0, 1) if gm > 58 else 0.0
+
+
+def _es_seen_at(pt: tuple[float, float], t: datetime, f: float, cells: list[dict]) -> int:
+    """Som `es_observed`, men for celler nær ett bestemt refleksjonspunkt."""
+    best = 0
+    for c in cells:
+        if c["mhz"] < f - 0.5:
+            continue
+        tc = datetime.fromisoformat(c["time"].replace("Z", "+00:00"))
+        age = (t - tc).total_seconds() / 3600
+        r = 2 if age <= ES_HOLD_H[0] else 1 if age <= ES_HOLD_H[1] else 0
+        if r > best and distance_km(pt[0], pt[1], c["lat"], c["lon"]) <= ES_RADIUS_KM:
+            best = r
+    return best

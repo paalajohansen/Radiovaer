@@ -73,7 +73,7 @@ button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); ba
         <tr><td><code>index.json</code></td><td>Beskrivelse av API-et: bånd og frekvenser, avstandsklasser, hva ratingene betyr, rutenettet og listen over faste steder.</td></tr>
         <tr><td><code>places/{id}.json</code></td><td>Prognose for et fast sted, regnet for stedets eksakte koordinater. For eksempel <code>places/oslo.json</code>, <code>places/tromso.json</code>, <code>places/new-york.json</code>. Alle id-ene står i <code>index.json</code>.</td></tr>
         <tr><td><code>forecast/{lat}_{lon}.json</code></td><td>Prognose for et punkt i et rutenett over hele kloden, hver 5. breddegrad (−70 til 80) og hver 10. lengdegrad (−180 til 170). For eksempel <code>forecast/60_10.json</code> eller <code>forecast/-35_150.json</code>.</td></tr>
-        <tr><td><code>forecast.php?lat=…&amp;lon=…</code></td><td>Prognose for et hvilket som helst sted, regnet på serveren ved hvert kall, med ferske spotter (høyst ti minutter gamle) fra WSPR, PSKReporter, Reverse Beacon Network og DX-cluster. Se <a href="#live">under</a>.</td></tr>
+        <tr><td><code>forecast.php?lat=…&amp;lon=…</code></td><td>Prognose for et hvilket som helst sted, regnet på serveren ved hvert kall, med ferske spotter (høyst ti minutter gamle) fra WSPR, PSKReporter, Reverse Beacon Network og DX-cluster. Se <a href="#live">under</a>. Med <code>&amp;to=…</code> også prognosen mot et mål, langs storsirkelen dit (se <a href="#maal">prognose mot et mål</a>).</td></tr>
         <tr><td><code>angle.php?km=…&amp;mhz=…</code></td><td>Utstrålingsvinkel: regner ut hvilken vinkel som treffer et punkt et gitt antall km unna på en gitt frekvens, med reell refleksjonshøyde og jordkrumning. Se <a href="#vinkel">under</a>.</td></tr>
         <tr><td><code>history.php?type=…</code></td><td>Historikk fra databasen: hver spottgruppe time for time med målt og ventet SNR og rating, treffsikkerhet per døgn, loggede timer og tidligere kalibreringer. Se <a href="#historikk">under</a>.</td></tr>
         <tr><td><code>../../data/calib/calibration.json</code></td><td>Kalibreringen modellen bruker: SNR-korreksjon i dB per avstand, bånd, lokal soltid, breddegradssone og Kp. Se <a href="#kalibrering">under</a>.</td></tr>
@@ -221,6 +221,7 @@ for step in d["forecast"][:12]:
         <tr><td><code>lat</code>, <code>lon</code></td><td>Stedet i grader. Påkrevd.</td></tr>
         <tr><td><code>step</code></td><td>Minutter per steg, 30 eller 60. Standard 30.</td></tr>
         <tr><td><code>steps</code></td><td>Antall steg, høyst 72 timer. Standard 48 timer.</td></tr>
+        <tr><td><code>to</code></td><td>Et mål, som Maidenhead-lokator (for eksempel <code>PM95</code>) eller <code>lat,lon</code>. Valgfritt; se <a href="#maal">prognose mot et mål</a>.</td></tr>
       </tbody>
     </table></div>
 <pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;step=60" | jq '.spots.sources, .spots.obs.dx["20m"]'</code></pre>
@@ -235,9 +236,31 @@ for step in d["forecast"][:12]:
     </table></div>
   </section>
 
+  <section id="maal">
+    <h2>Prognose mot et mål</h2>
+    <p>Med <code>to</code> får hvert steg i <code>forecast.php</code> også <code>paths.target</code>: prognosen langs storsirkelen mot målet, med VOACAP for akkurat den retningen og avstanden, foF2 justert mot ionosonder der stien reflekteres, nordlys- og polkalottdempning langs hele banen og gråsone i begge ender.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Parameter</th><th>Betydning</th></tr></thead>
+      <tbody>
+        <tr><td><code>to</code></td><td>Målet, som Maidenhead-lokator med 4, 6 eller 8 tegn (for eksempel <code>PM95</code> eller <code>FN31pr</code>, midten av ruta brukes) eller som <code>lat,lon</code> (for eksempel <code>35.68,139.69</code>). De andre parametrene er som <a href="#live">over</a>.</td></tr>
+      </tbody>
+    </table></div>
+<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;to=PM95&amp;step=60" \
+  | jq -r '.hours[] | "\(.time) \(.paths.target.muf) 20m=\(.paths.target.bands["20m"].rating)"'</code></pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Felt</th><th>Betydning</th></tr></thead>
+      <tbody>
+        <tr><th>target</th><td>Målet (<code>lat</code>, <code>lon</code>), avstand <code>km</code>, retning <code>az</code> i grader fra nord, antall F2-hopp <code>hops</code>, avstandsklassen stien ligner mest (<code>class</code>), punktene som styrer MUF (<code>points</code>: midtveis på stier opp til 4000 km, ellers 2000 km inn fra hver ende), om VOACAP-tabellene for retningen fantes (<code>voacap</code>), og justeringen mot ionosonder langs stien (<code>nowcast</code>). Uten <code>to</code> er feltet <code>null</code>.</td></tr>
+        <tr><th>paths.target</th><td>Prognosen mot målet i steget, med samme felt som de andre avstandene (<code>muf</code>, <code>luf</code>, <code>bands</code> og eventuelt <code>grayline</code>). Er målet nærmere enn 400 km, er den lik <code>nvis</code>.</td></tr>
+        <tr><th>paths.target.grayline_at</th><td>Når gråsone hever 160–40 m mot målet: hvilken ende som ligger i gråsonen (<code>here</code> eller <code>target</code>), med fase og solhøyde. Gråsone regnes når den ene enden er i gråsonen og den andre i mørke eller også i gråsonen.</td></tr>
+      </tbody>
+    </table></div>
+    <p>Korreksjonen etter spotter gjelder avstandsklassene, ikke målet, siden spottene rundt stedet ikke sier hvilken retning de gikk. Kalibreringen mot spotter brukes for den avstandsklassen stien ligner mest. Et ugyldig mål gir HTTP 400 med <code>{"error": "…"}</code>.</p>
+  </section>
+
   <section id="vinkel">
     <h2>Utstrålingsvinkel</h2>
-    <p>Det eneste endepunktet som regnes ut ved hvert kall, så det tar parametre. Det bruker samme beregning som kalkulatoren på forsiden: lagshøydene (E, F1, F2) fra modellen justert mot ionosondene, og geometrien med jordkrumning.</p>
+    <p>Regnes ut ved hvert kall, så det tar parametre. Det bruker samme beregning som kalkulatoren på forsiden: lagshøydene (E, F1, F2) fra modellen justert mot ionosondene, og geometrien med jordkrumning.</p>
     <div class="scroll"><table>
       <thead><tr><th>Parameter</th><th>Betydning</th></tr></thead>
       <tbody>
