@@ -23,7 +23,7 @@ jobs:
       LOGIN: ${{ secrets.DEPLOY_USER || vars.DEPLOY_USER }}
       DIR: ${{ secrets.DEPLOY_DIR || vars.DEPLOY_DIR }}
       METHOD: ${{ secrets.DEPLOY_METHOD || vars.DEPLOY_METHOD || 'ftp' }}
-      # Offentlig adresse; WSPR-sjekken henter forrige historikk herfra.
+      # Offentlig adresse; WSPR-sjekken og ionosondene henter forrige historikk herfra.
       SITE_URL: ${{ vars.SITE_URL || 'https://lb7pj.no/radiovaer' }}
     steps:
       - name: Sjekk oppsettet
@@ -49,6 +49,29 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Forrige treffhistorikk og ionosondehistorikk hentes rett fra serveren (siden kan
+      # sende videre til et annet vertsnavn over HTTP). Med SSH, eller hvis dette feiler,
+      # brukes SITE_URL.
+      - name: Hent forrige historikk
+        if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ftp'
+        continue-on-error: true
+        env:
+          LFTP_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
+          FTP_PORT: ${{ secrets.DEPLOY_PORT || vars.DEPLOY_PORT || '21' }}
+          VERIFY: ${{ secrets.DEPLOY_FTP_VERIFY_CERT || vars.DEPLOY_FTP_VERIFY_CERT || 'yes' }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null
+          lftp -c "
+            set ftp:ssl-allow yes
+            set ssl:verify-certificate $VERIFY
+            set net:max-retries 2
+            open --env-password -u \"$LOGIN\" -p $FTP_PORT \"$HOST\"
+            get \"$DIR/data/validation.json\" -o \"$RUNNER_TEMP/validation.json\"
+            get \"$DIR/data/ionosonde_history.json\" -o \"$RUNNER_TEMP/ionosonde_history.json\"
+          "
+
+      # Ionosondenes døgnprofil trenger målingene fra de siste døgnene: forrige historikk
+      # fylles på med det som er kommet siden (se backend/radiovaer/ionosondes.py).
       - name: Hent romvær fra NOAA
         if: steps.config.outputs.enabled == 'true'
         id: data
@@ -56,7 +79,9 @@ jobs:
         working-directory: backend
         run: |
           pip install -q -r requirements.txt
-          python -m radiovaer.static_build ../frontend/data
+          PREV="$SITE_URL/data/ionosonde_history.json"
+          if [ -s "$RUNNER_TEMP/ionosonde_history.json" ]; then PREV="$RUNNER_TEMP/ionosonde_history.json"; fi
+          python -m radiovaer.static_build ../frontend/data "$PREV"
 
       # VOACAP-tabellene avhenger bare av måned og solflekktall (rundet til nærmeste 5),
       # så de regnes ut på nytt bare når en av dem endres og ellers hentes fra cache.
@@ -101,24 +126,30 @@ jobs:
           if [ -f frontend/data/voacap/meta.json ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
           else echo "Ingen VOACAP-tabeller denne gangen; serveren beholder de forrige."; echo "ok=false" >> "$GITHUB_OUTPUT"; fi
 
-      # Forrige treffhistorikk hentes rett fra serveren (siden kan sende videre til et
-      # annet vertsnavn over HTTP). Med SSH, eller hvis dette feiler, brukes SITE_URL.
-      - name: Hent forrige treffhistorikk
-        if: steps.data.outcome == 'success' && env.METHOD == 'ftp'
+      # Kalibreringen mot spotter over tid regnes ut på serveren (api/v1/lib/calib_cron.php) og
+      # ligger i data/calib/, som opplastingen aldri rører. WSPR-sjekken og lese-API-et bruker den.
+      - name: Hent kalibreringen fra serveren
+        if: steps.data.outcome == 'success'
         continue-on-error: true
         env:
           LFTP_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
           FTP_PORT: ${{ secrets.DEPLOY_PORT || vars.DEPLOY_PORT || '21' }}
           VERIFY: ${{ secrets.DEPLOY_FTP_VERIFY_CERT || vars.DEPLOY_FTP_VERIFY_CERT || 'yes' }}
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null
-          lftp -c "
-            set ftp:ssl-allow yes
-            set ssl:verify-certificate $VERIFY
-            set net:max-retries 2
-            open --env-password -u \"$LOGIN\" -p $FTP_PORT \"$HOST\"
-            get \"$DIR/data/validation.json\" -o \"$RUNNER_TEMP/validation.json\"
-          "
+          mkdir -p frontend/data/calib
+          if [ "$METHOD" = "ftp" ]; then
+            command -v lftp > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null; }
+            lftp -c "
+              set ftp:ssl-allow yes
+              set ssl:verify-certificate $VERIFY
+              set net:max-retries 2
+              open --env-password -u \"$LOGIN\" -p $FTP_PORT \"$HOST\"
+              get \"$DIR/data/calib/calibration.json\" -o frontend/data/calib/calibration.json
+            "
+          else
+            curl -fsSL "$SITE_URL/data/calib/calibration.json" -o frontend/data/calib/calibration.json
+          fi
+          python3 -c "import json; c = json.load(open('frontend/data/calib/calibration.json')); print('Kalibrering fra', c['generated_at'], 'med', c['groups'], 'grupper')"
 
       # Sammenligner forrige times prognose med WSPR-spotter og legger timen til historikken.
       - name: Sjekk prognosen mot WSPR
@@ -140,6 +171,22 @@ jobs:
         working-directory: backend
         run: python -m radiovaer.api_build ../frontend/data ../frontend/api/v1
 
+      # Databaseoppsettet for kalibreringen (api/v1/lib/calib.php) fra secrets RADIOVAER_DB_HOST,
+      # _NAME, _USER og _PASSWORD. Filen er PHP, så den viser ingenting om noen åpner den i nettleseren,
+      # og lib/ er dessuten stengt med .htaccess. Uten secrets lages ingen fil.
+      - name: Skriv databaseoppsett
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          DB_HOST: ${{ secrets.RADIOVAER_DB_HOST }}
+          DB_NAME: ${{ secrets.RADIOVAER_DB_NAME }}
+          DB_USER: ${{ secrets.RADIOVAER_DB_USER }}
+          DB_PASSWORD: ${{ secrets.RADIOVAER_DB_PASSWORD }}
+        run: |
+          if [ -z "$DB_NAME" ] || [ -z "$DB_USER" ]; then echo "Ingen RADIOVAER_DB_* secrets; kalibreringen står stille."; exit 0; fi
+          php -r '$c = ["host" => getenv("DB_HOST") ?: "localhost", "name" => getenv("DB_NAME"), "user" => getenv("DB_USER"), "password" => getenv("DB_PASSWORD")];
+            file_put_contents("frontend/api/v1/lib/db.php", "<?php\n// Skrevet av publiseringen fra GitHub-secrets. Ikke rediger her.\nreturn " . var_export($c, true) . ";\n");'
+          echo "Databaseoppsett skrevet (database $DB_NAME)."
+
       - name: Last opp med FTP
         if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ftp'
         env:
@@ -148,10 +195,11 @@ jobs:
           VERIFY: ${{ secrets.DEPLOY_FTP_VERIFY_CERT || vars.DEPLOY_FTP_VERIFY_CERT || 'yes' }}
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null
-          EXCLUDE=""
+          # data/calib/ skrives av serveren selv og skal aldri overskrives eller slettes herfra.
+          EXCLUDE="--exclude ^data/calib/ --exclude ^api/v1/lib/calib.log$"
           # Feilet NOAA-hentingen eller VOACAP, beholder serveren forrige datafiler.
           if [ "${{ steps.data.outcome }}" != "success" ]; then EXCLUDE="--exclude ^data/"
-          elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXCLUDE="--exclude ^data/voacap/"; fi
+          elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXCLUDE="$EXCLUDE --exclude ^data/voacap/"; fi
           if [ ! -f frontend/data/validation.json ]; then EXCLUDE="$EXCLUDE --exclude ^data/validation.json$"; fi
           # Uten nytt lese-API beholder serveren de forrige API-filene (men ikke filer som ligger i repoet).
           if [ "${{ steps.api.outcome }}" != "success" ]; then EXCLUDE="$EXCLUDE --exclude ^api/v1/forecast/ --exclude ^api/v1/places/ --exclude ^api/v1/index.json$ --exclude ^api/v1/spaceweather.json$"; fi
@@ -180,9 +228,9 @@ jobs:
           SSH_PORT: ${{ secrets.DEPLOY_PORT || vars.DEPLOY_PORT || '22' }}
         run: |
           SSH="ssh -i $HOME/.ssh/id_deploy -p $SSH_PORT"
-          EXTRA=""
+          EXTRA="--exclude /data/calib/ --exclude /api/v1/lib/calib.log"
           if [ "${{ steps.data.outcome }}" != "success" ]; then EXTRA="--exclude data/"
-          elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXTRA="--exclude data/voacap/"; fi
+          elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXTRA="$EXTRA --exclude data/voacap/"; fi
           if [ ! -f frontend/data/validation.json ]; then EXTRA="$EXTRA --exclude data/validation.json"; fi
           if [ "${{ steps.api.outcome }}" != "success" ]; then EXTRA="$EXTRA --exclude /api/v1/forecast/ --exclude /api/v1/places/ --exclude /api/v1/index.json --exclude /api/v1/spaceweather.json"; fi
           $SSH "$LOGIN@$HOST" "mkdir -p \"$DIR\""

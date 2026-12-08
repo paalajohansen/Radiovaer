@@ -8,13 +8,17 @@
  * langs storsirkelen mot målet, og svaret får target med avstand, retning og hopp.
  *
  * Bruker de samme dataene som nettsiden (data/indices.json, ionosondes.json og
- * VOACAP-tabellene fra timesjobben), men WSPR-spotter som er høyst 10 minutter
- * gamle. Svaret har samme form som prognosen i nettleseren (model.js).
+ * VOACAP-tabellene fra timesjobben), men faktiske spotter som er høyst 10 minutter
+ * gamle (WSPR, PSKReporter, Reverse Beacon Network og DX-cluster), ionosondemålinger som er høyst 5 minutter gamle (lib/ionosonde.php) og
+ * kalibreringen mot WSPR over tid (data/calib/calibration.json). Svaret har samme form
+ * som prognosen i nettleseren (model.js).
  */
 declare(strict_types=1);
 
 require __DIR__ . '/lib/model.php';
 require __DIR__ . '/lib/wspr.php';
+require __DIR__ . '/lib/spots.php';
+require __DIR__ . '/lib/ionosonde.php';
 
 use Radiovaer as M;
 
@@ -78,10 +82,11 @@ $sfi = (float)$live['sfi'];
 $events = ['xray' => $live['xray']['flux'] ?? null, 'protons' => $live['protons']['flux'] ?? null];
 if (!empty($live['es']['cells'])) $events['es'] = $live['es']['cells'];
 
-// Ionosonder: én justering per avstand, regnet der signalet reflekteres.
-$stations = read_json("$dataDir/ionosondes.json")['stations'] ?? [];
+// Ionosonder: én justering per avstand, regnet der signalet reflekteres, med
+// døgnprofil for timene framover (se nowcast() og correction_at() i model.py).
+[$stations, $isrc, $itime] = M\ionosonde_stations($dataDir, $now);
 $nc = M\nowcast_paths($lat, $lon, $now, $stations, $sfi, $kpAt);
-$corr = array_map(fn($n) => $n['factor'], $nc);
+$corr = $nc;
 $measured = array_keys(array_filter($nc, fn($n) => count($n['stations']) > 0));
 
 // VOACAP: de to breddegradsradene rundt stedet.
@@ -100,7 +105,9 @@ if ($meta) {
     }
 }
 
-$fc = M\forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin);
+// Kalibreringen mot WSPR over tid (lib/calib.php, regnes ut én gang i døgnet på serveren).
+$cal = read_json("$dataDir/calib/calibration.json");
+$fc = M\forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin, $cal);
 
 // Mål: prognose langs storsirkelen mot målet, med ionosonder der stien reflekteres og
 // VOACAP-tabellene for den retningen og avstanden.
@@ -116,27 +123,58 @@ if ($target) {
         }
         if (!in_array(null, $corners, true)) $vt = M\voacap_target($lat, $lon, $corners, $path['az'], $path['km']);
     }
-    $fc = M\add_target($fc, $lat, $lon, $path, $sfi, $kpAt, $tnc['factor'], $vt, $vsfi, $events);
+    $fc = M\add_target($fc, $lat, $lon, $path, $sfi, $kpAt, $tnc, $vt, $vsfi, $events, $cal);
     $tinfo = ['lat' => $target[0], 'lon' => $target[1], 'km' => $path['km'], 'az' => $path['az'], 'hops' => $path['hops'],
         'class' => $path['class'], 'points' => $path['points'], 'voacap' => $vt !== null, 'nowcast' => $tnc];
 }
 
-// Til slutt: flytt de nærmeste timene mot det WSPR-spottene rundt stedet viser nå.
+// Til slutt: flytt de nærmeste timene mot det spottene rundt stedet viser nå.
 [$wspr, $wsrc] = M\wspr_latest($dataDir, $now);
-$wn = null;
+[$sets, $sources] = M\spots_latest($dataDir, $lat, $lon, $now);
 if ($wspr) {
-    $wn = M\wspr_nowcast($lat, $lon, $wspr['cells']);
-    $fc = M\apply_wspr($fc, $wn, M\parse_time($wspr['time']));
+    array_unshift($sets, ['time' => $wspr['time'], 'cells' => $wspr['cells']]);
+    $sources = ['wspr' => ['time' => $wspr['time'], 'from' => $wsrc, 'cells' => count($wspr['cells'])]] + $sources;
+}
+$spots = M\merge_spots($sets);
+$wn = null;
+if ($spots) {
+    $wn = M\wspr_nowcast($lat, $lon, $spots['cells']);
+    $fc = M\apply_wspr($fc, $wn, M\parse_time($spots['time']));
 }
 
 header('Cache-Control: public, max-age=120');
+ob_start();
 echo json_encode([
     'generated_at' => M\iso($now),
     'place' => ['lat' => $lat, 'lon' => $lon],
     'sfi' => $sfi, 'kp_now' => $live['kp_now'], 'ssn' => round(M\ssn_from_sfi($sfi)),
     'voacap' => $vc !== null, 'step_minutes' => $stepMin,
+    'calibration' => ($cal && $vc !== null) ? ['generated_at' => $cal['generated_at'] ?? null, 'groups' => $cal['groups'] ?? null] : null,
     'nowcast' => $nc,
     'target' => $tinfo,
-    'wspr' => $wspr ? ['time' => $wspr['time'], 'source' => $wsrc, 'obs' => $wn ?: new stdClass()] : null,
+    'ionosondes' => ['source' => $isrc, 'fetched_at' => $itime],
+    // "spots" har alle kildene; "wspr" er med for bakoverkompatibilitet og har samme obs.
+    'spots' => $spots ? ['time' => $spots['time'], 'sources' => $sources ?: new stdClass(), 'obs' => $wn ?: new stdClass()] : null,
+    'wspr' => $spots ? ['time' => $spots['time'], 'source' => $wspr ? $wsrc : 'none', 'obs' => $wn ?: new stdClass()] : null,
     'hours' => $fc,
 ], JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
+
+// Timesjobben for kalibreringen (lib/calib.php) går her når den er forfalt, etter at svaret er
+// sendt, så ingen egen cron-linje trengs. Den gjør ingenting før databaseoppsettet finnes.
+if (getenv('RADIOVAER_NO_CALIB_RUN')) {
+    ob_end_flush();
+} else {
+    // Svaret er komplett før jobben starter, så nettleseren ikke venter på den.
+    header('Content-Length: ' . ob_get_length());
+    header('Connection: close');
+    ob_end_flush();
+    flush();
+    if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
+    ignore_user_abort(true);
+    require_once __DIR__ . '/lib/calib.php';
+    try {
+        M\calib_maybe_run($dataDir, $now);
+    } catch (Throwable $e) {
+        // Prognosen er allerede sendt; feilen står i lib/calib.log.
+    }
+}

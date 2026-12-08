@@ -141,6 +141,14 @@ def test_nowcast_uses_ionosondes_along_the_path():
     assert nc["factor"] != 1.0
 
 
+def test_calibration_for_the_path_class_is_applied():
+    job = {k: v for k, v in next(j for j in _jobs() if j["name"] == "new_york").items() if k != "events"}
+    with_cal = python(job)
+    without = python({k: v for k, v in job.items() if k != "cal"})
+    changed = sum(a["paths"]["target"]["bands"] != b["paths"]["target"]["bands"] for a, b in zip(with_cal["fc"], without["fc"]))
+    assert changed > 0
+
+
 def test_proton_event_damps_polar_target():
     start = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
     quiet, _ = _target_hours(*TARGETS["anchorage"], start, events={"xray": None, "protons": None})
@@ -172,6 +180,12 @@ def _jobs():
                 "hours": 6, "sfi": 120.0, "kp": 1.0, "events": {"xray": None, "protons": None, "es": es_cells}})
     out.append({"name": "nowcast", "lat": OSLO[0], "lon": OSLO[1], "tlat": 40.71, "tlon": -74.0, "start": "2026-10-11T05:00:00Z",
                 "hours": 12, "sfi": 145.0, "kp": 2.0, "stations": stations})
+    # Kalibrering: +12 dB på 20 og 15 m for DX-stier om natta (soltid 0–6), −8 dB på 30 m ellers.
+    cal = {"snr": {"dx": {"20m": [[[12.0, 12.0]] * 3 if b < 2 else [[0.0, 0.0]] * 3 for b in range(8)],
+                          "15m": [[[12.0, 12.0]] * 3 if b < 2 else [[0.0, 0.0]] * 3 for b in range(8)],
+                          "30m": [[[-8.0, -8.0]] * 3 for _ in range(8)]}}}
+    next(j for j in out if j["name"] == "tokyo")["cal"] = cal
+    next(j for j in out if j["name"] == "new_york")["cal"] = cal
     for j in out:
         j["lats"], j["lons"] = voacap.LATS, voacap.LONS
     return out
@@ -187,9 +201,10 @@ def python(job):
     nc, corr = None, 1.0
     if "stations" in job:
         nc = model.nowcast_target(job["lat"], job["lon"], start, job["stations"], job["sfi"], kp_at, path)
-        corr = nc["factor"]
+        corr = nc
     vt = model.voacap_target(job["lat"], job["lon"], job["corners"], path["az"], path["km"]) if "corners" in job else None
-    fc = model.add_target(fc, job["lat"], job["lon"], path, job["sfi"], kp_at, corr, vt, job.get("vsfi"), job.get("events"))
+    fc = model.add_target(fc, job["lat"], job["lon"], path, job["sfi"], kp_at, corr, vt, job.get("vsfi"), job.get("events"),
+                          job.get("cal"))
     return {"path": path, "nc": nc, "corners": [list(c) for c in model.target_corners(job["lat"], job["lon"], job["lats"], job["lons"])],
             "fc": fc}
 
@@ -203,9 +218,9 @@ const vc = job.rows ? m.voacapAt(job.lat, job.lon, job.rows) : null;
 let fc = m.forecast(job.lat, job.lon, start, job.hours, job.sfi, kpAt, 1, vc, job.vsfi == null ? null : job.vsfi, job.events || null, [], job.step || 60);
 const path = m.targetPath(job.lat, job.lon, job.tlat, job.tlon);
 let nc = null, corr = 1;
-if (job.stations) {{ nc = m.nowcastTarget(job.lat, job.lon, start, job.stations, job.sfi, kpAt, path); corr = nc.factor; }}
+if (job.stations) {{ nc = m.nowcastTarget(job.lat, job.lon, start, job.stations, job.sfi, kpAt, path); corr = nc; }}
 const vt = job.corners ? m.voacapTarget(job.lat, job.lon, job.corners, path.az, path.km) : null;
-fc = m.addTarget(fc, job.lat, job.lon, path, job.sfi, kpAt, corr, vt, job.vsfi == null ? null : job.vsfi, job.events || null);
+fc = m.addTarget(fc, job.lat, job.lon, path, job.sfi, kpAt, corr, vt, job.vsfi == null ? null : job.vsfi, job.events || null, job.cal || null);
 process.stdout.write(JSON.stringify({{path, nc, corners: m.targetCorners(job.lat, job.lon, job.lats, job.lons), fc}}));
 """
     res = subprocess.run(["node", "-e", script], input=json.dumps(job), capture_output=True, text=True, check=True)

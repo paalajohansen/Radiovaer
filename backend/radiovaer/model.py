@@ -274,43 +274,95 @@ def control_points(lat: float, lon: float, pid: str) -> list[tuple[float, float]
     return pts
 
 
+# MUF(3000) er det ionosonden måler for et 3000 km-hopp: foF2 × M(3000). Modellen
+# bruker en fast M for DX-hoppet, så forholdet mellom målt og modellert MUF(3000)
+# fanger også feil i høyden på laget (som M avhenger av), ikke bare i foF2.
+M3000_REF = 3.2
+# Hvilket målt forhold som justerer hver avstand: foF2 (f) for kort hold, MUF(3000) (u)
+# for DX, og snittet av de to (i log) for Europa-hoppet på rundt 1300 km.
+NOWCAST_KIND = {"nvis": "f", "eu": "fu", "dx": "u"}
+# Døgnprofil: snittet av forholdet målt/modell til samme UTC-halvtime de siste
+# PROFILE_DAYS døgnene. Modellen bommer systematisk på formen gjennom døgnet
+# (soloppgang, kveld, nordlyssonen), og det gjentar seg fra dag til dag.
+# Prognosen går fra justeringen nå over mot profilen med tidskonstant PROFILE_TAU_H.
+# Tilbakeprøving 10.11.–8.12.2026 (6 europeiske ionosonder, hver spådd fra de andre):
+# feilen i foF2 12–24 timer fram falt fra 36 % til 27 %.
+PROFILE_DAYS = 5
+PROFILE_SLOTS = 48
+PROFILE_TAU_H = 3.0
+PROFILE_MIN_DAYS = 2
+LOG_LIMITS = (math.log(0.5), math.log(1.8))
+
+
+def station_ratio(st: dict, modelled: float, kind: str) -> float:
+    """log(målt/modell) for én måling; MUF(3000) der den finnes, ellers foF2."""
+    f = math.log(st["fof2"] / modelled)
+    if kind == "f" or not st.get("mufd"):
+        return f
+    u = math.log(st["mufd"] / (modelled * M3000_REF))
+    return u if kind == "u" else (f + u) / 2
+
+
+def profile_slot(t: datetime) -> int:
+    return (t.hour * 60 + t.minute + 15) // 30 % PROFILE_SLOTS
+
+
 def nowcast(
     lat: float, lon: float, now: datetime, stations: list[dict], sfi: float, kp_at: Callable[[datetime], float],
-    points: list[tuple[float, float]] | None = None, prior: float = 0.0,
+    points: list[tuple[float, float]] | None = None, prior: float = 0.0, kind: str = "f",
 ) -> dict:
-    """Korreksjonsfaktor for foF2 fra ionosonder nær stedet eller nær `points`.
+    """Korreksjon for foF2 fra ionosonder nær stedet eller nær `points`.
 
-    For hver måling sammenlignes målt foF2 med modellens foF2 over ionosonden
-    på måletidspunktet. Forholdene vektes etter avstand til hvert punkt, alder og
-    kvalitet (cs), og snittet (i log) blir faktoren som ganges inn i prognosen.
-    `prior` trekker faktoren mot 1 når dekningen er tynn.
+    For hver fersk måling sammenlignes målt foF2 (eller MUF(3000), se `kind`) med
+    modellen over ionosonden på måletidspunktet. Forholdene vektes etter avstand til
+    hvert punkt, alder og kvalitet (cs), og snittet (i log) blir `factor`.
+    `profile` er døgnprofilene til ionosondene (se PROFILE_DAYS) vektet på samme måte
+    etter avstand: 48 halvtimer i UTC med log-faktor, eller None der ingen har data.
+    `prior` trekker begge mot ren modell når dekningen er tynn.
     """
     points = points or [(lat, lon)]
     num = den = 0.0
+    pnum = [0.0] * PROFILE_SLOTS
+    pden = [0.0] * PROFILE_SLOTS
     used = {}
     for st in stations:
+        dists = [distance_km(plat, plon, st["lat"], st["lon"]) for plat, plon in points]
+        if min(dists) > NOWCAST_MAX_KM:
+            continue
+        ws = [1 / (1 + (d / 500) ** 2) for d in dists if d <= NOWCAST_MAX_KM]
+        prof = (st.get("profile") or {}).get("u" if kind == "u" else "f")
+        prof_f = (st.get("profile") or {}).get("f")
+        if prof:
+            for k in range(PROFILE_SLOTS):
+                v = prof[k]
+                if kind == "fu" and v is not None and prof_f and prof_f[k] is not None:
+                    v = (v + prof_f[k]) / 2
+                elif kind != "f" and v is None and prof_f:
+                    v = prof_f[k]
+                if v is None:
+                    continue
+                pnum[k] += sum(ws) * v
+                pden[k] += sum(ws)
         t = datetime.fromisoformat(st["time"].replace("Z", "+00:00"))
         if t.tzinfo is None:
             t = t.replace(tzinfo=timezone.utc)
         age_h = (now - t).total_seconds() / 3600
         if st.get("fof2") is None or not (-0.25 <= age_h <= NOWCAST_MAX_AGE_H):
             continue
-        dists = [distance_km(plat, plon, st["lat"], st["lon"]) for plat, plon in points]
-        if min(dists) > NOWCAST_MAX_KM:
-            continue
         modelled = iono(st["lat"], st["lon"], t, sfi, kp_at(t)).fof2
         q = (st.get("cs", 50) / 100) * math.exp(-max(0.0, age_h) / 2)
-        for d in dists:
-            if d <= NOWCAST_MAX_KM:
-                w = q / (1 + (d / 500) ** 2)
-                num += w * math.log(st["fof2"] / modelled)
-                den += w
+        num += q * sum(ws) * station_ratio(st, modelled, kind)
+        den += q * sum(ws)
         used[st["code"]] = {"code": st["code"], "name": st["name"], "km": round(min(dists)), "fof2": st["fof2"],
                             "model": round(modelled, 2), "time": st["time"]}
+    profile = None
+    if any(pden):
+        profile = [round(_clamp(pnum[k] / (pden[k] + prior), *LOG_LIMITS), 3) if pden[k] > 0 else None
+                   for k in range(PROFILE_SLOTS)]
     if den == 0:
-        return {"factor": 1.0, "stations": []}
+        return {"factor": 1.0, "stations": [], "profile": profile}
     factor = _clamp(math.exp(num / (den + prior)), 0.5, 1.8)
-    return {"factor": round(factor, 3), "stations": sorted(used.values(), key=lambda u: u["km"])}
+    return {"factor": round(factor, 3), "stations": sorted(used.values(), key=lambda u: u["km"]), "profile": profile}
 
 
 def nowcast_paths(
@@ -319,9 +371,29 @@ def nowcast_paths(
     """Én korreksjon per avstandsklasse, regnet der signalet reflekteres."""
     return {
         pid: nowcast(lat, lon, now, stations, sfi, kp_at, control_points(lat, lon, pid),
-                     0.0 if pid == "nvis" else NOWCAST_PRIOR)
+                     0.0 if pid == "nvis" else NOWCAST_PRIOR, NOWCAST_KIND[pid])
         for pid in CONTROL_POINTS
     }
+
+
+def correction_at(c: float | dict, ahead: float, t: datetime) -> float:
+    """foF2-faktoren `ahead` timer fram, ved tidspunkt `t`.
+
+    `c` er et tall (gjelder fullt ut nå og klinger av mot ren modell med
+    NOWCAST_TAU_H) eller svaret fra `nowcast`: da går justeringen fra målingene nå
+    over mot døgnprofilen med PROFILE_TAU_H. Uten ferske målinger brukes profilen alene.
+    """
+    if not isinstance(c, dict):
+        return c ** math.exp(-ahead / NOWCAST_TAU_H)
+    f = c.get("factor", 1.0)
+    prof = c.get("profile")
+    p = prof[profile_slot(t)] if prof else None
+    if p is None:
+        return f ** math.exp(-ahead / NOWCAST_TAU_H)
+    if not c.get("stations"):
+        return math.exp(p)
+    w = math.exp(-ahead / PROFILE_TAU_H)
+    return math.exp(w * math.log(f) + (1 - w) * p)
 
 
 # ---------- VOACAP-tabeller ----------
@@ -389,7 +461,8 @@ def voacap_hour(vp: dict, t: datetime) -> dict:
     }
 
 
-def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool) -> dict:
+def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool,
+                offsets: dict | None = None, trace: bool = False) -> dict:
     """Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene.
 
     `ratio` er foF2 justert for Kp og ionosonder delt på foF2 en rolig dag; den
@@ -398,6 +471,9 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool) -
     nordlysforhold kan ikke de lave båndene bli bedre enn den enkle modellen sier.
     160 m og 6 m ligger utenfor VOACAP-tabellene og tas fra den enkle modellen,
     men 160 m blir aldri bedre enn 80 m, og 6 m følger 10 m når MUF når opp.
+    `offsets` er {bånd: dB} fra kalibreringen mot WSPR (`calibration_offsets`); de
+    legges til SNR-en før ratingen. Med `trace` får svaret også "snr": {bånd: dB}
+    slik tabellene ga den, før kalibreringen (det er den som logges).
     """
     order = sorted(range(len(VOACAP_BANDS)), key=lambda k: VOACAP_BANDS[k].mhz)
     freqs = [VOACAP_BANDS[k].mhz for k in order]
@@ -405,9 +481,13 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool) -
     peak = max(range(len(snr)), key=lambda k: snr[k])
     muf = vp["muf"][hour] * ratio
     bands = dict(simple["bands"])
+    offsets = offsets or {}
+    cal = [offsets.get(VOACAP_BANDS[k].name, 0.0) for k in order]
+    raw = {}
     for k, f in enumerate(freqs):
         s = _snr_at(freqs, snr, max(freqs[peak], f / ratio)) if k > peak else snr[k]
-        r = snr_rate(s)
+        raw[VOACAP_BANDS[order[k]].name] = round(s, 1)
+        r = snr_rate(s + cal[k])
         if f > muf:
             r = min(r, 1)
         if aurora and k <= peak:
@@ -420,6 +500,9 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool) -
         elif b.mhz > freqs[-1]:
             bands[b.name] = {"rating": bands[hi]["rating"] if b.mhz <= muf else 0, "es": False}
     good = SNR_LEVELS[0]  # LUF: laveste frekvens med brukbar SNR (svakt eller bedre)
+    if any(cal):
+        snr = [x + c for x, c in zip(snr, cal)]
+        peak = max(range(len(snr)), key=lambda k: snr[k])
     if snr[peak] < good:
         luf = muf
     elif snr[0] >= good:
@@ -428,7 +511,37 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool) -
         k = next(k for k in range(1, peak + 1) if snr[k] >= good)
         w = (good - snr[k - 1]) / (snr[k] - snr[k - 1])
         luf = freqs[k - 1] * (freqs[k] / freqs[k - 1]) ** w
-    return {"muf": round(muf, 2), "luf": round(min(luf, muf), 2), "bands": bands}
+    out = {"muf": round(muf, 2), "luf": round(min(luf, muf), 2), "bands": bands}
+    if trace:
+        out["snr"] = raw
+    return out
+
+
+# ---------- Kalibrering mot WSPR over tid ----------
+
+# Kalibreringen (data/calib/calibration.json, regnet ut på serveren av
+# frontend/api/v1/lib/calib.php) er en SNR-korreksjon i dB per avstand og bånd,
+# delt opp etter lokal soltid (8 blokker à 3 timer), geomagnetisk breddegrad og
+# Kp. Den legges til VOACAP-tabellenes SNR før ratingen.
+CALIB_BLOCK_H = 3
+CALIB_ZONES = (40.0, 55.0)  # |geomagnetisk breddegrad| under 40, 40–55 og over
+CALIB_KP_SPLIT = 4.0  # Kp under dette er rolig, ellers urolig
+
+
+def calibration_cell(lat: float, lon: float, t: datetime, kp: float) -> tuple[int, int, int]:
+    """(soltidsblokk, sone, Kp-klasse) for et sted og tidspunkt."""
+    solar = (t.hour + t.minute / 60 + lon / 15) % 24
+    gm = abs(geomag_lat(lat, lon))
+    zone = sum(1 for z in CALIB_ZONES if gm >= z)
+    return int(solar // CALIB_BLOCK_H) % (24 // CALIB_BLOCK_H), zone, 1 if kp >= CALIB_KP_SPLIT else 0
+
+
+def calibration_offsets(cal: dict | None, lat: float, lon: float, t: datetime, kp: float) -> dict:
+    """{avstand: {bånd: dB}} fra kalibreringen for et sted og tidspunkt."""
+    if not cal or not cal.get("snr"):
+        return {}
+    b, z, k = calibration_cell(lat, lon, t, kp)
+    return {pid: {band: v[b][z][k] for band, v in bands.items()} for pid, bands in cal["snr"].items()}
 
 
 # ---------- Solutbrudd, protonhendelser og fersk Kp ----------
@@ -514,13 +627,14 @@ def forecast(
     events: dict | None = None,
     measured: tuple[str, ...] | list[str] = (),
     step_minutes: int = 60,
+    calibration: dict | None = None,
+    trace: bool = False,
 ) -> list[dict]:
     """Prognose i steg på `step_minutes` (time for time som standard, 30 gir
     halvtimer). `hours` er antall steg. `kp_at` gir forventet Kp for et tidspunkt.
 
-    `correction` er foF2-faktoren fra `nowcast`, eller én per avstandsklasse fra
-    `nowcast_paths`; den gjelder fullt ut den første timen og klinger av mot ren
-    modell med tidskonstant NOWCAST_TAU_H.
+    `correction` er foF2-faktoren, eller én per avstandsklasse fra `nowcast_paths`
+    (tall eller hele svaret fra `nowcast`, med døgnprofil); se `correction_at`.
     `voacap` er tabellene fra `voacap_at`; uten dem brukes bare den enkle modellen.
     `voacap_sfi` er solfluksen tabellene ble regnet for, slik at en annen SFI
     (live eller «hva hvis») flytter MUF tilsvarende.
@@ -533,6 +647,8 @@ def forecast(
     VOACAP-tabellene har én verdi per UTC-time; mellom hele timer interpoleres de.
     I gråsonen (`grayline`) heves 160–40 m ett trinn for Europa og DX; steget får
     "grayline" med fase og solhøyde, og avstandene listen over bånd som ble hevet.
+    `calibration` er kalibreringen mot WSPR over tid (se `calibration_offsets`).
+    Med `trace` får hver avstand også "snr": VOACAP-SNR per bånd før kalibreringen.
     """
     start = start.astimezone(timezone.utc).replace(second=0, microsecond=0)
     start = start.replace(minute=start.minute - start.minute % step_minutes if step_minutes < 60 else 0)
@@ -545,10 +661,11 @@ def forecast(
         raw = iono(lat, lon, t, sfi, kp)
         decay = math.exp(-ahead / NOWCAST_TAU_H)
         gl = grayline(lat, lon, t)
+        offs = calibration_offsets(calibration, lat, lon, t, kp) if voacap else {}
         paths = {}
         for p in PATHS:
-            c = correction[p.id] if isinstance(correction, dict) else correction
-            io = replace(raw, fof2=raw.fof2 * c ** decay)
+            c = correction[p.id] if isinstance(correction, dict) and p.id in correction else correction
+            io = replace(raw, fof2=raw.fof2 * correction_at(c, ahead, t))
             muf, luf = path_freqs(io, p)
             bands = {}
             for b in BANDS:
@@ -563,7 +680,7 @@ def forecast(
                         a = muf / (vp["muf"][0] * ratio)
                         anchor[p.id] = _clamp(a, *ANCHOR_LIMITS)
                     ratio *= anchor[p.id] ** decay
-                pd = voacap_path(vp, 0, ratio, pd, io.aurora > 0)
+                pd = voacap_path(vp, 0, ratio, pd, io.aurora > 0, offs.get(p.id), trace)
                 if p.id in anchor and decay >= ANCHOR_CLOSED_MIN:
                     for b in BANDS:
                         if b.mhz > pd["muf"]:
@@ -585,7 +702,8 @@ def forecast(
         out.append({
             "time": t.isoformat().replace("+00:00", "Z"),
             "kp": kp,
-            "fof2": round(raw.fof2 * (correction["nvis"] if isinstance(correction, dict) else correction) ** decay, 2),
+            "fof2": round(raw.fof2 * correction_at(correction["nvis"] if isinstance(correction, dict) and "nvis" in correction
+                                                     else correction, ahead, t), 2),
             "sun_cos": round(raw.sun_cos, 3),
             "grayline": gl,
             "paths": paths,
@@ -593,13 +711,14 @@ def forecast(
     return out
 
 
-# ---------- Justering mot WSPR-spotter siste time ----------
+# ---------- Justering mot faktiske spotter siste time ----------
 
-# Celler fra `wsprnow.py` inntil så langt fra stedet teller, mer jo nærmere.
+# Celler fra `wsprnow.py` (WSPR) og `spots.py` (PSKReporter, Reverse Beacon
+# Network og DX-cluster) inntil så langt fra stedet teller, mer jo nærmere.
 WSPR_RADIUS_KM = 500.0
 WSPR_SCALE_KM = 250.0
-# Så mange stasjoner (vektet etter avstand) med spotter på en avstand før
-# båndet regnes som åpent der.
+# Så mange stasjoner (vektet etter avstand og kilde) med spotter på en avstand
+# før båndet regnes som åpent der.
 WSPR_OPEN_MIN = 2.0
 # Så mange aktive stasjoner (vektet) på båndet uten én eneste spot på en avstand
 # før den avstanden regnes som stengt. Bare for Europa og DX: på nær-avstand er
@@ -609,41 +728,57 @@ WSPR_CLOSED_PATHS = ("eu", "dx")
 # Justeringen gjelder fullt ut nå og klinger av mot modellen med denne tidskonstanten.
 WSPR_TAU_H = 2.0
 WSPR_MAX_AGE_H = 2.0
+# Hvor mye én stasjon fra hver kilde teller. DX-cluster er spotter lagt inn av
+# folk, som helst melder det sjeldne, så der teller hver stasjon halvt.
+# Celler uten "src" er WSPR.
+SPOT_WEIGHT = {"wspr": 1.0, "pskr": 1.0, "rbn": 1.0, "dxc": 0.5}
 
 
 def wspr_nowcast(lat: float, lon: float, cells: list[dict]) -> dict:
-    """Hva WSPR-spottene rundt stedet sier om hvert bånd og hver avstand.
+    """Hva spottene rundt stedet sier om hvert bånd og hver avstand.
 
-    Svarer med {avstand: {bånd: {"st", "act", "snr", "obs"}}}, der `obs` er
-    den observerte ratingen (1–3 når båndet går, 0 når det er stille tross
-    aktivitet) eller None når spottene ikke sier noe sikkert.
+    Svarer med {avstand: {bånd: {"st", "act", "snr", "obs", "open", "src"}}}, der
+    `obs` er den observerte ratingen (1–3 når båndet går og SNR er kjent, 0 når
+    det er stille tross aktivitet) eller None når spottene ikke sier noe sikkert
+    om styrken. `open` er sann når båndet går (også når bare DX-cluster uten SNR
+    har sett det), og `src` er antall stasjoner med spotter per kilde.
     """
     acc: dict[str, dict] = {}
     for c in cells:
         d = distance_km(lat, lon, c["lat"], c["lon"])
         if d > WSPR_RADIUS_KM:
             continue
-        w = 1 / (1 + (d / WSPR_SCALE_KM) ** 2)
+        src = c.get("src", "wspr")
+        w = SPOT_WEIGHT.get(src, 1.0) / (1 + (d / WSPR_SCALE_KM) ** 2)
         for p in PATHS:
-            a = acc.setdefault(p.id, {}).setdefault(c["band"], {"st": 0.0, "act": 0.0, "raw": 0, "snr": 0.0})
-            a["act"] += w * c["act"]
+            a = acc.setdefault(p.id, {}).setdefault(
+                c["band"], {"st": 0.0, "act": 0.0, "raw": 0, "snr": 0.0, "sw": 0.0, "src": {}})
+            a["act"] += w * c.get("act", 0)
             s = c.get(p.id)
             if s:
                 a["st"] += w * s[0]
                 a["raw"] += s[0]
-                a["snr"] += w * s[0] * s[1]
+                a["src"][src] = a["src"].get(src, 0) + s[0]
+                if s[1] is not None:
+                    a["sw"] += w * s[0]
+                    a["snr"] += w * s[0] * s[1]
     out: dict[str, dict] = {}
     for pid, bands in acc.items():
         for band, a in bands.items():
-            snr = a["snr"] / a["st"] if a["st"] > 0 else None
+            snr = a["snr"] / a["sw"] if a["sw"] > 0 else None
             obs = None
-            if a["st"] >= WSPR_OPEN_MIN:
-                obs = max(1, snr_rate(snr))
+            is_open = a["st"] >= WSPR_OPEN_MIN
+            if is_open:
+                obs = None if snr is None else max(1, snr_rate(snr))
             elif pid in WSPR_CLOSED_PATHS and a["raw"] == 0 and a["act"] >= WSPR_ACTIVE_MIN:
                 obs = 0
             out.setdefault(pid, {})[band] = {"st": round(a["st"], 2), "act": round(a["act"], 2),
-                                            "snr": None if snr is None else round(snr, 1), "obs": obs}
+                                            "snr": None if snr is None else round(snr, 1), "obs": obs,
+                                            "open": is_open, "src": a["src"]}
     return out
+
+
+spots_nowcast = wspr_nowcast
 
 
 def wspr_target(model_rating: int, obs: int) -> int:
@@ -678,10 +813,14 @@ def apply_wspr(hours: list[dict], obs: dict, obs_time: datetime) -> list[dict]:
         return hours
     for pid, bands in obs.items():
         for band, o in bands.items():
-            if o["obs"] is None:
+            m0 = hours[0]["paths"][pid]["bands"][band]["rating"]
+            if o["obs"] is not None:
+                delta = wspr_target(m0, o["obs"]) - m0
+            elif o.get("open"):
+                # Åpent, men uten kjent styrke (bare DX-cluster): i alle fall svakt.
+                delta = max(1, m0) - m0
+            else:
                 continue
-            delta = wspr_target(hours[0]["paths"][pid]["bands"][band]["rating"], o["obs"]) \
-                - hours[0]["paths"][pid]["bands"][band]["rating"]
             if delta == 0:
                 continue
             for h in hours:
@@ -696,6 +835,24 @@ def apply_wspr(hours: list[dict], obs: dict, obs_time: datetime) -> list[dict]:
                     h["paths"][pid]["bands"][band] = {"rating": r, "es": old["es"] and r > 0,
                                                       "wspr": r - old["rating"]}
     return hours
+
+
+def merge_spots(sets: list) -> dict | None:
+    """Slår sammen spotdata fra flere kilder (wspr.json, spots.json, live-henting).
+
+    Hvert sett har "time" og "cells". Sett som er mer enn WSPR_MAX_AGE_H eldre enn
+    det nyeste, tas ikke med. Tiden for det samlede settet er det eldste som er
+    med, så justeringen ikke gjelder fullt ut lenger enn den eldste kilden tilsier.
+    """
+    sets = [s for s in sets if s and s.get("cells") is not None and s.get("time")]
+    if not sets:
+        return None
+    ts = [datetime.fromisoformat(s["time"].replace("Z", "+00:00")) for s in sets]
+    newest = max(ts)
+    keep = [(t, s) for t, s in zip(ts, sets) if (newest - t).total_seconds() <= WSPR_MAX_AGE_H * 3600]
+    oldest = min(t for t, _ in keep)
+    return {"time": oldest.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+            "cells": [c for _, s in keep for c in s["cells"]]}
 
 
 # ---------- Prognose mot et valgt mål ----------
@@ -847,7 +1004,7 @@ def nowcast_target(lat: float, lon: float, now: datetime, stations: list[dict], 
                    kp_at: Callable[[datetime], float], path: dict) -> dict:
     """Ionosondejustering regnet der signalet mot målet reflekteres."""
     pts = [tuple(p) for p in path["points"]]
-    return nowcast(lat, lon, now, stations, sfi, kp_at, pts, NOWCAST_PRIOR)
+    return nowcast(lat, lon, now, stations, sfi, kp_at, pts, NOWCAST_PRIOR, NOWCAST_KIND[path["class"]])
 
 
 def add_target(
@@ -857,17 +1014,20 @@ def add_target(
     path: dict,
     sfi: float,
     kp_at: Callable[[datetime], float],
-    correction: float = 1.0,
+    correction: float | dict = 1.0,
     vtarget: dict | None = None,
     voacap_sfi: float | None = None,
     events: dict | None = None,
+    calibration: dict | None = None,
 ) -> list[dict]:
     """Legger prognosen mot målet inn som `paths["target"]` i hvert steg av `forecast`.
 
     `path` er fra `target_path`. Den enkle modellen regnes langs banen: MUF er
     den laveste av foF2 × M i punktene som styrer stien, LUF følger dagslyset der
     hoppene krysser D-laget og nordlyssonen langs hele banen. `correction` er
-    foF2-faktoren fra `nowcast_target`, og den klinger av som i `forecast`.
+    foF2-faktoren (eller hele svaret) fra `nowcast_target`, og den går over i
+    døgnprofilen som i `forecast` (`correction_at`). `calibration` er kalibreringen
+    mot spotter; avstandsklassen stien ligner mest, bestemmer hvilken som brukes.
     `vtarget` er VOACAP-tabellen fra `voacap_target`; bånd- og MUF-siden flyttes
     som for avstandsklassene, med foF2-forholdet i punktet som styrer MUF.
     Ekstra D-lagsdempning (utbrudd, protoner) regnes i hvert hopp. Er målet
@@ -889,9 +1049,8 @@ def add_target(
     for h in hours:
         t = datetime.fromisoformat(h["time"].replace("Z", "+00:00"))
         ahead = (t - t0).total_seconds() / 3600
-        decay = math.exp(-ahead / NOWCAST_TAU_H)
         kp = kp_at(t)
-        c = correction ** decay
+        c = correction_at(correction, ahead, t)
         # MUF: punktet med lavest foF2 × M styrer.
         best = None
         for q in pts:
@@ -907,7 +1066,8 @@ def add_target(
         if vtarget:
             q = best[0]
             base = iono(q[0], q[1], t, sfi if voacap_sfi is None else voacap_sfi, 0).fof2
-            pd = voacap_path(voacap_hour(vtarget, t), 0, best[1] / base, pd, aurora > 0)
+            offs = calibration_offsets(calibration, lat, lon, t, kp).get(p.id)
+            pd = voacap_path(voacap_hour(vtarget, t), 0, best[1] / base, pd, aurora > 0, offs)
         ends = target_grayline(lat, lon, path["lat"], path["lon"], t)
         if ends:
             pd = apply_grayline(pd, aurora > 0)
