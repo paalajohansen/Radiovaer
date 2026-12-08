@@ -246,6 +246,9 @@ def test_forecast_endpoint_matches_python(tmp_path):
                   "sources": {"rbn": {"time": _iso(now - timedelta(minutes=20)), "window_min": 15, "cells": len(sc["rbn"])},
                               "dxc": {"time": _iso(now - timedelta(minutes=20)), "window_min": 60, "cells": len(sc["dxc"])}},
                   "cells": sc["rbn"] + sc["dxc"]}
+    from tests.test_spots import all_links
+    sl = all_links()
+    spots_file["links"] = sl["rbn"] + sl["dxc"]
     (data / "spots.json").write_text(json.dumps(spots_file))
     cal = make_cal()
     (data / "calib").mkdir()
@@ -266,6 +269,7 @@ def test_forecast_endpoint_matches_python(tmp_path):
             except OSError:
                 time.sleep(0.1)
         php = json.loads(body)
+        php_to = json.loads(urllib.request.urlopen(url + "&to=40.71,-74.0", timeout=10).read())
         with pytest.raises(urllib.error.HTTPError):
             urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/forecast.php?lat=95&lon=0", timeout=10)
     finally:
@@ -287,6 +291,13 @@ def test_forecast_endpoint_matches_python(tmp_path):
     assert php["spots"]["time"] == merged["time"]
     assert {k: v["from"] for k, v in php["spots"]["sources"].items()} == {"wspr": "hourly", "rbn": "hourly", "dxc": "hourly"}
     assert php["spots"]["obs"] == json.loads(json.dumps(model.wspr_nowcast(lat, lon, merged["cells"])))
+    # Mot New York: spotparene fra timesfilen (RBN, DX-cluster) flytter stien mot målet.
+    tm = model.merge_spots([wspr, {"time": spots_file["time"], "cells": sc["rbn"], "links": sl["rbn"], "link_srcs": ["rbn"]},
+                            {"time": spots_file["time"], "cells": sc["dxc"], "links": sl["dxc"], "link_srcs": ["dxc"]}])
+    tobs = model.target_spots(lat, lon, model.target_path(lat, lon, 40.71, -74.0), tm)
+    assert php_to["target"]["spots"]["obs"] == json.loads(json.dumps(tobs["target"]))
+    assert php_to["target"]["spots"]["obs"]["20m"]["open"]
+    assert php_to["spots"]["sources"]["rbn"]["links"] == len(sl["rbn"])
     assert abs(php["nowcast"]["nvis"]["factor"] - nc["nvis"]["factor"]) < 0.002
     assert len(php["hours"]) == 48 and php["step_minutes"] == 30
     assert php["calibration"] == {"generated_at": cal["generated_at"], "groups": cal["groups"]}

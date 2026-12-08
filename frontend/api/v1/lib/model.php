@@ -638,13 +638,17 @@ function merge_spots(array $sets): ?array
     if (!$sets) return null;
     $ts = array_map(fn($s) => parse_time($s['time']), $sets);
     $newest = max($ts);
-    $oldest = null; $cells = [];
+    $oldest = null; $cells = []; $links = []; $srcs = [];
     foreach ($sets as $i => $s) {
         if ($newest - $ts[$i] > WSPR_MAX_AGE_H * 3600) continue;
         $oldest = $oldest === null ? $ts[$i] : min($oldest, $ts[$i]);
         foreach ($s['cells'] as $c) $cells[] = $c;
+        foreach ($s['links'] ?? [] as $x) $links[] = $x;
+        foreach ($s['link_srcs'] ?? [] as $x) $srcs[$x] = true;
     }
-    return ['time' => iso($oldest), 'cells' => $cells];
+    $srcs = array_keys($srcs);
+    sort($srcs);
+    return ['time' => iso($oldest), 'cells' => $cells, 'links' => $links, 'link_srcs' => $srcs];
 }
 
 function wspr_target(int $model, int $obs): int
@@ -679,6 +683,80 @@ function apply_wspr(array $hours, array $obs, float $obsTime): array
         }
     }
     return $hours;
+}
+
+// ---------- Spotter mot målet (som target_spots i model.py) ----------
+const TARGET_SPOT_FAR = [0.15, 500.0, 1500.0];
+const TARGET_SPOT_OPEN_MIN = 1.0;
+const TARGET_SILENT_SRCS = ['wspr'];
+
+function target_spot_radius(float $km): float
+{
+    return clamp(TARGET_SPOT_FAR[0] * $km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2]);
+}
+
+/** Spotpar mellom stedet og målet → ['target' => [bånd => st, act, snr, obs, open, src]] for apply_wspr. */
+function target_spots(float $lat, float $lon, array $path, ?array $spots): array
+{
+    if (!$spots) return [];
+    if ($path['class'] === 'nvis') {
+        $near = wspr_nowcast($lat, $lon, $spots['cells'] ?? [])['nvis'] ?? null;
+        return $near ? ['target' => $near] : [];
+    }
+    $tlat = (float)$path['lat']; $tlon = (float)$path['lon'];
+    $rt = target_spot_radius((float)$path['km']);
+    $acc = [];
+    $empty = ['st' => 0.0, 'here' => 0.0, 'there' => 0.0, 'raw' => 0, 'snr' => 0.0, 'sw' => 0.0, 'src' => []];
+    foreach ($spots['links'] ?? [] as $x) {
+        foreach ([[$x['a'], $x['b']], [$x['b'], $x['a']]] as [$a, $b]) {
+            $d1 = distance_km($lat, $lon, (float)$a[0], (float)$a[1]);
+            $d2 = distance_km($tlat, $tlon, (float)$b[0], (float)$b[1]);
+            if ($d1 > WSPR_RADIUS_KM || $d2 > $rt) continue;
+            $src = $x['src'] ?? 'wspr';
+            $w = (SPOT_WEIGHT[$src] ?? 1.0) / (1 + ($d1 / WSPR_SCALE_KM) ** 2) / (1 + (2 * $d2 / $rt) ** 2);
+            $s = $acc[$x['band']] ?? $empty;
+            $s['st'] += $w * $x['n'];
+            $s['raw'] += $x['n'];
+            $s['src'][$src] = ($s['src'][$src] ?? 0) + $x['n'];
+            if (($x['snr'] ?? null) !== null) {
+                $s['sw'] += $w * $x['n'];
+                $s['snr'] += $w * $x['n'] * $x['snr'];
+            }
+            $acc[$x['band']] = $s;
+            break;
+        }
+    }
+    $silent = array_values(array_intersect($spots['link_srcs'] ?? [], TARGET_SILENT_SRCS));
+    foreach ($spots['cells'] ?? [] as $c) {
+        $src = $c['src'] ?? 'wspr';
+        if (!in_array($src, $silent, true)) continue;
+        $act = (SPOT_WEIGHT[$src] ?? 1.0) * ($c['act'] ?? 0);
+        $d1 = distance_km($lat, $lon, (float)$c['lat'], (float)$c['lon']);
+        $d2 = distance_km($tlat, $tlon, (float)$c['lat'], (float)$c['lon']);
+        if ($d1 <= WSPR_RADIUS_KM) {
+            $s = $acc[$c['band']] ?? $empty;
+            $s['here'] += $act / (1 + ($d1 / WSPR_SCALE_KM) ** 2);
+            $acc[$c['band']] = $s;
+        }
+        if ($d2 <= $rt) {
+            $s = $acc[$c['band']] ?? $empty;
+            $s['there'] += $act / (1 + (2 * $d2 / $rt) ** 2);
+            $acc[$c['band']] = $s;
+        }
+    }
+    $out = [];
+    foreach ($acc as $band => $a) {
+        $snr = $a['sw'] > 0 ? $a['snr'] / $a['sw'] : null;
+        $act = min($a['here'], $a['there']);
+        $open = $a['st'] >= TARGET_SPOT_OPEN_MIN;
+        $obs = null;
+        if ($open) $obs = $snr === null ? null : max(1, snr_rate($snr));
+        elseif ($a['raw'] == 0 && $act >= WSPR_ACTIVE_MIN) $obs = 0;
+        if ($a['raw'] == 0 && $obs === null) continue;
+        $out[$band] = ['st' => round2($a['st']), 'act' => round2($act), 'snr' => $snr === null ? null : round($snr, 1),
+            'obs' => $obs, 'open' => $open, 'src' => (object)$a['src']];
+    }
+    return $out ? ['target' => $out] : [];
 }
 
 // ---------- Prognose mot et valgt mål (som target_path, voacap_target og add_target i model.py) ----------

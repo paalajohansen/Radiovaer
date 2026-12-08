@@ -840,8 +840,10 @@ def apply_wspr(hours: list[dict], obs: dict, obs_time: datetime) -> list[dict]:
 def merge_spots(sets: list) -> dict | None:
     """Slår sammen spotdata fra flere kilder (wspr.json, spots.json, live-henting).
 
-    Hvert sett har "time" og "cells". Sett som er mer enn WSPR_MAX_AGE_H eldre enn
-    det nyeste, tas ikke med. Tiden for det samlede settet er det eldste som er
+    Hvert sett har "time" og "cells", og kan ha "links" (spotpar mellom to steder,
+    se `target_spots`) og "link_srcs" (kildene settet har par fra, også når det
+    ikke ble noen). Sett som er mer enn WSPR_MAX_AGE_H eldre enn det nyeste, tas
+    ikke med. Tiden for det samlede settet er det eldste som er
     med, så justeringen ikke gjelder fullt ut lenger enn den eldste kilden tilsier.
     """
     sets = [s for s in sets if s and s.get("cells") is not None and s.get("time")]
@@ -852,7 +854,9 @@ def merge_spots(sets: list) -> dict | None:
     keep = [(t, s) for t, s in zip(ts, sets) if (newest - t).total_seconds() <= WSPR_MAX_AGE_H * 3600]
     oldest = min(t for t, _ in keep)
     return {"time": oldest.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-            "cells": [c for _, s in keep for c in s["cells"]]}
+            "cells": [c for _, s in keep for c in s["cells"]],
+            "links": [x for _, s in keep for x in s.get("links") or []],
+            "link_srcs": sorted({x for _, s in keep for x in s.get("link_srcs") or []})}
 
 
 # ---------- Prognose mot et valgt mål ----------
@@ -1089,6 +1093,97 @@ def add_target(
             pd = apply_absorption(pd, k, TARGET_PASSES_PER_HOP * len(hop_pts))
         h["paths"]["target"] = pd
     return hours
+
+
+# ---------- Spotter mot målet ----------
+
+# Spotpar (sender og mottaker) der én ende er nær stedet (som i `wspr_nowcast`)
+# og den andre nær målet. Nær målet betyr innenfor en andel av stilengden, men
+# minst og høyst så mange km: et par 900 km fra New York sier fortsatt mye om
+# stien Oslo–New York, et par 900 km fra Roma sier lite om Oslo–Roma.
+TARGET_SPOT_FAR = (0.15, 500.0, 1500.0)  # andel, minst km, høyst km
+# Så mange par (vektet etter avstand i begge ender og kilde) før stien regnes
+# som åpen. Ett tydelig par holder: det er direkte bevis for akkurat denne stien.
+TARGET_SPOT_OPEN_MIN = 1.0
+# Bare disse kildene kan si at stien er stille. WSPR-stasjoner sender og lytter
+# i samme mønster over hele verden, så aktivitet i begge ender uten ett eneste par
+# betyr noe. RBN-skimmere hører bare dem som kaller CQ, og to skimmere hører
+# aldri hverandre, så der betyr stillhet ingenting.
+TARGET_SILENT_SRCS = ("wspr",)
+
+
+def target_spot_radius(km: float) -> float:
+    """Hvor nær målet den andre enden av et spotpar må være."""
+    return _clamp(TARGET_SPOT_FAR[0] * km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2])
+
+
+def target_spots(lat: float, lon: float, path: dict, spots: dict | None) -> dict:
+    """Hva spottene mellom stedet og målet sier om hvert bånd mot målet.
+
+    `path` er fra `target_path`, `spots` fra `merge_spots` (med "links": spotpar
+    {"src", "band", "a": [lat, lon], "b": [lat, lon], "n": antall par, "snr"}).
+    Et par teller når én ende er innenfor WSPR_RADIUS_KM fra stedet og den andre
+    innenfor `target_spot_radius` fra målet, med vekt etter avstanden i begge ender.
+
+    Svarer med {"target": {bånd: {"st", "act", "snr", "obs", "open", "src"}}} i samme
+    form som `wspr_nowcast`, så `apply_wspr` kan flytte prognosen mot målet. Er
+    målet så nært at det er nær-avstanden, er det spottene rundt stedet for den.
+    """
+    if not spots:
+        return {}
+    if path["class"] == "nvis":
+        near = wspr_nowcast(lat, lon, spots.get("cells") or []).get("nvis")
+        return {"target": near} if near else {}
+    tlat, tlon = path["lat"], path["lon"]
+    rt = target_spot_radius(path["km"])
+    acc: dict[str, dict] = {}
+
+    def slot(band: str) -> dict:
+        return acc.setdefault(band, {"st": 0.0, "here": 0.0, "there": 0.0, "raw": 0, "snr": 0.0, "sw": 0.0, "src": {}})
+
+    for x in spots.get("links") or []:
+        for a, b in ((x["a"], x["b"]), (x["b"], x["a"])):
+            d1 = distance_km(lat, lon, a[0], a[1])
+            d2 = distance_km(tlat, tlon, b[0], b[1])
+            if d1 > WSPR_RADIUS_KM or d2 > rt:
+                continue
+            src = x.get("src", "wspr")
+            w = SPOT_WEIGHT.get(src, 1.0) / (1 + (d1 / WSPR_SCALE_KM) ** 2) / (1 + (2 * d2 / rt) ** 2)
+            s = slot(x["band"])
+            s["st"] += w * x["n"]
+            s["raw"] += x["n"]
+            s["src"][src] = s["src"].get(src, 0) + x["n"]
+            if x.get("snr") is not None:
+                s["sw"] += w * x["n"]
+                s["snr"] += w * x["n"] * x["snr"]
+            break  # samme par skal ikke telle to ganger
+    silent = [x for x in spots.get("link_srcs") or [] if x in TARGET_SILENT_SRCS]
+    for c in spots.get("cells") or []:
+        src = c.get("src", "wspr")
+        if src not in silent:
+            continue
+        sw = SPOT_WEIGHT.get(src, 1.0) * c.get("act", 0)
+        d1 = distance_km(lat, lon, c["lat"], c["lon"])
+        d2 = distance_km(tlat, tlon, c["lat"], c["lon"])
+        if d1 <= WSPR_RADIUS_KM:
+            slot(c["band"])["here"] += sw / (1 + (d1 / WSPR_SCALE_KM) ** 2)
+        if d2 <= rt:
+            slot(c["band"])["there"] += sw / (1 + (2 * d2 / rt) ** 2)
+    out: dict[str, dict] = {}
+    for band, a in acc.items():
+        snr = a["snr"] / a["sw"] if a["sw"] > 0 else None
+        act = min(a["here"], a["there"])
+        is_open = a["st"] >= TARGET_SPOT_OPEN_MIN
+        obs = None
+        if is_open:
+            obs = None if snr is None else max(1, snr_rate(snr))
+        elif a["raw"] == 0 and act >= WSPR_ACTIVE_MIN:
+            obs = 0
+        if a["raw"] == 0 and obs is None:
+            continue
+        out[band] = {"st": round(a["st"], 2), "act": round(act, 2), "snr": None if snr is None else round(snr, 1),
+                     "obs": obs, "open": is_open, "src": a["src"]}
+    return {"target": out} if out else {}
 
 
 def target_grayline(lat: float, lon: float, tlat: float, tlon: float, t: datetime) -> list[dict]:
