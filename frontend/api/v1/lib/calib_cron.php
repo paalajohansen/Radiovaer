@@ -20,8 +20,7 @@ if (PHP_SAPI !== 'cli') {
 }
 require __DIR__ . '/calib.php';
 
-$home = getenv('HOME') ?: (function_exists('posix_getpwuid') ? (posix_getpwuid(posix_geteuid())['dir'] ?? '') : '');
-$ini = getenv('RADIOVAER_DB_INI') ?: rtrim((string)$home, '/') . '/.radiovaer-db.ini';
+$ini = Radiovaer\calib_db_ini();
 $dataDir = realpath(__DIR__ . '/../../../data') ?: __DIR__ . '/../../../data';
 $args = array_slice($argv, 1);
 $stamp = gmdate('Y-m-d H:i') . ' UTC';

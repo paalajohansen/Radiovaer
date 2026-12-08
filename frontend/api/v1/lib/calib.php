@@ -48,6 +48,19 @@ const CALIB_ACCURACY_D = 60;
 
 // ---------- Database ----------
 
+/** Hvor databaseoppsettet ligger: RADIOVAER_DB_INI, ellers ~/.radiovaer-db.ini for brukeren som
+ * kjører PHP (på webserveren: eieren av filene, siden HOME ofte mangler der). */
+function calib_db_ini(): string
+{
+    $env = getenv('RADIOVAER_DB_INI');
+    if ($env) return $env;
+    $home = getenv('HOME') ?: '';
+    if (!$home && function_exists('posix_getpwuid')) {
+        $home = (posix_getpwuid(posix_geteuid())['dir'] ?? '') ?: (posix_getpwuid((int)fileowner(__FILE__))['dir'] ?? '');
+    }
+    return rtrim((string)$home, '/') . '/.radiovaer-db.ini';
+}
+
 /** Kobler til databasen fra en ini-fil med host, port, name, user og password (eller dsn). */
 function calib_db(string $iniFile): \PDO
 {

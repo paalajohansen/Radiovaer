@@ -74,6 +74,7 @@ button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); ba
         <tr><td><code>places/{id}.json</code></td><td>Prognose for et fast sted, regnet for stedets eksakte koordinater. For eksempel <code>places/oslo.json</code>, <code>places/tromso.json</code>, <code>places/new-york.json</code>. Alle id-ene står i <code>index.json</code>.</td></tr>
         <tr><td><code>forecast/{lat}_{lon}.json</code></td><td>Prognose for et punkt i et rutenett over hele kloden, hver 5. breddegrad (−70 til 80) og hver 10. lengdegrad (−180 til 170). For eksempel <code>forecast/60_10.json</code> eller <code>forecast/-35_150.json</code>.</td></tr>
         <tr><td><code>angle.php?km=…&amp;mhz=…</code></td><td>Utstrålingsvinkel: regner ut hvilken vinkel som treffer et punkt et gitt antall km unna på en gitt frekvens, med reell refleksjonshøyde og jordkrumning. Se <a href="#vinkel">under</a>.</td></tr>
+        <tr><td><code>history.php?type=…</code></td><td>Historikk fra databasen: hver spottgruppe time for time med målt og ventet SNR og rating, treffsikkerhet per døgn, loggede timer og tidligere kalibreringer. Se <a href="#historikk">under</a>.</td></tr>
         <tr><td><code>../../data/calib/calibration.json</code></td><td>Kalibreringen modellen bruker: SNR-korreksjon i dB per avstand, bånd, lokal soltid, breddegradssone og Kp. Se <a href="#kalibrering">under</a>.</td></tr>
         <tr><td><code>../../data/calib/accuracy.json</code></td><td>Treffsikkerheten per døgn (siste 60) og per bånd (siste 14 døgn), med og uten kalibreringen. Det samme som vises på <a href="treffsikkerhet.html">treffsikkerhetssiden</a>.</td></tr>
         <tr><td><code>spaceweather.json</code></td><td>Romværet prognosen bygger på: solfluks (SFI), solflekktall, Kp nå og Kp-prognosen fra NOAA, røntgen- og protonfluks fra GOES.</td></tr>
@@ -151,6 +152,21 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
   "snr": { "eu": { "20m": [ [ [-1.5, -2.0], [-2.2, -3.1], [-2.0, -2.4] ], ... ], ... }, ... }
 }</code></pre>
     <p><code>snr[avstand][bånd][blokk][sone][kp]</code> er korreksjonen i dB. Blokk er lokal soltid (UTC + lengdegrad/15) delt på <code>block_hours</code>, sone er 0, 1 eller 2 for geomagnetisk breddegrad under, mellom og over <code>zones</code>, og kp er 1 når Kp er minst <code>kp_split</code>. Bare båndene 80–10 m har korreksjon, siden de kommer fra VOACAP.</p>
+  </section>
+
+  <section id="historikk">
+    <h2>Historikk</h2>
+    <p>Alt kalibreringen bygger på, ligger i en database og kan hentes med <code>history.php</code>. Tider er UTC, enten som dato (<code>2026-12-01</code>) eller tidspunkt (<code>2026-12-01T13:00Z</code>); <code>to</code> er ikke med. Legg til <code>format=csv</code> for CSV i stedet for JSON.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Kall</th><th>Innhold</th></tr></thead>
+      <tbody>
+        <tr><td><code>history.php?type=obs&amp;from=…&amp;to=…</code></td><td>Hver spottgruppe (senderens 4-tegns lokator, bånd og avstand) time for time, høyst 7 døgn og 20 000 rader per kall. Filtre: <code>band</code>, <code>path</code>, <code>src</code> og <code>loc</code> (2 eller 4 tegn, f.eks. <code>JO</code> eller <code>JO59</code>). Feltene: <code>snr_meas</code> målt median SNR i dB-Hz ved 100 W, <code>snr_model</code> VOACAP-SNR før kalibreringen, <code>snr_off</code> korreksjonen som gjaldt da, <code>r_meas</code>, <code>r_model</code> og <code>r_cal</code> målt rating og prognosens rating uten og med kalibrering, <code>n</code> spotter, <code>tx</code>/<code>rx</code> stasjoner, <code>pwr</code> median effekt i dBm, <code>km</code> snittavstand, <code>kp</code>, <code>nc</code> ionosondefaktoren, <code>muf</code>, og cellen i kalibreringen (<code>blk</code>, <code>zone</code>, <code>kpc</code>).</td></tr>
+        <tr><td><code>history.php?type=daily</code></td><td>Treffsikkerhet per døgn med og uten kalibrering (standard siste 30 døgn, høyst 400). Samme filtre som over, unntatt <code>loc</code>.</td></tr>
+        <tr><td><code>history.php?type=hours</code></td><td>Timene som er logget, per kilde, med antall grupper.</td></tr>
+        <tr><td><code>history.php?type=calibration</code></td><td>Listen over utregnede kalibreringer. Med <code>&amp;at=2026-12-05</code>: hele kalibreringen som gjaldt da, i samme format som <code>calibration.json</code>.</td></tr>
+      </tbody>
+    </table></div>
+<pre><code>curl "https://lb7pj.no/radiovaer/api/v1/history.php?type=obs&amp;from=2026-12-07&amp;to=2026-12-08&amp;band=40m&amp;loc=JO&amp;format=csv"</code></pre>
   </section>
 
   <section>

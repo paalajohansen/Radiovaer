@@ -152,3 +152,65 @@ def test_run_logs_hours_writes_calibration_and_accuracy(tmp_path):
     offs = model.calibration_offsets(cal, 59.5, 10.9, t2, 2.33)
     assert offs["eu"]["20m"] != 0
     assert len(newest) == 1 and newest[0]["snr_off"] == offs["eu"]["20m"]
+
+
+def test_history_endpoint(tmp_path):
+    """history.php mot en SQLite-database fylt av timesjobben."""
+    import os
+    import socket
+    import time
+    import urllib.error
+    import urllib.request
+
+    site = tmp_path / "site"
+    shutil.copytree(Path(__file__).resolve().parents[2] / "frontend" / "api", site / "api")
+    data = _site(site)
+    db = tmp_path / "calib.sqlite"
+    last = NOW.replace(minute=0) - timedelta(hours=1)
+    g = {"band": "20m", "loc": "JO59", "lat": 59.5, "lon": 10.9, "path": "eu", "n": 12, "tx": 1, "rx": 9,
+         "snr": 41.0, "pwr": 37.0, "km": 1200.0}
+    hours = {str(int((last - timedelta(hours=k)).timestamp())): [g, {**g, "band": "40m", "loc": "JN58"}] for k in range(3)}
+    php({"mode": "run", "dsn": f"sqlite:{db}", "data": str(data), "now": int(NOW.timestamp()), "sources": {"wspr": hours}})
+    ini = tmp_path / "db.ini"
+    ini.write_text(f'dsn = "sqlite:{db}"\n')
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    proc = subprocess.Popen(["php", "-S", f"127.0.0.1:{port}", "-t", str(site)],
+                            env={**os.environ, "RADIOVAER_DB_INI": str(ini)},
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    base = f"http://127.0.0.1:{port}/api/v1/history.php"
+
+    def get(q):
+        for _ in range(50):
+            try:
+                return urllib.request.urlopen(base + q, timeout=10).read().decode()
+            except urllib.error.HTTPError:
+                raise
+            except OSError:
+                time.sleep(0.1)
+        raise AssertionError("ingen server")
+
+    try:
+        out = json.loads(get("?type=obs&from=2026-12-08&to=2026-12-09"))
+        assert out["count"] == 6 and not out["truncated"]
+        assert out["rows"][0]["time"] == "2026-12-08T09:00:00Z" and out["rows"][0]["r_meas"] == 2
+        assert json.loads(get("?type=obs&from=2026-12-08&to=2026-12-09&loc=jo"))["count"] == 3
+        assert json.loads(get("?type=obs&from=2026-12-08&to=2026-12-09&band=40m&path=eu"))["count"] == 3
+        csv = get("?type=obs&from=2026-12-08&to=2026-12-09&format=csv").splitlines()
+        assert csv[0].startswith("time,ts,src,band") and len(csv) == 7
+        daily = json.loads(get("?type=daily&from=2026-12-01&to=2026-12-09"))
+        assert [d["day"] for d in daily["rows"]] == ["2026-12-08"] and daily["rows"][0]["groups"] == 6
+        assert len(json.loads(get("?type=hours&from=2026-12-08&to=2026-12-09"))["rows"]) == 3
+        runs = json.loads(get("?type=calibration"))["rows"]
+        assert len(runs) == 1
+        cal = json.loads(get("?type=calibration&at=2026-12-08"))
+        assert cal["snr"]["eu"]["20m"] and cal["groups"] == 6
+        for bad in ("?type=obs&from=2026-11-01&to=2026-12-09", "?type=obs&band=2m", "?type=obs&from=x",
+                    "?type=nope", "?type=obs&loc=J'"):
+            with pytest.raises(urllib.error.HTTPError) as e:
+                get(bad)
+            assert e.value.code == 400, bad
+    finally:
+        proc.terminate()
