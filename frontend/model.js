@@ -12,9 +12,9 @@
     { name: "60m", mhz: 5.36 }, { name: "80m", mhz: 3.65 }, { name: "160m", mhz: 1.85 }
   ];
   var PATHS = [
-    { id: "nvis", name: "Nær (0–400 km)", m: 1.05, lufBase: 1.2, lufDay: 2.5, aurora: 0.6 },
-    { id: "eu", name: "Europa (500–2500 km)", m: 2.7, lufBase: 1.5, lufDay: 4.5, aurora: 1.0 },
-    { id: "dx", name: "DX (3000+ km)", m: 3.2, lufBase: 1.6, lufDay: 6.0, aurora: 1.0 }
+    { id: "nvis", name: "Nær (0–400 km)", m: 1.05, lufBase: 1.2, lufDay: 2.5 },
+    { id: "eu", name: "Europa (500–2500 km)", m: 2.7, lufBase: 1.5, lufDay: 4.5 },
+    { id: "dx", name: "DX (3000+ km)", m: 3.2, lufBase: 1.6, lufDay: 6.0 }
   ];
   var J2000 = Date.UTC(2000, 0, 1, 12);
 
@@ -71,12 +71,11 @@
     fof2 *= 1 - 0.045 * Math.max(0, kp - 3) * (0.4 + gm / 90);
     var c0 = sunCos(lat, lon, t);
     var absorption = Math.pow(Math.max(0, c0), 0.75) * (1 + 0.0037 * r) / 1.37;
-    var aurora = gm > 58 ? Math.max(0, kp - 3) * 1.4 * clamp((gm - 58) / 10, 0, 1) : 0;
-    return { fof2: fof2, absorption: absorption, aurora: aurora, sunCos: c0, ssn: r };
+    return { fof2: fof2, absorption: absorption, sunCos: c0, ssn: r };
   }
 
   function pathFreqs(io, p) {
-    return { muf: io.fof2 * p.m, luf: p.lufBase + p.lufDay * io.absorption + io.aurora * p.aurora };
+    return { muf: io.fof2 * p.m, luf: p.lufBase + p.lufDay * io.absorption };
   }
 
   function rate(f, muf, luf) {
@@ -262,7 +261,7 @@
   }
 
   /* Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene (se model.py). */
-  function voacapPath(vp, hour, ratio, simple, aurora, offsets, trace) {
+  function voacapPath(vp, hour, ratio, simple, offsets, trace) {
     var order = VOACAP_BANDS.map(function (b, k) { return k; })
       .sort(function (a, b) { return VOACAP_BANDS[a].mhz - VOACAP_BANDS[b].mhz; });
     var freqs = order.map(function (k) { return VOACAP_BANDS[k].mhz; });
@@ -279,7 +278,6 @@
       raw[name] = Math.round(s * 10) / 10;
       var r = snrRate(s + cal[k]);
       if (f > muf) r = Math.min(r, 1);
-      if (aurora && k <= peak) r = Math.min(r, simple.bands[name].rating);
       bands[name] = { rating: r, es: false };
     });
     var lo = VOACAP_BANDS[order[0]].name, hi = VOACAP_BANDS[order[order.length - 1]].name;
@@ -412,11 +410,13 @@
   /* `steps` steg på `stepMin` minutter (60 som standard, 30 gir halvtimer). */
   function forecast(lat, lon, startMs, steps, sfi, kpAt, correction, voacap, voacapSfi, events, measured, stepMin, calibration, trace) {
     var step = (stepMin || 60) * 60e3, start = Math.floor(startMs / step) * step, out = [], anchor = {};
+    var ev = events || {}, geo = absorptionGeometry(lat, lon), ov = ovationUsable(ev.ovation, start);
     function corr(pid) {
       return correction != null && typeof correction === "object" && pid in correction ? correction[pid] : correction;
     }
     for (var i = 0; i < steps; i++) {
       var t = start + i * step, ahead = i * step / 3600e3, kp = kpAt(t), raw = iono(lat, lon, t, sfi, kp), paths = {};
+      var decay = Math.exp(-ahead / NOWCAST_TAU_H), sub = subsolarMlon(t), wOv = ovationWeight(ov, t);
       var decay = Math.exp(-ahead / NOWCAST_TAU_H), gl = grayline(lat, lon, t);
       var offs = voacap ? calibrationOffsets(calibration, lat, lon, t, kp) : {};
       PATHS.forEach(function (p) {
@@ -431,12 +431,13 @@
             if (!(p.id in anchor)) anchor[p.id] = clamp(fr.muf / (vp.muf[0] * ratio), ANCHOR_LIMITS[0], ANCHOR_LIMITS[1]);
             ratio *= Math.pow(anchor[p.id], decay);
           }
-          pd = voacapPath(vp, 0, ratio, pd, io.aurora > 0, offs[p.id], trace);
+          pd = voacapPath(vp, 0, ratio, pd, offs[p.id], trace);
           if (p.id in anchor && decay >= ANCHOR_CLOSED_MIN) {
             BANDS.forEach(function (b) { if (b.mhz > pd.muf) pd.bands[b.name] = { rating: 0, es: false }; });
           }
         }
-        if (gl && GRAYLINE_PATHS.indexOf(p.id) >= 0) pd = applyGrayline(pd, io.aurora > 0);
+        var ab = absorptionK(DLAYER_PASSES[p.id], geo[p.id], t, ahead, kp, ev, sub, wOv), kMed = median(ab.ks);
+        if (gl && GRAYLINE_PATHS.indexOf(p.id) >= 0) pd = applyGrayline(pd, kMed >= ABSORB_REPORT_K);
         BANDS.forEach(function (b) {
           if (pd.bands[b.name].rating < 1 && esPossible(lat, lon, t, p, b.mhz)) pd.bands[b.name] = { rating: 1, es: true };
         });
@@ -446,7 +447,12 @@
             if (r > pd.bands[b.name].rating) pd.bands[b.name] = { rating: r, es: b.mhz > pd.muf };
           });
         }
-        if (events) pd = applyAbsorption(pd, dlayerK(lat, lon, t, ahead, kp, events.xray, events.protons), DLAYER_PASSES[p.id]);
+        pd = applyAbsorption(pd, kMed, 1);
+        var mx = Math.max.apply(null, ab.ks);
+        if (mx >= ABSORB_REPORT_K) {
+          var peakPart = Math.max.apply(null, ABSORB_CAUSES.map(function (c) { return ab.parts[c]; }));
+          pd.absorb = { k: ab.ks.map(roundHalfEven), cause: ABSORB_CAUSES.filter(function (c) { return ab.parts[c] >= 0.3 * peakPart; }) };
+        }
         paths[p.id] = pd;
       });
       out.push({
@@ -455,6 +461,140 @@
       });
     }
     return out;
+  }
+
+  // ---------- Nordlys og polkalott langs banen (som i model.py) ----------
+  var DLAYER_POINTS = {
+    nvis: [[0, 1]],
+    eu: [[200, 0.5], [1100, 0.5]],
+    dx: [[750, 0.25], [2500, 0.25], [4000, 0.25], [5750, 0.25]]
+  };
+  var AURORA_KP0 = 1.5, OVATION_MIN = 10, OVATION_DB = 0.015, OVATION_TAU_H = 1.5, OVATION_MAX_AGE_H = 2;
+  var AURORA_MIN_GM = 45, ABSORB_REPORT_K = 30, ABSORB_CAUSES = ["flare", "pca", "aurora"];
+  var POLE_LAT = 80.7, POLE_LON = -72.7;
+
+  // Pythons round() runder halvdeler til partall; gjør det samme her så API-ene blir like.
+  function roundHalfEven(x) {
+    var r = Math.round(x);
+    return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r;
+  }
+
+  function geomagLon(lat, lon) {
+    var pl = POLE_LAT * RAD, d = (lon - POLE_LON) * RAD;
+    var x = Math.cos(lat * RAD) * Math.cos(d) * Math.sin(pl) - Math.sin(lat * RAD) * Math.cos(pl);
+    var y = Math.cos(lat * RAD) * Math.sin(d);
+    return Math.atan2(y, x) / RAD;
+  }
+
+  function subsolarMlon(t) {
+    var d = (t - J2000) / 864e5;
+    var g = (357.529 + 0.98560028 * d) * RAD;
+    var q = 280.459 + 0.98564736 * d;
+    var lam = (q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * RAD;
+    var eps = (23.439 - 0.00000036 * d) * RAD;
+    var dec = Math.asin(Math.sin(eps) * Math.sin(lam));
+    var ra = Math.atan2(Math.cos(eps) * Math.sin(lam), Math.cos(lam));
+    var gmst = ((18.697374558 + 24.06570982441908 * d) % 24 + 24) % 24;
+    var lon = ((ra / RAD - gmst * 15 + 540) % 360 + 360) % 360 - 180;
+    return geomagLon(dec / RAD, lon);
+  }
+
+  function mlt(mlon, subMlon) { return ((12 + (mlon - subMlon) / 15) % 24 + 24) % 24; }
+
+  function ovalA30(gm, mltH, kp) {
+    var y = Math.max(0, kp - AURORA_KP0);
+    if (y === 0) return 0;
+    var x = (1 - Math.cos(mltH * 15 * RAD)) / 2;
+    var eq = (66.5 - 2.05 * kp) * (1 - x) + (74 - 1.0 * kp) * x;
+    var w = (5 + 0.5 * kp) * (1 - x) + (3 + 0.3 * kp) * x;
+    var c = eq + 0.4 * w, s = 0.5 * w + 1;
+    var prof = Math.exp(-0.5 * Math.pow((Math.abs(gm) - c) / s, 2));
+    var side = 0.6 + 0.4 * Math.cos((mltH - 6) * 15 * RAD);
+    return (0.06 * y + 0.03 * y * y) * side * prof;
+  }
+
+  function ovationUsable(ov, startMs) {
+    if (!ov || !ov.north) return null;
+    var t = parseUtc(ov.time);
+    if (startMs - t > OVATION_MAX_AGE_H * 3600e3) return null;
+    var o = {}; Object.keys(ov).forEach(function (k) { o[k] = ov[k]; });
+    o._t = t;
+    return o;
+  }
+
+  function ovationWeight(ov, t) { return ov ? Math.exp(-Math.max(0, (t - ov._t) / 3600e3) / OVATION_TAU_H) : 0; }
+
+  function ovationAt(ov, lat, lon) {
+    var rows = lat >= 0 ? ov.north : ov.south, i = Math.floor(Math.abs(lat) + 0.5) - ov.lat0;
+    if (i < 0 || i >= rows.length) return 0;
+    var row = rows[i], j = Math.floor((((lon % 360) + 360) % 360) / ov.lon_step + 0.5) % row.length;
+    return row[j];
+  }
+
+  function absorptionGeometry(lat, lon) {
+    var out = {};
+    Object.keys(DLAYER_POINTS).forEach(function (pid) {
+      var azs = pid === "nvis" ? [0] : AZ8;
+      out[pid] = azs.map(function (az) {
+        return DLAYER_POINTS[pid].map(function (pw) {
+          var q = pw[0] ? destination(lat, lon, az, pw[0]) : [lat, lon];
+          return [q[0], q[1], geomagLat(q[0], q[1]), geomagLon(q[0], q[1]), pw[1]];
+        });
+      });
+    });
+    return out;
+  }
+
+  /* Ekstra D-lagsdempning langs banen per retning (AZ8), K i dB·MHz² for hele banen.
+   * Svarer med {ks: [...], parts: {flare, pca, aurora}} som absorption_k i model.py. */
+  function absorptionK(passes, dirs, t, ahead, kp, events, subMlon, wOv) {
+    var xray = events.xray, protons = events.protons, ov = wOv > 0 ? events.ovation : null;
+    var ks = [], parts = { flare: 0, pca: 0, aurora: 0 };
+    dirs.forEach(function (pts) {
+      var tot = { flare: 0, pca: 0, aurora: 0 };
+      pts.forEach(function (q) {
+        var la = q[0], lo = q[1], gm = q[2], ml = q[3], w = q[4];
+        if (!xray && !protons && Math.abs(gm) < AURORA_MIN_GM) return;
+        if (xray) tot.flare += w * dlayerK(la, lo, t, ahead, kp, xray, null);
+        if (protons) tot.pca += w * dlayerK(la, lo, t, ahead, kp, null, protons);
+        if (Math.abs(gm) >= AURORA_MIN_GM) {
+          var a = ovalA30(gm, mlt(ml, subMlon), kp);
+          if (ov) a = wOv * OVATION_DB * Math.max(0, ovationAt(ov, la, lo) - OVATION_MIN) + (1 - wOv) * a;
+          tot.aurora += w * 900 * a;
+        }
+      });
+      ABSORB_CAUSES.forEach(function (c) { parts[c] = Math.max(parts[c], passes * tot[c]); });
+      ks.push(passes * (tot.flare + tot.pca + tot.aurora));
+    });
+    if (ks.length === 1) ks = AZ8.map(function () { return ks[0]; });
+    return { ks: ks, parts: parts };
+  }
+
+  /* Hvor langt fra hver ende av et hopp strålen krysser D-laget (som dlayer_offset_km i model.py). */
+  function dlayerOffsetKm(hopKm, h, hd) {
+    h = h == null ? 300 : h; hd = hd == null ? 85 : hd;
+    var r = 6371, phi = hopKm / (2 * r);
+    var b = Math.max(3 * RAD, Math.atan((Math.cos(phi) - r / (r + h)) / Math.sin(phi)));
+    var th = Math.acos(r * Math.cos(b) / (r + hd)) - b;
+    return Math.min(th * r, hopKm / 2);
+  }
+
+  /* D-lagspunktene mot målet, to per hopp (som target_absorption_points i model.py). */
+  function targetAbsorptionPoints(lat, lon, path) {
+    var n = path.hops, km = distanceKm(lat, lon, path.lat, path.lon), hop = km / n, off = dlayerOffsetKm(hop);
+    var az = bearing(lat, lon, path.lat, path.lon), out = [];
+    for (var i = 0; i < n; i++) {
+      [hop * i + off, hop * (i + 1) - off].forEach(function (d) {
+        var q = destination(lat, lon, az, d);
+        out.push([q[0], q[1], geomagLat(q[0], q[1]), geomagLon(q[0], q[1]), 1 / (2 * n)]);
+      });
+    }
+    return out;
+  }
+
+  function median(xs) {
+    var s = xs.slice().sort(function (a, b) { return a - b; }), n = s.length;
+    return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
   }
 
   // ---------- Justering mot faktiske spotter siste time (som wspr_nowcast og apply_wspr i model.py) ----------
@@ -635,11 +775,6 @@
     return out;
   }
 
-  function auroraAt(lat, lon, kp) {
-    var gm = Math.abs(geomagLat(lat, lon));
-    return gm > 58 ? Math.max(0, kp - 3) * 1.4 * clamp((gm - 58) / 10, 0, 1) : 0;
-  }
-
   function esSeenAt(pt, t, f, cells) {
     var best = 0;
     cells.forEach(function (c) {
@@ -658,11 +793,14 @@
         var nv = h.paths.nvis, bands = {};
         Object.keys(nv.bands).forEach(function (b) { bands[b] = Object.assign({}, nv.bands[b]); });
         h.paths.target = { muf: nv.muf, luf: nv.luf, bands: bands };
+        if (nv.absorb) h.paths.target.absorb = { k: nv.absorb.k[0], cause: nv.absorb.cause.slice() };
       });
       return hours;
     }
     var p = PATHS.filter(function (x) { return x.id === path["class"]; })[0], t0 = Date.parse(hours[0].time);
     var hopPts = path.hop_points, corr = correction == null ? 1 : correction;
+    var ev = events || {}, dpts = [targetAbsorptionPoints(lat, lon, path)], passes = TARGET_PASSES_PER_HOP * path.hops;
+    var ov = ovationUsable(ev.ovation, t0);
     hours.forEach(function (h) {
       var t = Date.parse(h.time), ahead = (t - t0) / 3600e3, kp = kpAt(t);
       var c = correctionAt(corr, ahead, t), best = null;
@@ -672,16 +810,17 @@
       });
       var muf = best[1] * path.m;
       var absorption = Math.max.apply(null, hopPts.map(function (q) { return iono(q[0], q[1], t, sfi, kp).absorption; }));
-      var aurora = Math.max.apply(null, path.samples.map(function (q) { return auroraAt(q[0], q[1], kp); }));
-      var luf = p.lufBase + p.lufDay * absorption + aurora * p.aurora, bands = {};
+      var luf = p.lufBase + p.lufDay * absorption, bands = {};
+      // Ekstra D-lagsdempning (nordlys, PCA, utbrudd) der strålen krysser D-laget.
+      var ab = absorptionK(passes, dpts, t, ahead, kp, ev, subsolarMlon(t), ovationWeight(ov, t)), k = ab.ks[0];
       BANDS.forEach(function (b) { bands[b.name] = { rating: rate(b.mhz, muf, luf), es: false }; });
       var pd = { muf: round2(muf), luf: round2(luf), bands: bands };
       if (vtarget) {
         var q = best[0], base = iono(q[0], q[1], t, voacapSfi == null ? sfi : voacapSfi, 0).fof2;
-        pd = voacapPath(voacapHour(vtarget, t), 0, best[1] / base, pd, aurora > 0, calibrationOffsets(calibration, lat, lon, t, kp)[p.id]);
+        pd = voacapPath(voacapHour(vtarget, t), 0, best[1] / base, pd, calibrationOffsets(calibration, lat, lon, t, kp)[p.id]);
       }
       var ends = targetGrayline(lat, lon, path.lat, path.lon, t);
-      if (ends.length) { pd = applyGrayline(pd, aurora > 0); pd.grayline_at = ends; }
+      if (ends.length) { pd = applyGrayline(pd, k >= ABSORB_REPORT_K); pd.grayline_at = ends; }
       var mid = hopPts[0];
       if (path.hops === 1 && path.km >= TARGET_ES_KM[0] && path.km <= TARGET_ES_KM[1]) {
         BANDS.forEach(function (b) {
@@ -694,10 +833,10 @@
           });
         }
       }
-      if (events) {
-        var k = 0;
-        hopPts.forEach(function (q) { k += dlayerK(q[0], q[1], t, ahead, kp, events.xray, events.protons); });
-        pd = applyAbsorption(pd, k / hopPts.length, TARGET_PASSES_PER_HOP * hopPts.length);
+      pd = applyAbsorption(pd, k, 1);
+      if (k >= ABSORB_REPORT_K) {
+        var peakPart = Math.max(ab.parts.flare, ab.parts.pca, ab.parts.aurora);
+        pd.absorb = { k: roundHalfEven(k), cause: ABSORB_CAUSES.filter(function (c) { return ab.parts[c] >= 0.3 * peakPart; }) };
       }
       h.paths.target = pd;
     });
@@ -721,6 +860,9 @@
     nowcast: nowcast, nowcastPaths: nowcastPaths, correctionAt: correctionAt, profileSlot: profileSlot, M3000_REF: M3000_REF, distanceKm: distanceKm, destination: destination,
     VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath,
     kpWithEstimate: kpWithEstimate, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esObserved: esObserved, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
+    geomagLon: geomagLon, subsolarMlon: subsolarMlon, mlt: mlt, ovalA30: ovalA30, ovationAt: ovationAt,
+    absorptionGeometry: absorptionGeometry, absorptionK: absorptionK, median: median, AZ8: AZ8,
+    AURORA_KP0: AURORA_KP0, OVATION_MIN: OVATION_MIN, OVATION_DB: OVATION_DB, ABSORB_REPORT_K: ABSORB_REPORT_K,
     sunElev: sunElev, grayline: grayline, GRAYLINE_MAX_MHZ: GRAYLINE_MAX_MHZ, GRAYLINE_PATHS: GRAYLINE_PATHS,
     calibrationCell: calibrationCell, calibrationOffsets: calibrationOffsets,
     wsprNowcast: wsprNowcast, spotsNowcast: wsprNowcast, mergeSpots: mergeSpots, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM,

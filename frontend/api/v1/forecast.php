@@ -81,6 +81,9 @@ $kpAt = M\kp_with_estimate(M\kp_from_series($live['kp_series'] ?? [], (float)$li
 $sfi = (float)$live['sfi'];
 $events = ['xray' => $live['xray']['flux'] ?? null, 'protons' => $live['protons']['flux'] ?? null];
 if (!empty($live['es']['cells'])) $events['es'] = $live['es']['cells'];
+// Nordlysvarselet (OVATION) gir nordlysovalen de nærmeste timene; uten det regnes den fra Kp.
+$ovation = read_json("$dataDir/ovation.json");
+if ($ovation) $events['ovation'] = $ovation;
 
 // Ionosonder: én justering per avstand, regnet der signalet reflekteres, med
 // døgnprofil for timene framover (se nowcast() og correction_at() i model.py).
@@ -149,6 +152,7 @@ echo json_encode([
     'place' => ['lat' => $lat, 'lon' => $lon],
     'sfi' => $sfi, 'kp_now' => $live['kp_now'], 'ssn' => round(M\ssn_from_sfi($sfi)),
     'voacap' => $vc !== null, 'step_minutes' => $stepMin,
+    'ovation' => $ovation['time'] ?? null,
     'calibration' => ($cal && $vc !== null) ? ['generated_at' => $cal['generated_at'] ?? null, 'groups' => $cal['groups'] ?? null] : null,
     'nowcast' => $nc,
     'target' => $tinfo,

@@ -95,6 +95,8 @@
     var events = { xray: live.xray ? live.xray.flux : null, protons: live.protons ? live.protons.flux : null };
     // Sporadisk E sett i WSPR-spotter siste time åpner 12–6 m for Europa-avstanden.
     if (live.es && live.es.cells) events.es = live.es.cells;
+    // NOAAs nordlysvarsel (OVATION) gir nordlysovalen de nærmeste timene; ellers regnes den fra Kp.
+    if (state.ovation) events.ovation = state.ovation;
     var p = state.place, now = Date.now();
     // Modellen justeres mot målte ionosonder i nærheten.
     // Én justering per avstand, regnet der signalet reflekteres (midtveis på hvert hopp).
@@ -228,6 +230,13 @@
     }).then(function (d) { state.wspr = d; }).catch(function () { state.wspr = null; });
   }
 
+  function loadOvation() {
+    return fetch("data/ovation.json", { cache: "no-cache" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (d) { state.ovation = d; }).catch(function () { state.ovation = null; });
+  }
+
   function loadSpots() {
     return fetch("data/spots.json", { cache: "no-cache" }).then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
@@ -252,7 +261,7 @@
   }
 
   function loadAll() {
-    return loadIonosondes().then(loadWspr).then(loadSpots).then(loadCalibration).then(loadVoacapMeta).then(loadVoacapRows).then(loadVoacapDir).then(loadIndices);
+    return loadIonosondes().then(loadWspr).then(loadSpots).then(loadCalibration).then(loadOvation).then(loadVoacapMeta).then(loadVoacapRows).then(loadVoacapDir).then(loadIndices);
   }
 
   function loadIndices() {
@@ -353,10 +362,55 @@
         out.push("<b>Protonhendelse S" + sScale(l.protons.flux) + "</b> · " + Math.round(l.protons.flux) +
           " pfu over 10 MeV. Stier gjennom polområdet (PCA) er dempet, mest om dagen og på de lave båndene.");
       }
+      var ab = absorbAlert();
+      if (ab) out.push(ab);
       if (l.kp_now >= 5) out.push("<b>Geomagnetisk storm G" + Math.min(5, Math.floor(l.kp_now) - 4) + "</b> · Kp " + l.kp_now.toFixed(1) + ". Lavere MUF og nordlysabsorpsjon langt nord.");
     }
     $("alerts").innerHTML = out.map(function (x) { return "<p>" + x + "</p>"; }).join("");
     $("alerts").hidden = !out.length;
+  }
+
+  // Retninger der nordlys, polkalott eller utbrudd demper banen merkbart (3 dB eller mer på 40 m).
+  var DIRS = ["N", "NØ", "Ø", "SØ", "S", "SV", "V", "NV"];
+  var CAUSE = { aurora: "nordlys", pca: "polkalottabsorpsjon (PCA)", flare: "solutbrudd" };
+  var ABSORB_ALERT_K = 3 * 7.1 * 7.1;
+  function dampedDirs(pd) {
+    if (!pd || !pd.absorb) return [];
+    return pd.absorb.k.map(function (k, i) { return { dir: DIRS[i], k: k }; })
+      .filter(function (x) { return x.k >= ABSORB_ALERT_K; });
+  }
+  function absorbAlert() {
+    var d = state.data;
+    if (!d || !d.hours) return null;
+    var n = Math.min(d.hours.length, 24 * 60 / STEP_MIN);
+    // Mot et valgt mål: én bane, så dempningen står rett i ratingen.
+    if (state.target && d.hours[0].paths.target) {
+      for (var j = 0; j < n; j++) {
+        var ta = d.hours[j].paths.target.absorb;
+        if (!ta || ta.k < ABSORB_ALERT_K) continue;
+        var tt = ta.cause.indexOf("aurora") >= 0 ? "Nordlysdempning" : ta.cause.indexOf("pca") >= 0 ? "Polkalottdempning" : "D-lagsdempning";
+        return "<b>" + tt + " mot " + esc(state.target.name) + (j === 0 ? "" : " fra kl. " + timeOf(Date.parse(d.hours[j].time))) + "</b> · " +
+          "Banen er dempet av " + listBands(ta.cause.map(function (c) { return CAUSE[c]; })) + ", omtrent " + num(ta.k / (7.1 * 7.1), 0) +
+          " dB på 40 m og " + num(ta.k / (14.2 * 14.2), 0) + " dB på 20 m.";
+      }
+    }
+    for (var i = 0; i < n; i++) {
+      var h = d.hours[i], dx = dampedDirs(h.paths.dx);
+      if (!dx.length) continue;
+      var pd = h.paths.dx, all = dx.length === 8, worst = Math.max.apply(null, dx.map(function (x) { return x.k; }));
+      var causes = pd.absorb.cause.map(function (c) { return CAUSE[c]; });
+      var title = pd.absorb.cause.indexOf("aurora") >= 0 ? "Nordlysdempning" : pd.absorb.cause.indexOf("pca") >= 0 ? "Polkalottdempning" : "D-lagsdempning";
+      return "<b>" + title + (i === 0 ? "" : " fra kl. " + timeOf(Date.parse(h.time))) + "</b> · " +
+        (all ? "DX i alle retninger" : "DX mot " + listBands(dx.map(function (x) { return x.dir; }))) +
+        " er dempet av " + listBands(causes) + ", opptil " + num(worst / (7.1 * 7.1), 0) + " dB på 40 m og " + num(worst / (14.2 * 14.2), 0) +
+        " dB på 20 m." + (dx.length < 4 ? " Ratingen for DX følger de andre retningene, så disse banene kan være stengt selv om tabellen ser grei ut." : " Ratingen for DX er trukket ned tilsvarende.") +
+        (function () {
+          var eu = dampedDirs(h.paths.eu);
+          if (!eu.length) return "";
+          return " Europa " + (eu.length === 8 ? "i alle retninger" : "mot " + listBands(eu.map(function (x) { return x.dir; }))) + " er også dempet.";
+        })();
+    }
+    return null;
   }
 
   // ---------- Rådata for gjeldende time ----------
@@ -405,6 +459,15 @@
     return Object.keys(s).filter(function (k) { return s[k].cells > 0; }).map(function (k) { return SPOT_NAMES[k] || k; }).join(", ") || "ingen kilder";
   }
 
+  // Nordlysovalen over stedet: OVATION-sannsynlighet, magnetisk lokaltid og Kp-ovalens grense.
+  function auroraHere(p, t, kp) {
+    var gm = M.geomagLat(p.lat, p.lon), ml = M.mlt(M.geomagLon(p.lat, p.lon), M.subsolarMlon(t));
+    var x = (1 - Math.cos(ml * 15 * Math.PI / 180)) / 2, eq = (66.5 - 2.05 * kp) * (1 - x) + (74 - kp) * x;
+    var ov = state.ovation ? "OVATION " + Math.round(M.ovationAt(state.ovation, p.lat, p.lon)) + " % (varsel " + esc(state.ovation.time.slice(11, 16)) + " UTC)" : "OVATION mangler";
+    return ov + " · magnetisk lokaltid " + num(ml, 1) + " · Kp-ovalens sørgrense " + num(eq, 1) +
+      "° geomagnetisk (stedet " + num(Math.abs(gm), 1) + "°) · " + num(M.ovalA30(gm, ml, kp), 2) + " dB ved 30 MHz fra Kp";
+  }
+
   function renderRaw() {
     var d = state.data, r = d.raw, p = state.place, l = state.live || FALLBACK, h0 = d.hours[0];
     var t = Date.parse(h0.time), kp = r.kpAt(t), io = M.iono(p.lat, p.lon, t, d.sfi, kp);
@@ -434,10 +497,14 @@
       ["foF2 brukt", num(corr, 2) + " MHz over stedet · MUF-faktor mot VOACAP " + M.PATHS.map(function (pp) {
         return SHORT[pp.id] + " × " + num(io.fof2 * M.correctionAt(nc[pp.id], 0, t) / base, 3);
       }).join(", ")],
+      ["Nordlysoval", auroraHere(p, t, kp)],
       ["Ekstra D-lagsdempning", ["nvis", "eu", "dx"].map(function (pid) {
-        var kk = M.dlayerK(p.lat, p.lon, t, 0, kp, k.xray, k.protons) * M.DLAYER_PASSES[pid];
-        return SHORT[pid] + " " + (kk > 0 ? num(kk / 49, 1) + " dB på 40 m" : "0");
-      }).join(" · ")],
+        var ab = h0.paths[pid].absorb;
+        if (!ab) return SHORT[pid] + " 0";
+        var med = M.median(ab.k);
+        return SHORT[pid] + " " + num(med / 50.41, 1) + " dB på 40 m" + (pid === "nvis" ? "" : " (median; " +
+          ab.k.map(function (x, i) { return DIRS[i] + " " + num(x / 50.41, 0); }).join(", ") + ")");
+      }).join(" · ") + " <small>flare, PCA og nordlys der strålen går gjennom D-laget</small>"],
       ["Sporadisk E sett", esSeen(p, k.es, l.es)],
       ["Spotter siste time", wsprSeen(d.wspr)],
       ["VOACAP", m ? (d.voacap ? "median for " + m.year + "-" + String(m.month).padStart(2, "0") + ", regnet " + esc(m.generated_at.replace("T", " ").slice(0, 16)) + " UTC" : "tabeller ikke lastet") : "mangler"]

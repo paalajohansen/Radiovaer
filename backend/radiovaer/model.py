@@ -30,7 +30,6 @@ class PathClass:
     m_factor: float  # MUF = foF2 * M
     luf_base: float
     luf_day: float
-    aurora_weight: float
 
 
 BANDS: list[Band] = [
@@ -40,9 +39,9 @@ BANDS: list[Band] = [
 ]
 
 PATHS: list[PathClass] = [
-    PathClass("nvis", "Nær (0–400 km)", 1.05, 1.2, 2.5, 0.6),
-    PathClass("eu", "Europa (500–2500 km)", 2.7, 1.5, 4.5, 1.0),
-    PathClass("dx", "DX (3000+ km)", 3.2, 1.6, 6.0, 1.0),
+    PathClass("nvis", "Nær (0–400 km)", 1.05, 1.2, 2.5),
+    PathClass("eu", "Europa (500–2500 km)", 2.7, 1.5, 4.5),
+    PathClass("dx", "DX (3000+ km)", 3.2, 1.6, 6.0),
 ]
 
 RATING_LABELS = ["Stengt", "Svakt", "Godt", "Meget godt"]
@@ -90,7 +89,6 @@ def sfi_from_ssn(ssn: float) -> float:
 class Iono:
     fof2: float
     absorption: float  # D-lagsfaktor, 0 om natta
-    aurora: float  # ekstra LUF i MHz fra nordlysabsorpsjon
     sun_cos: float
     ssn: float
 
@@ -121,13 +119,12 @@ def iono(lat: float, lon: float, t: datetime, sfi: float, kp: float) -> Iono:
 
     c0 = sun_cos(lat, lon, t)
     absorption = max(0.0, c0) ** 0.75 * (1 + 0.0037 * r) / 1.37
-    aurora = max(0.0, kp - 3) * 1.4 * _clamp((gm - 58) / 10, 0, 1) if gm > 58 else 0.0
-    return Iono(fof2=fof2, absorption=absorption, aurora=aurora, sun_cos=c0, ssn=r)
+    return Iono(fof2=fof2, absorption=absorption, sun_cos=c0, ssn=r)
 
 
 def path_freqs(io: Iono, p: PathClass) -> tuple[float, float]:
     muf = io.fof2 * p.m_factor
-    luf = p.luf_base + p.luf_day * io.absorption + io.aurora * p.aurora_weight
+    luf = p.luf_base + p.luf_day * io.absorption
     return muf, luf
 
 
@@ -211,7 +208,7 @@ def grayline(lat: float, lon: float, t: datetime) -> dict | None:
 
 def apply_grayline(pd: dict, aurora: bool) -> dict:
     """Hever 160–40 m ett trinn på lange avstander i gråsonen, så lenge båndet ligger
-    under MUF og det ikke er nordlysforhold. Bånd det gjelder listes i pd["grayline"]."""
+    under MUF og det ikke er merkbar ekstra D-lagsdempning (nordlys, PCA, utbrudd). Bånd det gjelder listes i pd["grayline"]."""
     names = []
     if not aurora:
         for b in BANDS:
@@ -461,14 +458,14 @@ def voacap_hour(vp: dict, t: datetime) -> dict:
     }
 
 
-def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool,
+def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
                 offsets: dict | None = None, trace: bool = False) -> dict:
     """Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene.
 
     `ratio` er foF2 justert for Kp og ionosonder delt på foF2 en rolig dag; den
     flytter MUF-siden av kurven (bånd over toppen leses av ved f / ratio). Bånd
-    over median-MUF åpner under halvparten av dagene og får høyst «svakt». Under
-    nordlysforhold kan ikke de lave båndene bli bedre enn den enkle modellen sier.
+    over median-MUF åpner under halvparten av dagene og får høyst «svakt».
+    Nordlys- og polkalottdempning legges på etterpå, langs banen (`absorption_k`).
     160 m og 6 m ligger utenfor VOACAP-tabellene og tas fra den enkle modellen,
     men 160 m blir aldri bedre enn 80 m, og 6 m følger 10 m når MUF når opp.
     `offsets` er {bånd: dB} fra kalibreringen mot WSPR (`calibration_offsets`); de
@@ -490,8 +487,6 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool,
         r = snr_rate(s + cal[k])
         if f > muf:
             r = min(r, 1)
-        if aurora and k <= peak:
-            r = min(r, simple["bands"][VOACAP_BANDS[order[k]].name]["rating"])
         bands[VOACAP_BANDS[order[k]].name] = {"rating": r, "es": False}
     lo, hi = VOACAP_BANDS[order[0]].name, VOACAP_BANDS[order[-1]].name
     for b in BANDS:
@@ -639,7 +634,10 @@ def forecast(
     `voacap_sfi` er solfluksen tabellene ble regnet for, slik at en annen SFI
     (live eller «hva hvis») flytter MUF tilsvarende.
     `events` er {"xray": W/m², "protons": pfu} målt nå; de gir ekstra D-lagsdempning
-    som klinger av utover i prognosen. `events["es"]` er cellene fra `es.py`; de
+    som klinger av utover i prognosen. `events["ovation"]` er NOAAs nordlysvarsel
+    (`ovation.py`); uten det regnes nordlysovalen ut fra Kp. Dempningen regnes der
+    strålen går gjennom D-laget i åtte retninger, og ratingen følger medianretningen;
+    retningene står i `absorb` når dempningen er merkbar. `events["es"]` er cellene fra `es.py`; de
     åpner 12–6 m for Europa-avstanden noen timer der sporadisk E er sett.
     `measured` er avstandsklassene der `correction` bygger på ionosonder i nærheten;
     for dem i ANCHORED_PATHS festes VOACAP-MUF til målt foF2 den første timen,
@@ -654,10 +652,15 @@ def forecast(
     start = start.replace(minute=start.minute - start.minute % step_minutes if step_minutes < 60 else 0)
     out = []
     anchor: dict[str, float] = {}
+    ev = events or {}
+    geo = absorption_geometry(lat, lon)
+    ov = ovation_usable(ev.get("ovation"), start)
     for i in range(hours):
         t = start + timedelta(minutes=i * step_minutes)
         ahead = i * step_minutes / 60
         kp = kp_at(t)
+        sub = subsolar_mlon(t)
+        w_ov = ovation_weight(ov, t)
         raw = iono(lat, lon, t, sfi, kp)
         decay = math.exp(-ahead / NOWCAST_TAU_H)
         gl = grayline(lat, lon, t)
@@ -680,13 +683,16 @@ def forecast(
                         a = muf / (vp["muf"][0] * ratio)
                         anchor[p.id] = _clamp(a, *ANCHOR_LIMITS)
                     ratio *= anchor[p.id] ** decay
-                pd = voacap_path(vp, 0, ratio, pd, io.aurora > 0, offs.get(p.id), trace)
+                pd = voacap_path(vp, 0, ratio, pd, offs.get(p.id), trace)
                 if p.id in anchor and decay >= ANCHOR_CLOSED_MIN:
                     for b in BANDS:
                         if b.mhz > pd["muf"]:
                             pd["bands"][b.name] = {"rating": 0, "es": False}
+            # Ekstra D-lagsdempning langs banen; merkbar dempning tar også bort gråsoneløftet.
+            ks, parts = absorption_k(DLAYER_PASSES[p.id], geo[p.id], t, ahead, kp, ev, sub, w_ov)
+            k = _median(ks)
             if gl and p.id in GRAYLINE_PATHS:
-                pd = apply_grayline(pd, io.aurora > 0)
+                pd = apply_grayline(pd, k >= ABSORB_REPORT_K)
             for b in BANDS:
                 if pd["bands"][b.name]["rating"] < 1 and es_possible(lat, lon, t, p, b.mhz):
                     pd["bands"][b.name] = {"rating": 1, "es": True}
@@ -695,9 +701,11 @@ def forecast(
                     r = es_observed(lat, lon, t, b.mhz, events["es"]) if b.mhz >= 24 else 0
                     if r > pd["bands"][b.name]["rating"]:
                         pd["bands"][b.name] = {"rating": r, "es": b.mhz > pd["muf"]}
-            if events:
-                k = dlayer_k(lat, lon, t, ahead, kp, events.get("xray"), events.get("protons"))
-                pd = apply_absorption(pd, k, DLAYER_PASSES[p.id])
+            pd = apply_absorption(pd, k, 1.0)
+            if max(ks) >= ABSORB_REPORT_K:
+                peak = max(parts.values())
+                pd["absorb"] = {"k": [round(x) for x in ks],
+                                "cause": [c for c in ABSORB_CAUSES if parts[c] >= 0.3 * peak]}
             paths[p.id] = pd
         out.append({
             "time": t.isoformat().replace("+00:00", "Z"),
@@ -709,6 +717,189 @@ def forecast(
             "paths": paths,
         })
     return out
+
+
+# ---------- Nordlys og polkalott langs banen ----------
+
+# Der strålen går gjennom D-laget (rundt 85 km), som (km fra stedet, andel av
+# dempningen) for hver avstandsklasse. Regnet for refleksjon i 300 km virtuell høyde:
+# ett hopp på 1300 km for Europa (elevasjon ~21°) og to hopp på 3250 km for DX
+# (~3°, så strålen går lenge lavt gjennom D-laget). Nær-avstanden går rett opp.
+DLAYER_POINTS = {
+    "nvis": [(0.0, 1.0)],
+    "eu": [(200.0, 0.5), (1100.0, 0.5)],
+    "dx": [(750.0, 0.25), (2500.0, 0.25), (4000.0, 0.25), (5750.0, 0.25)],
+}
+# Under denne Kp er nordlysdempningen så liten at VOACAP-medianen dekker den.
+AURORA_KP0 = 1.5
+# OVATION gir sannsynlighet (%) for nordlys. Under OVATION_MIN er det vanlig rolig
+# nivå; over gir hvert prosentpoeng OVATION_DB dB dempning ved 30 MHz (riometer).
+OVATION_MIN = 10.0
+OVATION_DB = 0.015
+OVATION_TAU_H = 1.5  # varselet gjelder ca. en halvtime fram; så tar Kp-modellen over
+OVATION_MAX_AGE_H = 2.0
+# Lavere enn dette (geomagnetisk) når ikke nordlysovalen, og uten utbrudd eller
+# protoner er det da ingen ekstra dempning å regne på.
+AURORA_MIN_GM = 45.0
+# `absorb` tas med i prognosen når en retning har minst så mye (dB·MHz²):
+# 30 gir 2 dB på 80 m og 0,15 dB på 20 m.
+ABSORB_REPORT_K = 30.0
+ABSORB_CAUSES = ("flare", "pca", "aurora")
+
+_POLE_LAT, _POLE_LON = 80.7, -72.7
+
+
+def geomag_lon(lat: float, lon: float) -> float:
+    """Geomagnetisk lengdegrad (grader, østover) i samme dipol som `geomag_lat`."""
+    pl, d = _POLE_LAT * RAD, (lon - _POLE_LON) * RAD
+    x = math.cos(lat * RAD) * math.cos(d) * math.sin(pl) - math.sin(lat * RAD) * math.cos(pl)
+    y = math.cos(lat * RAD) * math.sin(d)
+    return math.atan2(y, x) / RAD
+
+
+def subsolar_mlon(t: datetime) -> float:
+    """Geomagnetisk lengdegrad til punktet der sola står i senit."""
+    d = (t - _J2000).total_seconds() / 86400
+    g = (357.529 + 0.98560028 * d) * RAD
+    q = 280.459 + 0.98564736 * d
+    lam = (q + 1.915 * math.sin(g) + 0.020 * math.sin(2 * g)) * RAD
+    eps = (23.439 - 0.00000036 * d) * RAD
+    dec = math.asin(math.sin(eps) * math.sin(lam))
+    ra = math.atan2(math.cos(eps) * math.sin(lam), math.cos(lam))
+    gmst = (18.697374558 + 24.06570982441908 * d) % 24
+    lon = (ra / RAD - gmst * 15 + 540) % 360 - 180
+    return geomag_lon(dec / RAD, lon)
+
+
+def mlt(mlon: float, sub_mlon: float) -> float:
+    """Magnetisk lokaltid i timer (0 = magnetisk midnatt)."""
+    return (12 + (mlon - sub_mlon) / 15) % 24
+
+
+def oval_a30(gm: float, mlt_h: float, kp: float) -> float:
+    """Nordlysdempning (dB ved 30 MHz, rett opp) i nordlysovalen ut fra Kp.
+
+    Ekvatorgrensen følger NOAAs Kp-tabell om natta (66,5° ved Kp 0, 2° sørover per
+    Kp) og ligger lenger nord på dagsiden. Dempningen er størst litt innenfor
+    grensen og på morgensiden (MLT ~6), der energirike elektroner regner inn.
+    """
+    y = max(0.0, kp - AURORA_KP0)
+    if y == 0:
+        return 0.0
+    x = (1 - math.cos(mlt_h * 15 * RAD)) / 2  # 0 midnatt, 1 middag
+    eq = (66.5 - 2.05 * kp) * (1 - x) + (74.0 - 1.0 * kp) * x
+    w = (5 + 0.5 * kp) * (1 - x) + (3 + 0.3 * kp) * x
+    c, s = eq + 0.4 * w, 0.5 * w + 1
+    prof = math.exp(-0.5 * ((abs(gm) - c) / s) ** 2)
+    side = 0.6 + 0.4 * math.cos((mlt_h - 6) * 15 * RAD)
+    return (0.06 * y + 0.03 * y * y) * side * prof
+
+
+def ovation_usable(ov: dict | None, start: datetime) -> dict | None:
+    """OVATION-varselet hvis det finnes og ikke er for gammelt; tid som datetime i `_t`."""
+    if not ov or not ov.get("north"):
+        return None
+    t = datetime.fromisoformat(ov["time"].replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    if (start - t).total_seconds() > OVATION_MAX_AGE_H * 3600:
+        return None
+    return {**ov, "_t": t}
+
+
+def ovation_weight(ov: dict | None, t: datetime) -> float:
+    if not ov:
+        return 0.0
+    return math.exp(-max(0.0, (t - ov["_t"]).total_seconds() / 3600) / OVATION_TAU_H)
+
+
+def ovation_at(ov: dict, lat: float, lon: float) -> float:
+    """Sannsynlighet for nordlys (%) i nærmeste rute i OVATION-rutenettet."""
+    rows = ov["north"] if lat >= 0 else ov["south"]
+    i = int(math.floor(abs(lat) + 0.5)) - ov["lat0"]
+    if i < 0 or i >= len(rows):
+        return 0.0
+    row = rows[i]
+    j = int(math.floor((lon % 360) / ov["lon_step"] + 0.5)) % len(row)
+    return float(row[j])
+
+
+def absorption_geometry(lat: float, lon: float) -> dict:
+    """D-lagspunktene per avstandsklasse og retning (AZ8), med geomagnetiske koordinater.
+
+    Svarer med {avstandsklasse: [[(lat, lon, gm, mlon, andel), ...] per retning]}.
+    Nær-avstanden har bare én retning.
+    """
+    def pt(la: float, lo: float, w: float) -> tuple:
+        return (la, lo, geomag_lat(la, lo), geomag_lon(la, lo), w)
+    out = {}
+    for pid, pts in DLAYER_POINTS.items():
+        azs = [0] if pid == "nvis" else AZ8
+        out[pid] = [[pt(*(destination(lat, lon, az, km) if km else (lat, lon)), w) for km, w in pts] for az in azs]
+    return out
+
+
+def absorption_k(passes: float, dirs: list, t: datetime, ahead: float, kp: float, events: dict,
+                 sub_mlon: float, w_ov: float) -> tuple[list[float], dict]:
+    """Ekstra D-lagsdempning langs banen i hver retning, som K i dB·MHz² for hele banen
+    (en frekvens f mister K / f² dB). `passes` er hvor mange ganger strålen går gjennom
+    D-laget i alt (`DLAYER_PASSES`). Svarer med (K per retning i AZ8-rekkefølge, eller
+    én verdi gjentatt når `dirs` har én retning, og største bidrag fra hver årsak).
+    """
+    xray, protons, ov = events.get("xray"), events.get("protons"), events.get("ovation")
+    ov = ov if w_ov > 0 else None
+    ks = []
+    parts = {c: 0.0 for c in ABSORB_CAUSES}
+    for pts in dirs:
+        tot = {c: 0.0 for c in ABSORB_CAUSES}
+        for la, lo, gm, ml, w in pts:
+            if not xray and not protons and abs(gm) < AURORA_MIN_GM:
+                continue
+            if xray:
+                tot["flare"] += w * dlayer_k(la, lo, t, ahead, kp, xray, None)
+            if protons:
+                tot["pca"] += w * dlayer_k(la, lo, t, ahead, kp, None, protons)
+            if abs(gm) >= AURORA_MIN_GM:
+                a = oval_a30(gm, mlt(ml, sub_mlon), kp)
+                if ov:
+                    a = w_ov * OVATION_DB * max(0.0, ovation_at(ov, la, lo) - OVATION_MIN) + (1 - w_ov) * a
+                tot["aurora"] += w * 900 * a
+        for c in ABSORB_CAUSES:
+            parts[c] = max(parts[c], passes * tot[c])
+        ks.append(passes * sum(tot.values()))
+    if len(ks) == 1:
+        ks = ks * len(AZ8)
+    return ks, parts
+
+
+def dlayer_offset_km(hop_km: float, h: float = 300.0, hd: float = 85.0) -> float:
+    """Hvor langt fra hver ende av et hopp på `hop_km` strålen krysser D-laget (i høyde
+    `hd`) med refleksjon i virtuell høyde `h`, med jordkrumning og minst 3° elevasjon."""
+    r = 6371.0
+    phi = hop_km / (2 * r)
+    b = max(3 * RAD, math.atan((math.cos(phi) - r / (r + h)) / math.sin(phi)))
+    th = math.acos(r * math.cos(b) / (r + hd)) - b
+    return min(th * r, hop_km / 2)
+
+
+def target_absorption_points(lat: float, lon: float, path: dict) -> list[tuple]:
+    """D-lagspunktene mot målet (to per hopp), i samme form som `absorption_geometry`."""
+    n, km = path["hops"], distance_km(lat, lon, path["lat"], path["lon"])
+    hop = km / n
+    off = dlayer_offset_km(hop)
+    az = bearing(lat, lon, path["lat"], path["lon"])
+    out = []
+    for i in range(n):
+        for d in (hop * i + off, hop * (i + 1) - off):
+            la, lo = destination(lat, lon, az, d)
+            out.append((la, lo, geomag_lat(la, lo), geomag_lon(la, lo), 1 / (2 * n)))
+    return out
+
+
+def _median(xs: list[float]) -> float:
+    s = sorted(xs)
+    n = len(s)
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
 
 
 # ---------- Justering mot faktiske spotter siste time ----------
@@ -901,8 +1092,9 @@ def target_path(lat: float, lon: float, tlat: float, tlon: float) -> dict:
 
     `points` er refleksjonspunktene som bestemmer MUF (ett midtveis på stier opp
     til 4000 km, ellers 2000 km inn fra hver ende), `hops` midtpunktet på hvert hopp
-    (der D-laget krysses og dempningen regnes) og `samples` hele banen med høyst
-    500 km mellomrom (for nordlyssonen).
+    og `samples` hele banen med høyst 500 km mellomrom (for kart og visning).
+    Nordlys-, PCA- og flaredempningen regnes der strålen krysser D-laget, to steder
+    per hopp (`target_absorption_points`).
     """
     km = distance_km(lat, lon, tlat, tlon)
     az = bearing(lat, lon, tlat, tlon)
@@ -1024,13 +1216,14 @@ def add_target(
 
     `path` er fra `target_path`. Den enkle modellen regnes langs banen: MUF er
     den laveste av foF2 × M i punktene som styrer stien, LUF følger dagslyset der
-    hoppene krysser D-laget og nordlyssonen langs hele banen. `correction` er
+    hoppene krysser D-laget. `correction` er
     foF2-faktoren (eller hele svaret) fra `nowcast_target`, og den går over i
     døgnprofilen som i `forecast` (`correction_at`). `calibration` er kalibreringen
     mot spotter; avstandsklassen stien ligner mest, bestemmer hvilken som brukes.
     `vtarget` er VOACAP-tabellen fra `voacap_target`; bånd- og MUF-siden flyttes
     som for avstandsklassene, med foF2-forholdet i punktet som styrer MUF.
-    Ekstra D-lagsdempning (utbrudd, protoner) regnes i hvert hopp. Er målet
+    Ekstra D-lagsdempning (nordlys med OVATION eller Kp, PCA, utbrudd) regnes der
+    strålen krysser D-laget, som `absorption_k`; `absorb` har da `k` som ett tall. Er målet
     nærmere enn 400 km, er prognosen den samme som for nær-avstanden.
     """
     if not hours:
@@ -1040,12 +1233,17 @@ def add_target(
             nv = h["paths"]["nvis"]
             h["paths"]["target"] = {"muf": nv["muf"], "luf": nv["luf"],
                                     "bands": {b: dict(v) for b, v in nv["bands"].items()}}
+            if nv.get("absorb"):
+                h["paths"]["target"]["absorb"] = {"k": nv["absorb"]["k"][0], "cause": list(nv["absorb"]["cause"])}
         return hours
     p = next(x for x in PATHS if x.id == path["class"])
     t0 = datetime.fromisoformat(hours[0]["time"].replace("Z", "+00:00"))
     pts = [tuple(x) for x in path["points"]]
     hop_pts = [tuple(x) for x in path["hop_points"]]
-    samples = [tuple(x) for x in path["samples"]]
+    ev = events or {}
+    dpts = [target_absorption_points(lat, lon, path)]
+    passes = TARGET_PASSES_PER_HOP * path["hops"]
+    ov = ovation_usable(ev.get("ovation"), t0)
     for h in hours:
         t = datetime.fromisoformat(h["time"].replace("Z", "+00:00"))
         ahead = (t - t0).total_seconds() / 3600
@@ -1059,18 +1257,20 @@ def add_target(
                 best = (q, fo)
         muf = best[1] * path["m"]
         absorption = max(iono(q[0], q[1], t, sfi, kp).absorption for q in hop_pts)
-        aurora = max(_aurora(q[0], q[1], kp) for q in samples)
-        luf = p.luf_base + p.luf_day * absorption + aurora * p.aurora_weight
+        luf = p.luf_base + p.luf_day * absorption
+        # Ekstra D-lagsdempning (nordlys, PCA, utbrudd) der strålen krysser D-laget.
+        ks, parts = absorption_k(passes, dpts, t, ahead, kp, ev, subsolar_mlon(t), ovation_weight(ov, t))
+        k = ks[0]
         bands = {b.name: {"rating": rate(b.mhz, muf, luf), "es": False} for b in BANDS}
         pd = {"muf": round(muf, 2), "luf": round(luf, 2), "bands": bands}
         if vtarget:
             q = best[0]
             base = iono(q[0], q[1], t, sfi if voacap_sfi is None else voacap_sfi, 0).fof2
             offs = calibration_offsets(calibration, lat, lon, t, kp).get(p.id)
-            pd = voacap_path(voacap_hour(vtarget, t), 0, best[1] / base, pd, aurora > 0, offs)
+            pd = voacap_path(voacap_hour(vtarget, t), 0, best[1] / base, pd, offs)
         ends = target_grayline(lat, lon, path["lat"], path["lon"], t)
         if ends:
-            pd = apply_grayline(pd, aurora > 0)
+            pd = apply_grayline(pd, k >= ABSORB_REPORT_K)
             pd["grayline_at"] = ends
         mid = hop_pts[0]
         es_ok = path["hops"] == 1 and TARGET_ES_KM[0] <= path["km"] <= TARGET_ES_KM[1]
@@ -1083,10 +1283,10 @@ def add_target(
                     r = _es_seen_at(mid, t, b.mhz, events["es"]) if b.mhz >= 24 else 0
                     if r > pd["bands"][b.name]["rating"]:
                         pd["bands"][b.name] = {"rating": r, "es": b.mhz > pd["muf"]}
-        if events:
-            k = sum(dlayer_k(q[0], q[1], t, ahead, kp, events.get("xray"), events.get("protons"))
-                    for q in hop_pts) / len(hop_pts)
-            pd = apply_absorption(pd, k, TARGET_PASSES_PER_HOP * len(hop_pts))
+        pd = apply_absorption(pd, k, 1.0)
+        if k >= ABSORB_REPORT_K:
+            peak = max(parts.values())
+            pd["absorb"] = {"k": round(k), "cause": [c for c in ABSORB_CAUSES if parts[c] >= 0.3 * peak]}
         h["paths"]["target"] = pd
     return hours
 
@@ -1102,12 +1302,6 @@ def target_grayline(lat: float, lon: float, tlat: float, tlon: float, t: datetim
     if there and sun_elev(lat, lon, t) <= GRAYLINE_ELEV[1]:
         out.append({"end": "target", **there})
     return out
-
-
-def _aurora(lat: float, lon: float, kp: float) -> float:
-    """Ekstra LUF fra nordlysabsorpsjon ved et punkt (samme formel som i `iono`)."""
-    gm = abs(geomag_lat(lat, lon))
-    return max(0.0, kp - 3) * 1.4 * _clamp((gm - 58) / 10, 0, 1) if gm > 58 else 0.0
 
 
 def _es_seen_at(pt: tuple[float, float], t: datetime, f: float, cells: list[dict]) -> int:

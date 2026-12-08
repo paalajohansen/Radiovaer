@@ -41,7 +41,10 @@ def test_storm_lowers_muf_and_raises_luf_in_the_north():
     storm = model.iono(69.65, 18.96, t, 145, 7)
     dx = model.PATHS[2]
     assert model.path_freqs(storm, dx)[0] < model.path_freqs(calm, dx)[0]
-    assert model.path_freqs(storm, dx)[1] > model.path_freqs(calm, dx)[1]
+    # Nordlysdempningen kommer langs banen i forecast(): høyere LUF i Tromsø under storm.
+    calm_fc = model.forecast(69.65, 18.96, t, 1, 145, lambda _t: 1)[0]["paths"]["dx"]
+    storm_fc = model.forecast(69.65, 18.96, t, 1, 145, lambda _t: 7)[0]["paths"]["dx"]
+    assert storm_fc["luf"] > calm_fc["luf"] and "aurora" in storm_fc["absorb"]["cause"]
 
 
 def test_rate_boundaries():
