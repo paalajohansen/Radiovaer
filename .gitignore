@@ -6,3 +6,6 @@ frontend/data/
 frontend/api/v1/*.json
 frontend/api/v1/forecast/
 frontend/api/v1/places/
+frontend/api/v1/lib/db.php
+frontend/data/calib/
+frontend/api/v1/lib/calib.log

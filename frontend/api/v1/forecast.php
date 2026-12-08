@@ -88,6 +88,7 @@ if ($wspr) {
 }
 
 header('Cache-Control: public, max-age=120');
+ob_start();
 echo json_encode([
     'generated_at' => M\iso($now),
     'place' => ['lat' => $lat, 'lon' => $lon],
@@ -98,3 +99,23 @@ echo json_encode([
     'wspr' => $wspr ? ['time' => $wspr['time'], 'source' => $wsrc, 'obs' => $wn ?: new stdClass()] : null,
     'hours' => $fc,
 ], JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
+
+// Timesjobben for kalibreringen (lib/calib.php) går her når den er forfalt, etter at svaret er
+// sendt, så ingen egen cron-linje trengs. Den gjør ingenting før databaseoppsettet finnes.
+if (getenv('RADIOVAER_NO_CALIB_RUN')) {
+    ob_end_flush();
+} else {
+    // Svaret er komplett før jobben starter, så nettleseren ikke venter på den.
+    header('Content-Length: ' . ob_get_length());
+    header('Connection: close');
+    ob_end_flush();
+    flush();
+    if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
+    ignore_user_abort(true);
+    require_once __DIR__ . '/lib/calib.php';
+    try {
+        M\calib_maybe_run($dataDir, $now);
+    } catch (Throwable $e) {
+        // Prognosen er allerede sendt; feilen står i lib/calib.log.
+    }
+}

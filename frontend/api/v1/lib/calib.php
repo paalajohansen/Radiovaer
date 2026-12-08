@@ -48,12 +48,14 @@ const CALIB_ACCURACY_D = 60;
 
 // ---------- Database ----------
 
-/** Hvor databaseoppsettet ligger: RADIOVAER_DB_INI, ellers ~/.radiovaer-db.ini for brukeren som
- * kjører PHP (på webserveren: eieren av filene, siden HOME ofte mangler der). */
+/** Hvor databaseoppsettet ligger: RADIOVAER_DB_INI, ellers lib/db.php (skrives av publiseringen
+ * fra GitHub-secrets RADIOVAER_DB_*), ellers ~/.radiovaer-db.ini for brukeren som kjører PHP
+ * (på webserveren: eieren av filene, siden HOME ofte mangler der). */
 function calib_db_ini(): string
 {
     $env = getenv('RADIOVAER_DB_INI');
     if ($env) return $env;
+    if (is_file(__DIR__ . '/db.php')) return __DIR__ . '/db.php';
     $home = getenv('HOME') ?: '';
     if (!$home && function_exists('posix_getpwuid')) {
         $home = (posix_getpwuid(posix_geteuid())['dir'] ?? '') ?: (posix_getpwuid((int)fileowner(__FILE__))['dir'] ?? '');
@@ -61,10 +63,11 @@ function calib_db_ini(): string
     return rtrim((string)$home, '/') . '/.radiovaer-db.ini';
 }
 
-/** Kobler til databasen fra en ini-fil med host, port, name, user og password (eller dsn). */
+/** Kobler til databasen fra en ini-fil med host, port, name, user og password (eller dsn),
+ * eller en .php-fil som svarer med de samme nøklene som en array. */
 function calib_db(string $iniFile): \PDO
 {
-    $c = @parse_ini_file($iniFile);
+    $c = str_ends_with($iniFile, '.php') ? (is_file($iniFile) ? include $iniFile : null) : @parse_ini_file($iniFile);
     if (!$c) throw new \RuntimeException("Fant ikke databaseoppsettet i $iniFile");
     $dsn = $c['dsn'] ?? sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4',
         $c['host'] ?? 'localhost', (int)($c['port'] ?? 3306), $c['name']);
@@ -428,6 +431,36 @@ function calib_write(string $file, array $data): void
 }
 
 /** Det cron-jobben gjør hver time. Svarer med en kort logglinje. */
+/** Kjører timesjobben fra en vanlig forespørsel (forecast.php), slik at det ikke trengs en egen
+ * cron-linje: høyst én gang i timen, etter at spottene for forrige time er kommet inn, og bare én om
+ * gangen. Kalles etter at svaret er sendt. Gjør ingenting uten databaseoppsett. */
+function calib_maybe_run(string $dataDir, ?int $now = null, ?array $sources = null): ?string
+{
+    $now = $now ?? time();
+    $ini = calib_db_ini();
+    if (!is_file($ini) || !is_dir($dataDir)) return null;
+    $stamp = "$dataDir/calib/last_run";
+    $last = is_file($stamp) ? (int)@file_get_contents($stamp) : 0;
+    $due = intdiv($now - CALIB_LAG_S, 3600) * 3600 + CALIB_LAG_S; // siste tidspunkt jobben skulle kjørt
+    if ($last >= $due) return null;
+    @mkdir("$dataDir/calib", 0755, true);
+    $lock = @fopen(sys_get_temp_dir() . '/radiovaer-calib-' . md5(__DIR__) . '.lock', 'c');
+    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) return null;
+    try {
+        file_put_contents($stamp, (string)$now); // også ved feil, så en feil ikke prøves på hvert kall
+        @set_time_limit(600);
+        $msg = calib_run(calib_db($ini), $dataDir, $now, $sources);
+        @file_put_contents(__DIR__ . '/calib.log', gmdate('Y-m-d H:i') . " UTC: $msg\n");
+        return $msg;
+    } catch (\Throwable $e) { // loggen ligger i lib/, som er stengt for nettlesere
+        @file_put_contents(__DIR__ . '/calib.log', gmdate('Y-m-d H:i') . ' UTC: feil: ' . $e->getMessage() . "\n");
+        return null;
+    } finally {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+}
+
 function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, bool $force = false): string
 {
     $calFile = "$dataDir/calib/calibration.json";
