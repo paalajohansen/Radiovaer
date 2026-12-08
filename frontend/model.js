@@ -325,6 +325,33 @@
     return pd;
   }
 
+  // ---------- Gråsone (sol-terminatoren), som grayline i model.py ----------
+  var GRAYLINE_ELEV = [-6, 3], GRAYLINE_MIN_RATE = 2, GRAYLINE_MAX_MHZ = 7.5, GRAYLINE_PATHS = ["eu", "dx"];
+
+  function sunElev(lat, lon, t) { return Math.asin(clamp(sunCos(lat, lon, t), -1, 1)) / RAD; }
+
+  function grayline(lat, lon, t) {
+    var e = sunElev(lat, lon, t);
+    if (e < GRAYLINE_ELEV[0] || e > GRAYLINE_ELEV[1]) return null;
+    var rate = (sunElev(lat, lon, t + 600e3) - sunElev(lat, lon, t - 600e3)) * 3;
+    if (Math.abs(rate) < GRAYLINE_MIN_RATE) return null;
+    return { phase: rate > 0 ? "sunrise" : "sunset", elev: Math.round(e * 10) / 10 };
+  }
+
+  function applyGrayline(pd, aurora) {
+    var names = [];
+    if (!aurora) {
+      BANDS.forEach(function (b) {
+        if (b.mhz > GRAYLINE_MAX_MHZ || b.mhz > pd.muf) return;
+        var old = pd.bands[b.name];
+        pd.bands[b.name] = { rating: Math.min(3, old.rating + 1), es: old.es };
+        names.push(b.name);
+      });
+    }
+    pd.grayline = names;
+    return pd;
+  }
+
   /* Time-for-time prognose. kpAt(tMs) gir forventet Kp for et tidspunkt.
    * correction er foF2-faktoren fra nowcast, som klinger av mot ren modell.
    * voacap er tabellene fra voacapAt; uten dem brukes bare den enkle modellen.
@@ -346,7 +373,7 @@
     function corr(pid) { return correction == null ? 1 : typeof correction === "object" ? correction[pid] : correction; }
     for (var i = 0; i < steps; i++) {
       var t = start + i * step, ahead = i * step / 3600e3, kp = kpAt(t), raw = iono(lat, lon, t, sfi, kp), paths = {};
-      var decay = Math.exp(-ahead / NOWCAST_TAU_H);
+      var decay = Math.exp(-ahead / NOWCAST_TAU_H), gl = grayline(lat, lon, t);
       var offs = voacap ? calibrationOffsets(calibration, lat, lon, t, kp) : {};
       PATHS.forEach(function (p) {
         var io = {}; Object.keys(raw).forEach(function (k) { io[k] = raw[k]; });
@@ -365,6 +392,7 @@
             BANDS.forEach(function (b) { if (b.mhz > pd.muf) pd.bands[b.name] = { rating: 0, es: false }; });
           }
         }
+        if (gl && GRAYLINE_PATHS.indexOf(p.id) >= 0) pd = applyGrayline(pd, io.aurora > 0);
         BANDS.forEach(function (b) {
           if (pd.bands[b.name].rating < 1 && esPossible(lat, lon, t, p, b.mhz)) pd.bands[b.name] = { rating: 1, es: true };
         });
@@ -379,7 +407,7 @@
       });
       out.push({
         time: new Date(t).toISOString().replace(".000Z", "Z"),
-        kp: kp, fof2: round2(raw.fof2 * Math.pow(corr("nvis"), decay)), sun_cos: Math.round(raw.sunCos * 1000) / 1000, paths: paths
+        kp: kp, fof2: round2(raw.fof2 * Math.pow(corr("nvis"), decay)), sun_cos: Math.round(raw.sunCos * 1000) / 1000, grayline: gl, paths: paths
       });
     }
     return out;
@@ -461,6 +489,7 @@
     nowcast: nowcast, nowcastPaths: nowcastPaths, distanceKm: distanceKm, destination: destination,
     VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath,
     kpWithEstimate: kpWithEstimate, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esObserved: esObserved, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
+    sunElev: sunElev, grayline: grayline, GRAYLINE_MAX_MHZ: GRAYLINE_MAX_MHZ, GRAYLINE_PATHS: GRAYLINE_PATHS,
     calibrationCell: calibrationCell, calibrationOffsets: calibrationOffsets,
     wsprNowcast: wsprNowcast, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM
   };

@@ -425,6 +425,42 @@ function apply_absorption(array $pd, float $k, float $passes): array
     return $pd;
 }
 
+// ---------- Gråsone (sol-terminatoren), som grayline i model.py ----------
+const GRAYLINE_ELEV = [-6.0, 3.0];
+const GRAYLINE_MIN_RATE = 2.0;
+const GRAYLINE_MAX_MHZ = 7.5;
+const GRAYLINE_PATHS = ['eu', 'dx'];
+
+function sun_elev(float $lat, float $lon, float $t): float
+{
+    return asin(clamp(sun_cos($lat, $lon, $t), -1, 1)) / RAD;
+}
+
+/** ['phase' => 'sunrise'|'sunset', 'elev' => grader] i gråsonen, ellers null. */
+function grayline(float $lat, float $lon, float $t): ?array
+{
+    $e = sun_elev($lat, $lon, $t);
+    if ($e < GRAYLINE_ELEV[0] || $e > GRAYLINE_ELEV[1]) return null;
+    $rate = (sun_elev($lat, $lon, $t + 600) - sun_elev($lat, $lon, $t - 600)) * 3;
+    if (abs($rate) < GRAYLINE_MIN_RATE) return null;
+    return ['phase' => $rate > 0 ? 'sunrise' : 'sunset', 'elev' => round($e, 1)];
+}
+
+function apply_grayline(array $pd, bool $aurora): array
+{
+    $names = [];
+    if (!$aurora) {
+        foreach (BANDS as $b) {
+            if ($b['mhz'] > GRAYLINE_MAX_MHZ || $b['mhz'] > $pd['muf']) continue;
+            $old = $pd['bands'][$b['name']];
+            $pd['bands'][$b['name']] = ['rating' => min(3, $old['rating'] + 1), 'es' => $old['es']];
+            $names[] = $b['name'];
+        }
+    }
+    $pd['grayline'] = $names;
+    return $pd;
+}
+
 /** Prognose i steg på $stepMinutes (60 eller 30); se forecast() i model.py. $hours er antall steg.
  * $correction er tall eller [avstand => faktor]. */
 function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, callable $kpAt,
@@ -443,6 +479,7 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
         $kp = $kpAt($t);
         $raw = iono($lat, $lon, $t, $sfi, $kp);
         $decay = exp(-$ahead / NOWCAST_TAU_H);
+        $gl = grayline($lat, $lon, $t);
         $offs = $voacap ? calibration_offsets($calibration, $lat, $lon, $t, $kp) : [];
         $paths = [];
         foreach (PATHS as $p) {
@@ -467,6 +504,7 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
                     foreach (BANDS as $b) if ($b['mhz'] > $pd['muf']) $pd['bands'][$b['name']] = ['rating' => 0, 'es' => false];
                 }
             }
+            if ($gl && in_array($p['id'], GRAYLINE_PATHS, true)) $pd = apply_grayline($pd, $io['aurora'] > 0);
             foreach (BANDS as $b) {
                 if ($pd['bands'][$b['name']]['rating'] < 1 && es_possible($lat, $lon, $t, $p, $b['mhz'])) {
                     $pd['bands'][$b['name']] = ['rating' => 1, 'es' => true];
@@ -487,7 +525,7 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
             $paths[$p['id']] = $pd;
         }
         $out[] = ['time' => iso($t), 'kp' => $kp, 'fof2' => round2($raw['fof2'] * $corr('nvis') ** $decay),
-            'sun_cos' => round($raw['sun_cos'], 3), 'paths' => $paths];
+            'sun_cos' => round($raw['sun_cos'], 3), 'grayline' => $gl, 'paths' => $paths];
     }
     return $out;
 }

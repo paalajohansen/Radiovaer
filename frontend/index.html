@@ -20,6 +20,7 @@
   --accent: #c2571a;      /* MUF / signal amber */
   --luf: #6d5bb0;
   --night: rgba(19, 34, 44, 0.07);
+  --gray: #d9902e;        /* gråsone (sol-terminatoren) */
   --r0: #e3e8ea;
   --r1: #bfe0dc;
   --r2: #4fa9a0;
@@ -33,14 +34,14 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #0f1a20; --surface: #16242c; --ink: #e2ebee; --muted: #93a6ae; --line: #2a3b44;
-    --accent: #f08a4b; --luf: #a99af0; --night: rgba(0, 0, 0, 0.28);
+    --accent: #f08a4b; --luf: #a99af0; --night: rgba(0, 0, 0, 0.28); --gray: #e7a94f;
     --r0: #1d2c34; --r1: #24524f; --r2: #2f8f86; --r3: #5fd0c3; --r-text: #0f1a20; --focus: #f08a4b;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
   --bg: #0f1a20; --surface: #16242c; --ink: #e2ebee; --muted: #93a6ae; --line: #2a3b44;
-  --accent: #f08a4b; --luf: #a99af0; --night: rgba(0, 0, 0, 0.28);
+  --accent: #f08a4b; --luf: #a99af0; --night: rgba(0, 0, 0, 0.28); --gray: #e7a94f;
   --r0: #1d2c34; --r1: #24524f; --r2: #2f8f86; --r3: #5fd0c3; --r-text: #0f1a20; --focus: #f08a4b;
   color-scheme: dark;
 }
@@ -96,6 +97,9 @@ td.r0 { background: var(--r0); }
 td.r1 { background: var(--r1); }
 td.r2 { background: var(--r2); color: var(--r-text); }
 td.r3 { background: var(--r3); color: var(--r-text); }
+/* Gråsone: egen rad med fargede ruter, og en stripe øverst i båndene som er hevet. */
+td.glc { background: var(--gray); color: var(--r-text); font-size: 0.7rem; }
+td.gl { background-image: linear-gradient(var(--gray) 0 4px, transparent 4px); }
 td.nowcol, th.nowcol { box-shadow: inset 0 0 0 2px var(--accent); }
 .chart svg { display: block; min-width: 720px; width: 100%; height: auto; }
 .chart text { font-family: var(--f-mono); font-size: 11px; fill: var(--muted); }
@@ -191,6 +195,7 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
         <span><i class="sw" style="background:var(--r2)"></i>Godt</span>
         <span><i class="sw" style="background:var(--r3)"></i>Meget godt</span>
         <span>Es = sporadisk E mulig</span>
+        <span><i class="sw" style="background:linear-gradient(var(--gray) 0 4px, var(--r2) 4px)"></i>Gråsone-forsterkning (160–40 m)</span>
       </div>
     </div>
     <div class="scroll"><table class="grid" id="grid"></table></div>
@@ -235,18 +240,12 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
       <button type="submit">Regn ut</button>
     </form>
     <div id="angOut"></div>
-    <p class="src" style="padding-inline:14px;margin:0">Vinkelen regnes fra den virtuelle høyden, ikke den reelle. I ionosfæren går signalet saktere og bøyer gradvis av, men etter Breit–Tuves og Martyns teoremer treffer det samme sted som et speil i den virtuelle høyden en ionosonde måler rett opp på frekvensen f·cos(innfallsvinkel). Den reelle høyden der signalet snur, ligger lavere, og en trekant tegnet til den gir for lav vinkel, mest nær MUF. Lagene er parabolske med kritisk frekvens fra modellen og ionosonder (foE og foF1 etter solhøyden, foF2 og F2-toppen målt når det finnes ionosonder inntil 1500 km unna). Oppgi motstasjonens lokator, eller avstand og eventuelt asimut. Med lokator regnes avstand og asimut ut langs storsirkelen. Uten asimut brukes lagene over ditt sted; med asimut brukes midtpunktet. Tomt felt for ditt sted betyr stedet øverst på siden. Kalkulatoren velger færrest mulige hopp, og vinkler under 3° regnes som urealistiske.</p>
+    <p class="src" style="padding-inline:14px;margin:0">Vinkelen regnes fra den virtuelle høyden, med lag fra modellen og ionosonder. Oppgi motstasjonens lokator, eller avstand og eventuelt asimut. <a href="modell.html#vinkel">Slik regnes vinkelen</a>.</p>
   </section>
 
   <section class="notes">
     <h2>Om prognosen</h2>
-    <p>Romværet hentes fra NOAA SWPC (solfluks F10.7 og Kp med 3-døgnsprognose). Grunnlaget for prognosen på 80–10 m er <a href="https://www.voacap.com/">VOACAP</a>, regnet ut med <a href="https://github.com/jawatson/voacapl">voacapl</a> for et rutenett over hele kloden hver gang måneden eller solflekktallet endrer seg. For hvert rutepunkt regnes kretser i flere retninger: 200 km (nær), 1300 km (Europa) og 6500 km (DX), og hver avstand får snittet av de beste halvparten av retningene. Stasjonen er tenkt som 100 W SSB med enkel antenne i boligstrøk.</p>
-    <p>Ratingen er median signal/støy fra VOACAP: meget godt fra 45 dB-Hz (god SSB), godt fra 30 dB-Hz og svakt fra 15 dB-Hz (CW og FT8). Bånd over median-MUF åpner mindre enn halvparten av dagene og vises høyst som svake.</p>
-    <p>Solutbrudd og protonhendelser hentes fra GOES-satellittene via NOAA SWPC. Et utbrudd fra M1 og oppover gir ekstra dempning i D-laget på dagsiden etter røntgenfluksen (som NOAAs D-RAP), og regnes å klinge av i løpet av noen timer. En protonhendelse fra 10 pfu (S1) og oppover demper stier innenfor polkalotten, som kryper sørover når Kp stiger, og regnes å vare i døgnevis. Bånd med 3, 6 og 10 dB ekstra dempning går ned ett, to eller tre trinn. Kp for inneværende time er NOAAs estimat fra minuttdata; senere timer bruker 3-timersprognosen.</p>
-    <p>VOACAP gir månedsmedianer, så resultatet justeres time for time: MUF flyttes etter Kp og etter målt foF2 fra ionosonder der signalet reflekteres: over stedet for nær, 650 km ut i åtte retninger for Europa, og midt på hvert av to hopp (1625 og 4875 km) for DX. Ionosonder inntil 2000 km fra et slikt punkt teller, mer jo nærmere, og der dekningen er tynn trekkes justeringen mot ren modell (data fra ionosondeoperatører verden over, distribuert gjennom GIRO og INGV og samlet av <a href="https://prop.kc2g.com/">prop.kc2g.com</a>). Justeringen mot ionosondene gjelder fullt ut nå og klinger av over de neste timene. For nær-avstanden settes MUF den første timen rett etter målt foF2, ikke bare som en justering av medianen, fordi medianen ofte bommer på kvelden når foF2 faller raskt. Bånd over den målte MUF-en vises da som stengt på nær-avstand de første timene, siden signalet går rett gjennom ionosfæren. Ved nordlysforhold kan de lave båndene ikke bli bedre enn en enkel absorpsjonsmodell sier. VOACAP regner hele UTC-timer, så halvtimene imellom interpoleres mellom timene på hver side. 160 m og 6 m ligger utenfor VOACAP. 160 m regnes med en forenklet modell (LUF fra D-lagsabsorpsjon), men vises aldri bedre enn 80 m. 6 m følger 10 m når MUF når over 50 MHz; ellers vises bare muligheten for sporadisk E.</p>
-    <p>Sporadisk E følges også direkte: hver time hentes WSPR-spotter på 12, 10 og 6 m mellom 700 og 2300 km fra siste time (via <a href="https://wspr.live/">wspr.live</a>), og midtpunktet på hver forbindelse er der signalet reflekteres. Ligger et slikt midtpunkt inntil 500 km fra et av refleksjonspunktene for Europa-avstanden, vises båndet som godt i timen etter og svakt timen deretter. Spotter på 6 m åpner også 12 og 10 m, siden en Es-sky som reflekterer 6 m også reflekterer de lavere båndene.</p>
-    <p>Prognosen rettes også etter hva som faktisk går akkurat nå. Alle WSPR-spotter fra siste time hentes, og hver spot telles hos både sender og mottaker. For stedet du har valgt brukes stasjoner inntil 500 km unna, mer jo nærmere. Har minst et par av dem spotter på en avstand (nær 50–400 km, Europa 500–2500 km, DX 3000–10 000 km), regnes båndet som åpent dit, med SNR omregnet til 100 W. Er det flere aktive stasjoner på båndet, men ingen hørt på Europa- eller DX-avstand, regnes den avstanden som stille. Når båndet går, flyttes ratingen høyst ett trinn mot det spottene viser, og aldri til stengt. Et stille bånd vises høyst som svakt, siden WSPR sender med noen få watt og 100 W kan komme gjennom likevel. Prognosen regnes på serveren, som henter nye spotter når de er mer enn ti minutter gamle (ellers brukes timesfilen, og svarer ikke serveren, regner nettleseren selv). Justeringen gjelder fullt ut nå og avtar over de neste par timene, så prognosen ellers følger modellens døgnrytme. Ruter som er justert, er merket ↑ eller ↓.</p>
-    <p>Hver time sjekkes prognosen for timen før mot spotter fra <a href="https://wspr.live/">WSPR</a> (WSPRnet-data via wspr.live). Spottene grupperes etter senderens lokator, bånd og avstand, SNR regnes om til dB-Hz ved 100 W, og den målte ratingen sammenlignes med det modellen sa for samme sted og time. WSPR hører signaler ned til omtrent −28 dB, og bare spotter som kom gjennom telles, så svake åpninger ser litt bedre ut i målingene enn de er. Resultatene brukes til å justere tersklene og dempningen i modellen.</p>
+    <p>Prognosen bygger på VOACAP for en tenkt stasjon med 100 W SSB og enkel antenne, og justeres time for time etter romvær fra NOAA, målinger fra ionosonder og WSPR-spotter fra siste time. <a href="modell.html">Les hvordan modellen virker</a>, med datakilder og forklaring av hvert ledd.</p>
   </section>
 
   <footer class="notes">

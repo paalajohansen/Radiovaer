@@ -138,8 +138,13 @@ def _step(s: dict) -> dict:
         wspr = {b.name: bands[b.name]["wspr"] for b in model.BANDS if bands[b.name].get("wspr")}
         if wspr:
             out["wspr"] = wspr
+        if pd.get("grayline"):
+            out["grayline"] = pd["grayline"]
         paths[pid] = out
-    return {"time": s["time"], "kp": round(s["kp"], 2), "fof2": s["fof2"], "sun_cos": s["sun_cos"], "paths": paths}
+    step = {"time": s["time"], "kp": round(s["kp"], 2), "fof2": s["fof2"], "sun_cos": s["sun_cos"], "paths": paths}
+    if s.get("grayline"):
+        step["grayline"] = s["grayline"]
+    return step
 
 
 def forecast_doc(inp: Inputs, lat: float, lon: float, place: dict) -> dict:
