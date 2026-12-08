@@ -105,7 +105,7 @@ def test_static_build_includes_events(tmp_path, monkeypatch):
     from tests.test_swpc_api import mock_client
 
     monkeypatch.setattr(static_build, "SwpcClient", lambda: SwpcClient(mock_client()))
-    monkeypatch.setattr(static_build, "fetch_stations", lambda: [])
+    monkeypatch.setattr(static_build, "fetch_raw", lambda: [])
     monkeypatch.setattr(static_build, "fetch_events", lambda: {
         "xray": {"time": "t", "flux": 2e-5, "peak_1h": 3e-5}, "protons": None,
         "kp_estimate": {"time": "2026-10-12T12:00:00Z", "kp": 4.33}, "errors": ["protons: nede"]})

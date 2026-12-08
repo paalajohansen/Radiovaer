@@ -96,7 +96,7 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
         <tr><td><a href="https://www.swpc.noaa.gov/">NOAA SWPC</a></td><td>Solfluks F10.7, Kp (estimat fra minuttdata og 3-døgnsprognose), solflekktall</td><td>Hver time</td></tr>
         <tr><td>GOES via NOAA SWPC</td><td>Røntgenfluks (solutbrudd) og protonfluks</td><td>Hver time</td></tr>
         <tr><td><a href="https://www.voacap.com/">VOACAP</a> (<a href="https://github.com/jawatson/voacapl">voacapl</a>)</td><td>Grunnmodellen: signal/støy og MUF per bånd og time for et rutenett over kloden</td><td>Når måneden eller solflekktallet endrer seg</td></tr>
-        <tr><td><a href="https://prop.kc2g.com/">prop.kc2g.com</a> (GIRO, INGV)</td><td>Målt foF2, MUF(3000) og høyden på F2-toppen fra ionosonder verden over</td><td>Hver time</td></tr>
+        <tr><td><a href="https://prop.kc2g.com/">prop.kc2g.com</a> (GIRO, INGV)</td><td>Målt foF2, MUF(3000) og høyden på F2-toppen fra ionosonder verden over, og målingene de siste døgnene</td><td>Hver time, og på serveren når målingene er over fem minutter gamle</td></tr>
         <tr><td><a href="https://wspr.live/">wspr.live</a> (WSPRnet)</td><td>WSPR-spotter: korreksjon nå, sporadisk E og treffsikkerhet</td><td>Hver time, og på serveren når spottene er over ti minutter gamle</td></tr>
         <tr><td><a href="https://open-meteo.com/">Open-Meteo</a></td><td>Stedsnavn i søket</td><td>Når du søker</td></tr>
       </tbody>
@@ -158,14 +158,17 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
 
   <section class="topic" id="ionosonder">
     <h2>Ionosonder</h2>
-    <p>MUF flyttes etter målt foF2 fra ionosonder der signalet reflekteres:</p>
+    <p>MUF flyttes etter målinger fra ionosonder der signalet reflekteres: målt foF2 på nær-avstanden, målt MUF(3000) for DX (den fanger også hvor høyt laget ligger) og snittet av de to for Europa:</p>
     <ul>
       <li><strong>Nær</strong>: over stedet</li>
       <li><strong>Europa</strong>: 650 km ut i åtte retninger</li>
       <li><strong>DX</strong>: midt på hvert av to hopp (1625 og 4875 km)</li>
     </ul>
-    <p>Ionosonder inntil 2000 km fra et slikt punkt teller, mer jo nærmere, og der dekningen er tynn trekkes justeringen mot ren modell. Dataene kommer fra ionosondeoperatører verden over, distribuert gjennom GIRO og INGV og samlet av <a href="https://prop.kc2g.com/">prop.kc2g.com</a>. Justeringen mot ionosondene gjelder fullt ut nå og klinger av over de neste timene.</p>
+    <p>Ionosonder inntil 2000 km fra et slikt punkt teller, mer jo nærmere, og der dekningen er tynn trekkes justeringen mot ren modell. Dataene kommer fra ionosondeoperatører verden over, distribuert gjennom GIRO og INGV og samlet av <a href="https://prop.kc2g.com/">prop.kc2g.com</a>. Justeringen mot ionosondene gjelder fullt ut nå.</p>
     <p>For nær-avstanden settes MUF den første timen rett etter målt foF2, ikke bare som en justering av medianen, fordi medianen ofte bommer på kvelden når foF2 faller raskt. Bånd over den målte MUF-en vises da som stengt på nær-avstand de første timene, siden signalet går rett gjennom ionosfæren.</p>
+    <p>De neste timene går justeringen over mot en døgnprofil: hvor mye modellen har bommet til samme halvtime på døgnet de siste fem døgnene, målt av de samme ionosondene. Modellen bommer nemlig på samme måte dag etter dag, for eksempel for lavt ved soloppgang og i nordlyssonen og for høyt om kvelden. Har ingen ionosonde i nærheten ferske målinger, brukes profilen alene.</p>
+    <p>Hvor godt treffer det? I en tilbakeprøving over fire uker (10. november til 8. desember 2026) ble seks europeiske ionosonder spådd ut fra de andre. Feilen i foF2 var 36 % med ren modell, 24 % med justering nå og 26–28 % fra tre timer til et døgn fram. Uten døgnprofilen var den tilbake på 36 % etter et halvt døgn. For MUF(3000) falt feilen fra 41 % til 26–29 %. Nord i Norge er feilen større når Tromsø mangler, fordi nærmeste andre ionosonde ligger 1700 km unna.</p>
+    <p>Ionosondedataene kommer fra GIRO (Reinisch og Galkin, <cite>Earth, Planets and Space</cite> 63, 377–381, 2011) og INGV. Takk til Tromsø geofysiske observatorium ved UiT Norges arktiske universitet for ionosonden i Tromsø, og til KC2G for å samle dataene.</p>
   </section>
 
   <section class="topic" id="lag">

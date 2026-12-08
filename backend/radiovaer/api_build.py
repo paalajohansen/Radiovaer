@@ -122,7 +122,7 @@ class Inputs:
         kw = {"step_minutes": self.step} if self.step != 60 else {}
         steps = model.forecast(
             lat, lon, self.now, HOURS * 60 // self.step, self.sfi, self.kp_at,
-            {p: c["factor"] for p, c in nc.items()}, voacap=vc, voacap_sfi=self.vsfi if vc else None,
+            nc, voacap=vc, voacap_sfi=self.vsfi if vc else None,
             events=self.events, measured=[p for p, c in nc.items() if c["stations"]], calibration=self.cal, **kw)
         if self.use_wspr:
             obs = model.wspr_nowcast(lat, lon, self.wspr["cells"])

@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -90,13 +90,29 @@ def test_static_build_writes_indices_and_ionosondes(tmp_path, monkeypatch):
     from radiovaer import static_build
 
     monkeypatch.setattr(static_build, "SwpcClient", lambda: SwpcClient(mock_client()))
-    monkeypatch.setattr(static_build, "fetch_stations", lambda: [{"code": "TR169", "fof2": 3.35}])
+    now = datetime.now(timezone.utc).replace(microsecond=0, tzinfo=None)
+    st = {"code": "TR169", "name": "Tromso, Norway", "id": 35, "latitude": "69.6", "longitude": "19.2"}
+    raw = [{"station": st, "time": now.isoformat(), "fof2": 3.35, "mufd": 11.0, "cs": 90}]
+    # Historikken fra KC2G: samme halvtime fem døgn på rad.
+    export = [{"time": (now - timedelta(days=d)).isoformat(), "fof2": 3.0, "mufd": 10.0, "cs": 90} for d in range(1, 6)]
+    asked = []
+    monkeypatch.setattr(static_build, "fetch_raw", lambda: raw)
+    monkeypatch.setattr(static_build, "fetch_export", lambda: lambda sid, since: asked.append(sid) or export)
     out = tmp_path / "data"
     assert static_build.main(["x", str(out)]) == 0
     data = json.loads((out / "indices.json").read_text())
     assert data["sfi"] == 142.0 and data["ssn"] > 80 and data["kp_series"]
     iono = json.loads((out / "ionosondes.json").read_text())
     assert iono["stations"][0]["code"] == "TR169" and "kc2g" in iono["source"]
+    assert asked == [35]
+    prof = iono["stations"][0]["profile"]
+    assert sum(v is not None for v in prof["f"]) == 1 and sum(v is not None for v in prof["u"]) == 1
+    hist = json.loads((out / "ionosonde_history.json").read_text())
+    assert len(hist["stations"]["TR169"]["rows"]) == 6
+    # Neste time: historikken videreføres, og bare det som mangler hentes.
+    asked.clear()
+    assert static_build.main(["x", str(out), str(out / "ionosonde_history.json")]) == 0
+    assert asked == []
 
 
 def test_static_build_keeps_indices_when_ionosondes_fail(tmp_path, monkeypatch):
@@ -106,8 +122,12 @@ def test_static_build_keeps_indices_when_ionosondes_fail(tmp_path, monkeypatch):
         raise RuntimeError("nede")
 
     monkeypatch.setattr(static_build, "SwpcClient", lambda: SwpcClient(mock_client()))
-    monkeypatch.setattr(static_build, "fetch_stations", boom)
-    assert static_build.main(["x", str(tmp_path)]) == 0
+    monkeypatch.setattr(static_build, "fetch_raw", boom)
+    prev = tmp_path / "prev.json"
+    prev.write_text('{"stations": {}}')
+    assert static_build.main(["x", str(tmp_path), str(prev)]) == 0
+    # Forrige historikk skrives videre, så den ikke slettes på serveren.
+    assert json.loads((tmp_path / "ionosonde_history.json").read_text()) == {"stations": {}}
     assert (tmp_path / "indices.json").exists()
     assert not (tmp_path / "ionosondes.json").exists()
 
