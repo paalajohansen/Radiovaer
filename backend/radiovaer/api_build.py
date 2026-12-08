@@ -105,6 +105,9 @@ class Inputs:
         self.events = {"xray": (ix.get("xray") or {}).get("flux"), "protons": (ix.get("protons") or {}).get("flux")}
         if (ix.get("es") or {}).get("cells"):
             self.events["es"] = ix["es"]["cells"]
+        self.ovation = _read(data_dir / "ovation.json")
+        if self.ovation:
+            self.events["ovation"] = self.ovation
         self.vsfi = model.sfi_from_ssn(self.meta["ssn"]) if self.meta else None
         # Halvtimesoppløsning og WSPR-justering brukes når modellen har dem, slik siden gjør.
         self.step = 30 if "step_minutes" in inspect.signature(model.forecast).parameters else 60
@@ -135,6 +138,8 @@ def _step(s: dict) -> dict:
         wspr = {b.name: bands[b.name]["wspr"] for b in model.BANDS if bands[b.name].get("wspr")}
         if wspr:
             out["wspr"] = wspr
+        if pd.get("absorb"):
+            out["absorb"] = pd["absorb"]
         if pd.get("grayline"):
             out["grayline"] = pd["grayline"]
         paths[pid] = out
@@ -161,6 +166,7 @@ def forecast_doc(inp: Inputs, lat: float, lon: float, place: dict) -> dict:
             "ionosonde_factor": {p: c["factor"] for p, c in nc.items()},
             "ionosondes": sorted({s["code"] for c in nc.values() for s in c["stations"]}),
             "wspr": inp.use_wspr,
+            "ovation": inp.ovation["time"] if inp.ovation else None,
         },
         "forecast": [_step(s) for s in steps],
     }
@@ -201,6 +207,9 @@ def spaceweather_doc(inp: Inputs) -> dict:
         "kp_series": ix.get("kp_series", []),
         "xray": ix.get("xray"),
         "protons": ix.get("protons"),
+        "ovation": {"time": inp.ovation["time"], "observed": inp.ovation.get("observed"),
+                    "north_max": max(max(r) for r in inp.ovation["north"]),
+                    "south_max": max(max(r) for r in inp.ovation["south"])} if inp.ovation else None,
     }
 
 

@@ -111,3 +111,21 @@ def test_step_carries_grayline_only_when_present():
     assert "grayline" not in s["paths"]["nvis"]
     s = api_build._step(noon)
     assert "grayline" not in s and all("grayline" not in p for p in s["paths"].values())
+
+
+def test_ovation_and_absorb_reach_the_api(tmp_path):
+    from radiovaer import ovation
+    from tests.test_aurora import noaa_ovation
+    d = data_dir(tmp_path)
+    (d / "ovation.json").write_text(json.dumps(ovation.parse(noaa_ovation(ring=(60, 72), pct=70,
+                                                                          t="2026-10-11T08:45:00Z"))))
+    out = tmp_path / "api"
+    api_build.build(d, out, now=NOW, lats=[60], lons=[10])
+    sw = read(out / "spaceweather.json")
+    assert sw["ovation"]["time"] == "2026-10-11T08:45:00Z" and sw["ovation"]["north_max"] == 70
+    tromso = read(out / "places" / "tromso.json")
+    assert tromso["model"]["ovation"] == "2026-10-11T08:45:00Z"
+    ab = tromso["forecast"][0]["paths"]["nvis"]["absorb"]
+    assert "aurora" in ab["cause"] and len(ab["k"]) == 8
+    # Uten varsel: feltet er null, og prognosen bruker Kp-ovalen.
+    assert read(build(tmp_path / "uten") / "index.json") and read(tmp_path / "uten" / "api" / "places" / "oslo.json")["model"]["ovation"] is None

@@ -65,6 +65,10 @@ def compare(job: dict) -> None:
             pb = b["paths"][pid]
             assert abs(pa["muf"] - pb["muf"]) < 0.02 and abs(pa["luf"] - pb["luf"]) < 0.02, (a["time"], pid)
             assert pa["bands"] == pb["bands"], (job["lat"], job["lon"], a["time"], pid)
+            assert ("absorb" in pa) == ("absorb" in pb), (a["time"], pid)
+            if "absorb" in pa:
+                assert pa["absorb"]["cause"] == pb["absorb"]["cause"], (a["time"], pid)
+                assert all(abs(x - y) <= 1 for x, y in zip(pa["absorb"]["k"], pb["absorb"]["k"])), (a["time"], pid)
             assert pa.get("grayline") == pb.get("grayline"), (a["time"], pid)
 
 
@@ -130,6 +134,15 @@ def test_observed_es(lat, lon):
 def test_half_hour_steps(start):
     compare({"lat": 58.0, "lon": 22.0, "start": start, "hours": 20, "sfi": 130, "kp": 4, "corr": 0.8,
              "rows": rows(), "measured": ["nvis"], "step": 30, "events": {"xray": 3e-5, "protons": None}})
+
+
+@pytest.mark.parametrize("lat,lon,kp", [(59.91, 10.75, 4), (69.65, 18.96, 6), (64.8, -147.7, 5)])
+def test_aurora_and_ovation(lat, lon, kp):
+    from radiovaer import ovation
+    from tests.test_aurora import noaa_ovation
+    ov = ovation.parse(noaa_ovation(ring=(58, 66), pct=50, t="2026-12-08T22:10:00Z"))
+    compare({"lat": lat, "lon": lon, "start": "2026-12-08T22:00:00Z", "hours": 16, "sfi": 140, "kp": kp, "step": 30,
+             "rows": rows(), "vsfi": 130, "events": {"xray": 2e-4, "protons": 300.0, "ovation": ov}})
 
 
 @pytest.mark.parametrize("lat,lon,start", [

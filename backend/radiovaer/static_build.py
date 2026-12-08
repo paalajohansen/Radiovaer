@@ -4,8 +4,9 @@ Kjøres av GitHub Actions hver time før filene publiseres:
 
     python -m radiovaer.static_build ../frontend/data
 
-Skriver `indices.json` (NOAA SWPC), `ionosondes.json` (målt foF2) og
-`wspr.json` (hvilke bånd som gikk siste time, fra WSPR-spotter). Avslutter
+Skriver `indices.json` (NOAA SWPC), `ionosondes.json` (målt foF2),
+`wspr.json` (hvilke bånd som gikk siste time, fra WSPR-spotter) og
+`ovation.json` (NOAAs nordlysvarsel, for nordlysdempning langs banen). Avslutter
 med feilkode hvis NOAA ikke svarte i det hele tatt, slik at publiseringen
 hopper over datafilene og serveren beholder forrige gode versjon. Feiler bare
 ionosondene, skrives indeksene likevel, og siden viser ren modell.
@@ -22,6 +23,7 @@ from . import model
 from .es import fetch_es
 from .events import fetch_events
 from .ionosondes import fetch_stations
+from .ovation import fetch_ovation, summary as ovation_summary
 from .swpc import SwpcClient
 from .wsprnow import fetch_wspr, summary
 
@@ -81,6 +83,13 @@ def main(argv: list[str]) -> int:
         print(f"Skrev wspr.json: {summary(wspr)}, {(out / 'wspr.json').stat().st_size // 1024} kB")
     except Exception as e:  # noqa: BLE001 - siden virker uten WSPR-justering
         print(f"Fikk ikke hentet WSPR-spotter: {e}", file=sys.stderr)
+    # Samme for nordlysvarselet: uten fil regner modellen ovalen ut fra Kp.
+    try:
+        ov = fetch_ovation()
+        (out / "ovation.json").write_text(json.dumps(ov, separators=(",", ":")), encoding="utf-8")
+        print(f"Skrev ovation.json: {ovation_summary(ov)}, {(out / 'ovation.json').stat().st_size // 1024} kB")
+    except Exception as e:  # noqa: BLE001 - siden virker uten OVATION
+        print(f"Fikk ikke hentet OVATION-nordlysvarselet: {e}", file=sys.stderr)
     return 0
 
 

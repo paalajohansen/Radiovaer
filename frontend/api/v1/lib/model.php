@@ -17,9 +17,9 @@ const BANDS = [
     ['name' => '80m', 'mhz' => 3.65], ['name' => '160m', 'mhz' => 1.85],
 ];
 const PATHS = [
-    ['id' => 'nvis', 'name' => 'Nær (0–400 km)', 'm' => 1.05, 'luf_base' => 1.2, 'luf_day' => 2.5, 'aurora' => 0.6],
-    ['id' => 'eu', 'name' => 'Europa (500–2500 km)', 'm' => 2.7, 'luf_base' => 1.5, 'luf_day' => 4.5, 'aurora' => 1.0],
-    ['id' => 'dx', 'name' => 'DX (3000+ km)', 'm' => 3.2, 'luf_base' => 1.6, 'luf_day' => 6.0, 'aurora' => 1.0],
+    ['id' => 'nvis', 'name' => 'Nær (0–400 km)', 'm' => 1.05, 'luf_base' => 1.2, 'luf_day' => 2.5],
+    ['id' => 'eu', 'name' => 'Europa (500–2500 km)', 'm' => 2.7, 'luf_base' => 1.5, 'luf_day' => 4.5],
+    ['id' => 'dx', 'name' => 'DX (3000+ km)', 'm' => 3.2, 'luf_base' => 1.6, 'luf_day' => 6.0],
 ];
 const J2000 = 946728000; // 2000-01-01 12:00 UTC
 
@@ -80,13 +80,12 @@ function iono(float $lat, float $lon, float $t, float $sfi, float $kp): array
     $fof2 *= 1 - 0.045 * max(0.0, $kp - 3) * (0.4 + $gm / 90);
     $c0 = sun_cos($lat, $lon, $t);
     $absorption = max(0.0, $c0) ** 0.75 * (1 + 0.0037 * $r) / 1.37;
-    $aurora = $gm > 58 ? max(0.0, $kp - 3) * 1.4 * clamp(($gm - 58) / 10, 0, 1) : 0.0;
-    return ['fof2' => $fof2, 'absorption' => $absorption, 'aurora' => $aurora, 'sun_cos' => $c0, 'ssn' => $r];
+    return ['fof2' => $fof2, 'absorption' => $absorption, 'sun_cos' => $c0, 'ssn' => $r];
 }
 
 function path_freqs(array $io, array $p): array
 {
-    return [$io['fof2'] * $p['m'], $p['luf_base'] + $p['luf_day'] * $io['absorption'] + $io['aurora'] * $p['aurora']];
+    return [$io['fof2'] * $p['m'], $p['luf_base'] + $p['luf_day'] * $io['absorption']];
 }
 
 function rate(float $f, float $muf, float $luf): int
@@ -281,7 +280,7 @@ function voacap_hour(array $vp, float $t): array
     return ['muf' => [$vp['muf'][$h] + ($vp['muf'][$n] - $vp['muf'][$h]) * $f], 'snr' => [$snr]];
 }
 
-function voacap_path(array $vp, int $hour, float $ratio, array $simple, bool $aurora): array
+function voacap_path(array $vp, int $hour, float $ratio, array $simple): array
 {
     $vb = voacap_bands();
     $order = array_keys($vb);
@@ -297,7 +296,6 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple, bool $au
         $s = $k > $peak ? snr_at($freqs, $snr, max($freqs[$peak], $f / $ratio)) : $snr[$k];
         $r = snr_rate($s);
         if ($f > $muf) $r = min($r, 1);
-        if ($aurora && $k <= $peak) $r = min($r, $simple['bands'][$name]['rating']);
         $bands[$name] = ['rating' => $r, 'es' => false];
     }
     $lo = $vb[$order[0]]['name']; $hi = $vb[$order[count($order) - 1]]['name'];
@@ -435,12 +433,17 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
     $out = [];
     $anchor = [];
     $corr = fn(string $pid): float => is_array($correction) ? (float)$correction[$pid] : (float)$correction;
+    $ev = $events ?? [];
+    $geo = absorption_geometry($lat, $lon);
+    $ov = ovation_usable($ev['ovation'] ?? null, $start);
     for ($i = 0; $i < $hours; $i++) {
         $t = $start + $i * $step;
         $ahead = $i * $stepMinutes / 60;
         $kp = $kpAt($t);
         $raw = iono($lat, $lon, $t, $sfi, $kp);
         $decay = exp(-$ahead / NOWCAST_TAU_H);
+        $sub = subsolar_mlon($t);
+        $wOv = ovation_weight($ov, $t);
         $gl = grayline($lat, $lon, $t);
         $paths = [];
         foreach (PATHS as $p) {
@@ -460,12 +463,14 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
                     }
                     $ratio *= $anchor[$p['id']] ** $decay;
                 }
-                $pd = voacap_path($vp, 0, $ratio, $pd, $io['aurora'] > 0);
+                $pd = voacap_path($vp, 0, $ratio, $pd);
                 if (isset($anchor[$p['id']]) && $decay >= ANCHOR_CLOSED_MIN) {
                     foreach (BANDS as $b) if ($b['mhz'] > $pd['muf']) $pd['bands'][$b['name']] = ['rating' => 0, 'es' => false];
                 }
             }
-            if ($gl && in_array($p['id'], GRAYLINE_PATHS, true)) $pd = apply_grayline($pd, $io['aurora'] > 0);
+            [$ks, $parts] = absorption_k($p['id'], $geo[$p['id']], $t, $ahead, $kp, $ev, $sub, $wOv);
+            $kMed = median($ks);
+            if ($gl && in_array($p['id'], GRAYLINE_PATHS, true)) $pd = apply_grayline($pd, $kMed >= ABSORB_REPORT_K);
             foreach (BANDS as $b) {
                 if ($pd['bands'][$b['name']]['rating'] < 1 && es_possible($lat, $lon, $t, $p, $b['mhz'])) {
                     $pd['bands'][$b['name']] = ['rating' => 1, 'es' => true];
@@ -479,9 +484,13 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
                     }
                 }
             }
-            if ($events) {
-                $k = dlayer_k($lat, $lon, $t, $ahead, $kp, $events['xray'] ?? null, $events['protons'] ?? null);
-                $pd = apply_absorption($pd, $k, DLAYER_PASSES[$p['id']]);
+            $pd = apply_absorption($pd, $kMed, 1.0);
+            if (max($ks) >= ABSORB_REPORT_K) {
+                $peakPart = max($parts);
+                $pd['absorb'] = [
+                    'k' => array_map(fn($x) => (int)round($x, 0, PHP_ROUND_HALF_EVEN), $ks),
+                    'cause' => array_values(array_filter(ABSORB_CAUSES, fn($c) => $parts[$c] >= 0.3 * $peakPart)),
+                ];
             }
             $paths[$p['id']] = $pd;
         }
@@ -489,6 +498,134 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
             'sun_cos' => round($raw['sun_cos'], 3), 'grayline' => $gl, 'paths' => $paths];
     }
     return $out;
+}
+
+// ---------- Nordlys og polkalott langs banen (som i model.py) ----------
+const DLAYER_POINTS = [
+    'nvis' => [[0.0, 1.0]],
+    'eu' => [[200.0, 0.5], [1100.0, 0.5]],
+    'dx' => [[750.0, 0.25], [2500.0, 0.25], [4000.0, 0.25], [5750.0, 0.25]],
+];
+const AURORA_KP0 = 1.5;
+const OVATION_MIN = 10.0;
+const OVATION_DB = 0.015;
+const OVATION_TAU_H = 1.5;
+const OVATION_MAX_AGE_H = 2.0;
+const AURORA_MIN_GM = 45.0;
+const ABSORB_REPORT_K = 30.0;
+const ABSORB_CAUSES = ['flare', 'pca', 'aurora'];
+const POLE_LAT = 80.7;
+const POLE_LON = -72.7;
+
+function geomag_lon(float $lat, float $lon): float
+{
+    $pl = POLE_LAT * RAD; $d = ($lon - POLE_LON) * RAD;
+    $x = cos($lat * RAD) * cos($d) * sin($pl) - sin($lat * RAD) * cos($pl);
+    $y = cos($lat * RAD) * sin($d);
+    return atan2($y, $x) / RAD;
+}
+
+function subsolar_mlon(float $t): float
+{
+    $d = ($t - J2000) / 86400;
+    $g = (357.529 + 0.98560028 * $d) * RAD;
+    $q = 280.459 + 0.98564736 * $d;
+    $lam = ($q + 1.915 * sin($g) + 0.020 * sin(2 * $g)) * RAD;
+    $eps = (23.439 - 0.00000036 * $d) * RAD;
+    $dec = asin(sin($eps) * sin($lam));
+    $ra = atan2(cos($eps) * sin($lam), cos($lam));
+    $gmst = fmod(fmod(18.697374558 + 24.06570982441908 * $d, 24) + 24, 24);
+    $lon = fmod(fmod($ra / RAD - $gmst * 15 + 540, 360) + 360, 360) - 180;
+    return geomag_lon($dec / RAD, $lon);
+}
+
+function mlt(float $mlon, float $subMlon): float { return fmod(fmod(12 + ($mlon - $subMlon) / 15, 24) + 24, 24); }
+
+function oval_a30(float $gm, float $mltH, float $kp): float
+{
+    $y = max(0.0, $kp - AURORA_KP0);
+    if ($y == 0) return 0.0;
+    $x = (1 - cos($mltH * 15 * RAD)) / 2;
+    $eq = (66.5 - 2.05 * $kp) * (1 - $x) + (74.0 - 1.0 * $kp) * $x;
+    $w = (5 + 0.5 * $kp) * (1 - $x) + (3 + 0.3 * $kp) * $x;
+    $c = $eq + 0.4 * $w; $s = 0.5 * $w + 1;
+    $prof = exp(-0.5 * ((abs($gm) - $c) / $s) ** 2);
+    $side = 0.6 + 0.4 * cos(($mltH - 6) * 15 * RAD);
+    return (0.06 * $y + 0.03 * $y * $y) * $side * $prof;
+}
+
+function ovation_usable(?array $ov, float $start): ?array
+{
+    if (!$ov || empty($ov['north'])) return null;
+    $t = parse_time($ov['time']);
+    if ($start - $t > OVATION_MAX_AGE_H * 3600) return null;
+    $ov['_t'] = $t;
+    return $ov;
+}
+
+function ovation_weight(?array $ov, float $t): float
+{
+    return $ov ? exp(-max(0.0, ($t - $ov['_t']) / 3600) / OVATION_TAU_H) : 0.0;
+}
+
+function ovation_at(array $ov, float $lat, float $lon): float
+{
+    $rows = $lat >= 0 ? $ov['north'] : $ov['south'];
+    $i = (int)floor(abs($lat) + 0.5) - (int)$ov['lat0'];
+    if ($i < 0 || $i >= count($rows)) return 0.0;
+    $row = $rows[$i];
+    $j = ((int)floor(fmod(fmod($lon, 360) + 360, 360) / $ov['lon_step'] + 0.5)) % count($row);
+    return (float)$row[$j];
+}
+
+function absorption_geometry(float $lat, float $lon): array
+{
+    $out = [];
+    foreach (DLAYER_POINTS as $pid => $pts) {
+        $azs = $pid === 'nvis' ? [0] : AZ8;
+        $out[$pid] = array_map(function ($az) use ($pts, $lat, $lon) {
+            return array_map(function ($pw) use ($az, $lat, $lon) {
+                [$la, $lo] = $pw[0] ? destination($lat, $lon, $az, $pw[0]) : [$lat, $lon];
+                return [$la, $lo, geomag_lat($la, $lo), geomag_lon($la, $lo), $pw[1]];
+            }, $pts);
+        }, $azs);
+    }
+    return $out;
+}
+
+/** Ekstra D-lagsdempning langs banen per retning; se absorption_k i model.py. */
+function absorption_k(string $pid, array $dirs, float $t, float $ahead, float $kp, array $events,
+                      float $subMlon, float $wOv): array
+{
+    $xray = $events['xray'] ?? null; $protons = $events['protons'] ?? null;
+    $ov = $wOv > 0 ? ($events['ovation'] ?? null) : null;
+    $passes = DLAYER_PASSES[$pid];
+    $ks = [];
+    $parts = ['flare' => 0.0, 'pca' => 0.0, 'aurora' => 0.0];
+    foreach ($dirs as $pts) {
+        $tot = ['flare' => 0.0, 'pca' => 0.0, 'aurora' => 0.0];
+        foreach ($pts as [$la, $lo, $gm, $ml, $w]) {
+            if (!$xray && !$protons && abs($gm) < AURORA_MIN_GM) continue;
+            if ($xray) $tot['flare'] += $w * dlayer_k($la, $lo, $t, $ahead, $kp, (float)$xray, null);
+            if ($protons) $tot['pca'] += $w * dlayer_k($la, $lo, $t, $ahead, $kp, null, (float)$protons);
+            if (abs($gm) >= AURORA_MIN_GM) {
+                $a = oval_a30($gm, mlt($ml, $subMlon), $kp);
+                if ($ov) $a = $wOv * OVATION_DB * max(0.0, ovation_at($ov, $la, $lo) - OVATION_MIN) + (1 - $wOv) * $a;
+                $tot['aurora'] += $w * 900 * $a;
+            }
+        }
+        foreach (ABSORB_CAUSES as $c) $parts[$c] = max($parts[$c], $passes * $tot[$c]);
+        $ks[] = $passes * array_sum($tot);
+    }
+    if (count($ks) === 1) $ks = array_fill(0, count(AZ8), $ks[0]);
+    return [$ks, $parts];
+}
+
+function median(array $xs): float
+{
+    sort($xs);
+    $n = count($xs);
+    return $n % 2 ? $xs[intdiv($n, 2)] : ($xs[$n / 2 - 1] + $xs[$n / 2]) / 2;
 }
 
 // ---------- Justering mot WSPR-spotter siste time ----------
