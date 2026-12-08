@@ -134,6 +134,23 @@ def test_auroral_path_is_damped_during_storm():
     assert total(storm) < total(calm)
 
 
+def test_aurora_damps_polar_target_but_not_southern_one():
+    from radiovaer import ovation
+    from tests.test_aurora import noaa_ovation
+    ov = ovation.parse(noaa_ovation(ring=(62, 72), pct=60, t="2026-12-08T22:10:00Z"))
+    start = datetime(2026, 12, 8, 22, tzinfo=timezone.utc)
+    ev = {"ovation": ov}
+    tokyo, path = _target_hours(*TARGETS["tokyo"], start, kp=3, events=ev, hours=1)
+    roma, _ = _target_hours(*TARGETS["roma"], start, kp=3, events=ev, hours=1)
+    ab = tokyo[0]["paths"]["target"]["absorb"]
+    assert ab["cause"] == ["aurora"] and isinstance(ab["k"], int) and ab["k"] / 14.2 ** 2 > 3
+    assert "absorb" not in roma[0]["paths"]["target"]
+    # D-lagspunktene ligger to per hopp, nærmere endene på lange hopp.
+    pts = model.target_absorption_points(*OSLO, path)
+    assert len(pts) == 2 * path["hops"]
+    assert model.distance_km(*OSLO, pts[0][0], pts[0][1]) == pytest.approx(model.dlayer_offset_km(path["km"] / path["hops"]), abs=2)
+
+
 def test_nowcast_uses_ionosondes_along_the_path():
     job = next(j for j in _jobs() if j["name"] == "nowcast")
     nc = python(job)["nc"]
@@ -174,6 +191,11 @@ def _jobs():
         out.append({"name": name, "lat": OSLO[0], "lon": OSLO[1], "tlat": tlat, "tlon": tlon, "start": "2026-12-08T00:00:00Z",
                     "hours": 24, "step": 30, "sfi": 150.0, "kp": 2.0, "vsfi": model.sfi_from_ssn(90), "rows": rows(), "corners": corners(),
                     "events": {"xray": 5e-5, "protons": 50.0}})
+    from radiovaer import ovation
+    from tests.test_aurora import noaa_ovation
+    ov = ovation.parse(noaa_ovation(ring=(62, 72), pct=60, t="2026-12-08T22:10:00Z"))
+    out.append({"name": "ovation", "lat": OSLO[0], "lon": OSLO[1], "tlat": 35.68, "tlon": 139.69, "start": "2026-12-08T22:00:00Z",
+                "hours": 8, "step": 30, "sfi": 150.0, "kp": 4.0, "events": {"xray": None, "protons": 20.0, "ovation": ov}})
     out.append({"name": "storm", "lat": OSLO[0], "lon": OSLO[1], "tlat": 61.22, "tlon": -149.9, "start": "2026-01-15T06:00:00Z",
                 "hours": 12, "sfi": 180.0, "kp": 6.0, "step": 30})
     out.append({"name": "es", "lat": OSLO[0], "lon": OSLO[1], "tlat": 41.9, "tlon": 12.5, "start": "2026-06-20T12:00:00Z",
@@ -245,6 +267,9 @@ def _compare(py, other, name):
         assert pa["muf"] == pytest.approx(pb["muf"], abs=0.02) and pa["luf"] == pytest.approx(pb["luf"], abs=0.02), (name, a["time"])
         assert pa["bands"] == pb["bands"], (name, a["time"])
         assert pa.get("grayline") == pb.get("grayline"), (name, a["time"])
+        assert ("absorb" in pa) == ("absorb" in pb), (name, a["time"])
+        if "absorb" in pa:
+            assert pa["absorb"]["cause"] == pb["absorb"]["cause"] and abs(pa["absorb"]["k"] - pb["absorb"]["k"]) <= 1, (name, a["time"])
         assert [e["end"] for e in pa.get("grayline_at", [])] == [e["end"] for e in pb.get("grayline_at", [])], (name, a["time"])
 
 

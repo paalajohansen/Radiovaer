@@ -48,6 +48,21 @@ jobs:
               print(name, {p: {b: o["obs"] for b, o in bs.items() if o["obs"] is not None} for p, bs in wn.items()})
           assert data["cells"], "ingen WSPR-celler"
           PY
+      # Nordlysvarselet fra NOAA: sjekk at formatet er som parseren venter, og at modellen bruker det.
+      - name: Hent OVATION-nordlysvarselet
+        run: |
+          python - <<'PY'
+          import json
+          from datetime import datetime, timezone
+          from radiovaer import model, ovation
+          ov = ovation.fetch_ovation()
+          print(f"{ovation.summary(ov)}, {len(json.dumps(ov, separators=(',', ':'))) // 1024} kB")
+          assert max(max(r) for r in ov["north"] + ov["south"]) > 0, "tomt varsel"
+          now = datetime.now(timezone.utc)
+          for name, lat, lon in [("Oslo", 59.91, 10.75), ("Tromsø", 69.65, 18.96), ("Fairbanks", 64.84, -147.72)]:
+              h = model.forecast(lat, lon, now, 1, 140, lambda _t: 3, events={"ovation": ov})[0]
+              print(name, f"OVATION {model.ovation_at(ov, lat, lon):.0f} %", {p: (pd.get("absorb") or {}).get("k") for p, pd in h["paths"].items()})
+          PY
       # PHP-endepunktet henter også WSPR selv; sjekk at PHP-spørringen virker mot wspr.live.
       - name: Hent WSPR-celler fra PHP
         working-directory: frontend/api/v1

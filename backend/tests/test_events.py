@@ -58,9 +58,14 @@ def test_flare_absorbs_low_bands_on_day_side_only():
     assert f["luf"] > q["luf"]
     # Utbruddet klinger av: etter tre timer er det under M1 og tilbake til normalen.
     assert flare[3]["paths"]["eu"] == quiet[3]["paths"]["eu"]
+    # Om natta er D-laget over Oslo borte; bare DX-retninger mot dagsiden merker utbruddet,
+    # og det står i `absorb` uten å flytte ratingen (som følger medianretningen).
     night = datetime(2026, 10, 12, 0, tzinfo=timezone.utc)
-    assert model.forecast(59.91, 10.75, night, 1, 130, lambda _t: 2, events={"xray": 1e-4}) == \
-        model.forecast(59.91, 10.75, night, 1, 130, lambda _t: 2)
+    n = model.forecast(59.91, 10.75, night, 1, 130, lambda _t: 2, events={"xray": 1e-4})[0]["paths"]
+    n0 = model.forecast(59.91, 10.75, night, 1, 130, lambda _t: 2)[0]["paths"]
+    for pid in n:
+        assert n[pid]["bands"] == n0[pid]["bands"] and n[pid]["luf"] == n0[pid]["luf"]
+    assert "flare" in n["dx"]["absorb"]["cause"] and "absorb" not in n["nvis"]
 
 
 def test_small_flares_and_background_protons_change_nothing():
@@ -75,8 +80,14 @@ def test_proton_event_hits_polar_cap_but_not_southern_norway_when_quiet():
     tromso = model.forecast(69.65, 18.96, t, 1, 130, lambda _t: 1, events=ev)[0]["paths"]["nvis"]
     tromso_quiet = model.forecast(69.65, 18.96, t, 1, 130, lambda _t: 1)[0]["paths"]["nvis"]
     assert tromso_quiet["bands"]["80m"]["rating"] > 0 and tromso["bands"]["80m"]["rating"] == 0
-    oslo = model.forecast(59.91, 10.75, t, 1, 130, lambda _t: 1, events=ev)
-    assert oslo == model.forecast(59.91, 10.75, t, 1, 130, lambda _t: 1)
+    # Oslo ligger sør for polkalotten: nær-avstanden står, og baner sørover er urørt,
+    # men banene nordover går gjennom kalotten, og det står i `absorb`.
+    oslo = model.forecast(59.91, 10.75, t, 1, 130, lambda _t: 1, events=ev)[0]["paths"]
+    oslo_quiet = model.forecast(59.91, 10.75, t, 1, 130, lambda _t: 1)[0]["paths"]
+    assert oslo["nvis"] == oslo_quiet["nvis"]
+    for pid in ("eu", "dx"):
+        k = oslo[pid]["absorb"]["k"]
+        assert oslo[pid]["absorb"]["cause"] == ["pca"] and k[0] > 500 and max(k[3:6]) == 0, pid  # nord, sør
     # Under en kraftig storm kryper polkalotten sørover.
     assert model.pca_cutoff(8) < model.pca_cutoff(1) - 8
 
