@@ -1,9 +1,11 @@
 <?php
-/* Timesjobben for kalibreringen mot WSPR over tid (se calib.php). Kjøres fra cron på serveren:
+/* Timesjobben for kalibreringen mot WSPR over tid (se calib.php). Den startes også av forecast.php
+ * når den er forfalt, så cron er valgfritt (men jevnere når siden har få besøk). Fra cron:
  *
  *   20 * * * * php /sti/til/radiovaer/api/v1/lib/calib_cron.php >> $HOME/radiovaer-calib.log 2>&1
  *
- * Databaseoppsettet leses fra ~/.radiovaer-db.ini (eller filen i RADIOVAER_DB_INI):
+ * Databaseoppsettet leses fra lib/db.php (skrives av publiseringen fra GitHub-secrets
+ * RADIOVAER_DB_HOST/_NAME/_USER/_PASSWORD), ellers ~/.radiovaer-db.ini (eller filen i RADIOVAER_DB_INI):
  *   host = localhost
  *   name = radiovaer
  *   user = radiovaer
