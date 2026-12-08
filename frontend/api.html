@@ -74,6 +74,8 @@ button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); ba
         <tr><td><code>places/{id}.json</code></td><td>Prognose for et fast sted, regnet for stedets eksakte koordinater. For eksempel <code>places/oslo.json</code>, <code>places/tromso.json</code>, <code>places/new-york.json</code>. Alle id-ene står i <code>index.json</code>.</td></tr>
         <tr><td><code>forecast/{lat}_{lon}.json</code></td><td>Prognose for et punkt i et rutenett over hele kloden, hver 5. breddegrad (−70 til 80) og hver 10. lengdegrad (−180 til 170). For eksempel <code>forecast/60_10.json</code> eller <code>forecast/-35_150.json</code>.</td></tr>
         <tr><td><code>angle.php?km=…&amp;mhz=…</code></td><td>Utstrålingsvinkel: regner ut hvilken vinkel som treffer et punkt et gitt antall km unna på en gitt frekvens, med reell refleksjonshøyde og jordkrumning. Se <a href="#vinkel">under</a>.</td></tr>
+        <tr><td><code>../../data/calib/calibration.json</code></td><td>Kalibreringen modellen bruker: SNR-korreksjon i dB per avstand, bånd, lokal soltid, breddegradssone og Kp. Se <a href="#kalibrering">under</a>.</td></tr>
+        <tr><td><code>../../data/calib/accuracy.json</code></td><td>Treffsikkerheten per døgn (siste 60) og per bånd (siste 14 døgn), med og uten kalibreringen. Det samme som vises på <a href="treffsikkerhet.html">treffsikkerhetssiden</a>.</td></tr>
         <tr><td><code>spaceweather.json</code></td><td>Romværet prognosen bygger på: solfluks (SFI), solflekktall, Kp nå og Kp-prognosen fra NOAA, røntgen- og protonfluks fra GOES.</td></tr>
       </tbody>
     </table></div>
@@ -102,7 +104,8 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
   "bands": ["6m", "10m", "12m", "15m", "17m", "20m", "30m", "40m", "60m", "80m", "160m"],
   "model": { "voacap": true, "voacap_month": "2026-12", "voacap_ssn": 110, "sfi": 152.3,
              "ionosonde_factor": { "nvis": 0.93, "eu": 0.97, "dx": 1.0 },
-             "ionosondes": ["JR055", "RO041"], "wspr": false },
+             "ionosondes": ["JR055", "RO041"], "wspr": false,
+             "calibration": { "generated_at": "2026-12-01T03:20:04Z", "groups": 61234 } },
   "forecast": [
     { "time": "2026-12-01T19:00:00Z", "kp": 2.33, "fof2": 4.12, "sun_cos": -0.41,
       "paths": {
@@ -123,9 +126,21 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
         <tr><th>es</th><td>Bånd der ratingen skyldes mulig sporadisk E. Feltet er med bare når listen ikke er tom.</td></tr>
         <tr><th>wspr</th><td>Bånd der ratingen er flyttet etter WSPR-spotter siste time, med hvor mange trinn (for eksempel <code>{"20m": -1}</code>). Feltet er med bare når noe er flyttet, og bare når siden selv bruker WSPR-justeringen.</td></tr>
         <tr><th>kp, fof2, sun_cos</th><td>Kp brukt i steget, foF2 i MHz over stedet etter justering mot ionosonder, og cosinus til solens senitvinkel (under 0 er natt).</td></tr>
-        <tr><th>model</th><td>Hva prognosen bygger på: VOACAP-tabellene (måned og solflekktall), solfluksen, justeringen mot målt foF2 per avstandsklasse og hvilke ionosonder som ble brukt.</td></tr>
+        <tr><th>model</th><td>Hva prognosen bygger på: VOACAP-tabellene (måned og solflekktall), solfluksen, justeringen mot målt foF2 per avstandsklasse og hvilke ionosonder som ble brukt. <code>calibration</code> sier når kalibreringen mot spotter over tid sist ble regnet ut, og hvor mange spottgrupper den bygger på (<code>null</code> når den ikke brukes). Se <a href="#kalibrering">under</a>.</td></tr>
       </tbody>
     </table></div>
+  </section>
+
+  <section id="kalibrering">
+    <h2>Kalibrering mot spotter over tid</h2>
+    <p>Prognosene i API-et, både de ferdige filene og <code>forecast.php</code>, bruker den samme kalibreringen som siden. Hver time sammenlignes prognosen med faktiske WSPR-spotter, og hvert døgn regnes en korreksjon ut fra de siste ukenes avvik. Den legges til VOACAP-tabellenes SNR før ratingen. Formatet på <code>calibration.json</code>:</p>
+<pre><code>{
+  "generated_at": "2026-12-01T03:20:04Z", "groups": 61234,
+  "block_hours": 3, "zones": [40, 55], "kp_split": 4,
+  "summary": { "eu": { "20m": { "weight": 812.4, "target": -3.1, "mean": -2.0 }, ... }, ... },
+  "snr": { "eu": { "20m": [ [ [-1.5, -2.0], [-2.2, -3.1], [-2.0, -2.4] ], ... ], ... }, ... }
+}</code></pre>
+    <p><code>snr[avstand][bånd][blokk][sone][kp]</code> er korreksjonen i dB. Blokk er lokal soltid (UTC + lengdegrad/15) delt på <code>block_hours</code>, sone er 0, 1 eller 2 for geomagnetisk breddegrad under, mellom og over <code>zones</code>, og kp er 1 når Kp er minst <code>kp_split</code>. Bare båndene 80–10 m har korreksjon, siden de kommer fra VOACAP.</p>
   </section>
 
   <section>

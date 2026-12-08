@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Treffsikkerhet over tid · Radiovær</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root {
+  --bg: #eef2f3; --surface: #ffffff; --ink: #13222c; --muted: #5a6b75; --line: #d3dcdf; --grid: #e6ecee;
+  --accent: #c2571a; --focus: #c2571a;
+  --s-raw: #257de0; --s-cal: #f47230;
+  --f-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1a20; --surface: #16242c; --ink: #e2ebee; --muted: #93a6ae; --line: #2a3b44; --grid: #22323a;
+          --accent: #f08a4b; --focus: #f08a4b; --s-raw: #338ced; --s-cal: #e76624; color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--f-body); font-size: 15px; line-height: 1.55; }
+.wrap { max-width: 960px; margin: 0 auto; padding: 20px 16px 56px; display: grid; gap: 18px; }
+h1, h2 { font-family: var(--f-display); font-weight: 600; letter-spacing: 0.01em; margin: 0; }
+h1 { font-size: 2.4rem; line-height: 1; }
+h2 { font-size: 1.5rem; }
+p { margin: 0; }
+a { color: var(--accent); }
+.lead, .muted { color: var(--muted); }
+.muted { font-size: 0.85rem; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: grid; gap: 10px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.tile .k { color: var(--muted); font-size: 0.8rem; }
+.tile .v { font-family: var(--f-display); font-size: 2rem; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.tile .s { color: var(--muted); font-size: 0.8rem; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 0.85rem; color: var(--muted); }
+.legend i { display: inline-block; width: 14px; height: 2px; border-radius: 1px; vertical-align: middle; margin-right: 6px; }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart text { font-family: var(--f-body); font-size: 11px; fill: var(--muted); }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+       padding: 6px 9px; font-size: 0.8rem; box-shadow: 0 2px 8px rgba(0,0,0,.12); white-space: nowrap; display: none; }
+.tip b { font-weight: 600; }
+.tip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+thead th { font-weight: 600; color: var(--muted); }
+tbody tr:last-child > * { border-bottom: 0; }
+.better { font-weight: 600; }
+details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <p><a href="./">← Tilbake til Radiovær</a></p>
+    <h1>Treffsikkerhet over tid</h1>
+  </header>
+  <p class="lead">Hver time sammenlignes prognosen for timen før med faktiske spotter, og hvert døgn justeres modellen etter de systematiske avvikene. Her ser du hvor godt modellen treffer, med og uten den justeringen.</p>
+
+  <div id="status" class="muted">Henter …</div>
+  <div class="tiles" id="tiles"></div>
+
+  <section class="panel">
+    <h2>SNR-avvik per døgn</h2>
+    <p class="muted">Snittavstand mellom målt og ventet SNR i dB (lavere er bedre), for grupper der signalet ventes godt over det WSPR kan høre.</p>
+    <div class="legend"><span><i style="background:var(--s-raw)"></i>Modellen alene</span><span><i style="background:var(--s-cal)"></i>Med kalibrering</span></div>
+    <div class="chart" id="maeChart"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Riktig rating per døgn</h2>
+    <p class="muted">Andel grupper der prognosen ga nøyaktig samme rating som spottene viste.</p>
+    <div class="legend"><span><i style="background:var(--s-raw)"></i>Modellen alene</span><span><i style="background:var(--s-cal)"></i>Med kalibrering</span></div>
+    <div class="chart" id="hitChart"></div>
+    <details><summary>Vis tallene per døgn</summary><div class="scroll" id="dayTable"></div></details>
+  </section>
+
+  <section class="panel">
+    <h2>Per bånd, siste 14 døgn</h2>
+    <div class="scroll" id="bandTable"></div>
+    <p class="muted">Avvik er målt minus ventet SNR i snitt: over null betyr at signalene var sterkere enn modellen ventet. Korreksjon er justeringen modellen bruker nå (snitt over tid på døgnet, breddegrad og Kp).</p>
+  </section>
+
+  <section class="panel">
+    <h2>Slik virker det</h2>
+    <p>Hver time hentes WSPR-spotter fra timen før (via <a href="https://wspr.live/">wspr.live</a>), gruppert etter senderens lokator, bånd og avstand (nær 50–400 km, Europa 500–2500 km, DX 3000–10 000 km). SNR regnes om til dB-Hz ved 100 W. For hver gruppe regnes prognosen ut for samme sted og time, både uten og med kalibreringen, og alt lagres i en database.</p>
+    <p>En gang i døgnet regnes kalibreringen ut på nytt: et vektet snitt av målt minus ventet SNR per avstand og bånd, delt opp etter lokal soltid (8 blokker à 3 timer), geomagnetisk breddegrad (under 40°, 40–55° og over 55°) og Kp (under og over 4). De siste to ukene teller mest, så kalibreringen følger årstiden. En oppdeling med lite data trekkes mot det grovere nivået over seg. Korreksjonen flytter seg høyst 2 dB per døgn og aldri mer enn 15 dB, så modellen ikke overreagerer på noen få rare dager.</p>
+    <p>WSPR hører bare signaler ned til omtrent −28 dB, og svake signaler som ikke ble hørt, mangler i målingene. Grupper der modellen venter et signal nær den grensen, brukes derfor ikke til korreksjonen. Kalibreringen som vises for hver time, er den som gjaldt da timen ble logget, så tallene for «med kalibrering» er en ærlig test på data kalibreringen ikke har sett.</p>
+  </section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var NAMES = { nvis: "Nær", eu: "Europa", dx: "DX" };
+  var BANDS = ["10m", "12m", "15m", "17m", "20m", "30m", "40m", "60m", "80m", "160m", "6m"];
+  function $(id) { return document.getElementById(id); }
+  function pct(x) { return x == null ? "–" : Math.round(x * 100) + " %"; }
+  function db(x, sign) { return x == null ? "–" : (sign && x > 0 ? "+" : "") + x.toFixed(1).replace(".", ",") + " dB"; }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  function dayLabel(d) { return new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(d + "T12:00:00Z")); }
+
+  // Linjediagram med to serier, felles y-akse, krysshår og verktøytips.
+  function lineChart(el, days, keyRaw, keyCal, fmt, yMin, yMax) {
+    var W = 900, H = 240, L = 44, R = 12, T = 10, B = 26;
+    var pts = days.filter(function (d) { return d[keyRaw] != null || d[keyCal] != null; });
+    if (pts.length === 0) { el.innerHTML = '<p class="muted">Ingen data ennå.</p>'; return; }
+    var vals = [];
+    pts.forEach(function (d) { if (d[keyRaw] != null) vals.push(d[keyRaw]); if (d[keyCal] != null) vals.push(d[keyCal]); });
+    var lo = yMin != null ? yMin : Math.floor(Math.min.apply(null, vals)), hi = yMax != null ? yMax : Math.ceil(Math.max.apply(null, vals) * 1.1);
+    if (hi <= lo) hi = lo + 1;
+    var n = pts.length;
+    function x(i) { return n === 1 ? (L + W - R) / 2 : L + (W - L - R) * i / (n - 1); }
+    function y(v) { return T + (H - T - B) * (1 - (v - lo) / (hi - lo)); }
+    var s = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Diagram">';
+    for (var g = 0; g <= 4; g++) {
+      var v = lo + (hi - lo) * g / 4;
+      s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="var(--grid)" stroke-width="1"/>';
+      s += '<text x="' + (L - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + esc(fmt(v, true)) + "</text>";
+    }
+    var every = Math.max(1, Math.ceil(n / 8));
+    pts.forEach(function (d, i) { if (i % every === 0 || (i === n - 1 && i % every >= every / 2)) s += '<text x="' + x(i) + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(dayLabel(d.day)) + "</text>"; });
+    [[keyRaw, "var(--s-raw)"], [keyCal, "var(--s-cal)"]].forEach(function (k) {
+      var path = "", pen = false;
+      pts.forEach(function (d, i) {
+        if (d[k[0]] == null) { pen = false; return; }
+        path += (pen ? "L" : "M") + x(i).toFixed(1) + " " + y(d[k[0]]).toFixed(1);
+        pen = true;
+      });
+      s += '<path d="' + path + '" fill="none" stroke="' + k[1] + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
+      if (n <= 31) pts.forEach(function (d, i) {
+        if (d[k[0]] != null) s += '<circle cx="' + x(i) + '" cy="' + y(d[k[0]]) + '" r="4" fill="' + k[1] + '" stroke="var(--surface)" stroke-width="2"/>';
+      });
+    });
+    s += '<line class="cross" x1="0" x2="0" y1="' + T + '" y2="' + (H - B) + '" stroke="var(--muted)" stroke-width="1" visibility="hidden"/>';
+    s += '<rect x="' + L + '" y="0" width="' + (W - L - R) + '" height="' + H + '" fill="transparent"/>';
+    s += "</svg>";
+    el.innerHTML = s + '<div class="tip"></div>';
+    var svg = el.querySelector("svg"), tip = el.querySelector(".tip"), cross = el.querySelector(".cross");
+    function move(ev) {
+      var r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) * W / r.width;
+      var i = n === 1 ? 0 : Math.max(0, Math.min(n - 1, Math.round((px - L) / (W - L - R) * (n - 1)))), d = pts[i];
+      cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+      tip.innerHTML = "<b>" + esc(dayLabel(d.day)) + "</b> · " + d.groups.toLocaleString("nb-NO") + " grupper<br>" +
+        '<i style="background:var(--s-raw)"></i>Modellen alene: ' + esc(fmt(d[keyRaw])) + "<br>" +
+        '<i style="background:var(--s-cal)"></i>Med kalibrering: ' + esc(fmt(d[keyCal]));
+      tip.style.display = "block";
+      var left = x(i) / W * r.width + 12;
+      if (left + tip.offsetWidth > r.width) left = x(i) / W * r.width - tip.offsetWidth - 12;
+      tip.style.left = left + "px"; tip.style.top = "8px";
+    }
+    svg.addEventListener("pointermove", move);
+    svg.addEventListener("pointerleave", function () { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); });
+  }
+
+  function tile(k, v, s) { return '<div class="tile"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div><div class="s">' + esc(s) + "</div></div>"; }
+
+  function render(a) {
+    var t = a.last14.all, cal = a.calibration;
+    var since = a.first_hour ? new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "long", year: "numeric" }).format(new Date(a.first_hour)) : "–";
+    $("status").textContent = "Logget siden " + since + " · " + a.hours + " timer · oppdatert " +
+      new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(a.generated_at)) +
+      (cal ? " · kalibrering fra " + new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(cal.generated_at)) + " bygger på " + cal.groups.toLocaleString("nb-NO") + " grupper" : "");
+    if (!t.groups) { $("tiles").innerHTML = ""; }
+    else $("tiles").innerHTML =
+      tile("SNR-avvik, modellen alene", db(t.mae_raw), "siste 14 døgn, " + t.snr_groups + " grupper") +
+      tile("SNR-avvik, med kalibrering", db(t.mae_cal), "lavere er bedre") +
+      tile("Riktig rating, modellen alene", pct(t.hit_raw), "høyst ett trinn unna: " + pct(t.within1_raw)) +
+      tile("Riktig rating, med kalibrering", pct(t.hit_cal), "høyst ett trinn unna: " + pct(t.within1_cal));
+    lineChart($("maeChart"), a.days, "mae_raw", "mae_cal", function (v, axis) { return v == null ? "–" : axis ? Math.round(v) + " dB" : db(v); }, 0, null);
+    lineChart($("hitChart"), a.days, "hit_raw", "hit_cal", function (v) { return pct(v); }, 0, 1);
+    $("dayTable").innerHTML = "<table><thead><tr><th>Døgn (UTC)</th><th>Grupper</th><th>Avvik alene</th><th>Avvik kalibrert</th><th>Treff alene</th><th>Treff kalibrert</th></tr></thead><tbody>" +
+      a.days.slice().reverse().map(function (d) {
+        return "<tr><td>" + esc(d.day) + "</td><td>" + d.groups + "</td><td>" + db(d.mae_raw) + "</td><td>" + db(d.mae_cal) + "</td><td>" + pct(d.hit_raw) + "</td><td>" + pct(d.hit_cal) + "</td></tr>";
+      }).join("") + "</tbody></table>";
+    var rows = "";
+    Object.keys(NAMES).forEach(function (p) {
+      var bs = a.last14.paths[p] || {};
+      BANDS.forEach(function (b) {
+        var s = bs[b];
+        if (!s || !s.groups) return;
+        var corr = cal && cal.summary && cal.summary[p] && cal.summary[p][b] ? cal.summary[p][b].mean : null;
+        var better = s.mae_cal != null && s.mae_raw != null && s.mae_cal < s.mae_raw;
+        rows += "<tr><td>" + NAMES[p] + " " + b.replace("m", " m") + "</td><td>" + s.groups.toLocaleString("nb-NO") + "</td><td>" + pct(s.hit_raw) + "</td><td>" + pct(s.hit_cal) +
+          "</td><td>" + db(s.mae_raw) + '</td><td class="' + (better ? "better" : "") + '">' + db(s.mae_cal) + "</td><td>" + db(s.snr_err_raw, true) + "</td><td>" + (corr == null ? "–" : db(corr, true)) + "</td></tr>";
+      });
+    });
+    $("bandTable").innerHTML = rows ? "<table><thead><tr><th>Avstand og bånd</th><th>Grupper</th><th>Treff alene</th><th>Treff kalibrert</th><th>SNR-avvik alene</th><th>SNR-avvik kalibrert</th><th>Avvik (snitt)</th><th>Korreksjon nå</th></tr></thead><tbody>" + rows + "</tbody></table>"
+      : '<p class="muted">Ingen data ennå.</p>';
+  }
+
+  fetch("data/calib/accuracy.json", { cache: "no-cache" }).then(function (r) {
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r.json();
+  }).then(render).catch(function () {
+    $("status").textContent = "Ingen data ennå. Loggingen starter når timesjobben på serveren er satt opp.";
+  });
+})();
+</script>
+</body>
+</html>
