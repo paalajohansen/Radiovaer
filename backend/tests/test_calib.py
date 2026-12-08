@@ -214,3 +214,31 @@ def test_history_endpoint(tmp_path):
             assert e.value.code == 400, bad
     finally:
         proc.terminate()
+
+
+def test_maybe_run_once_per_hour_with_php_config(tmp_path, monkeypatch):
+    """Jobben startet fra forecast.php: høyst én gang i timen, med oppsett fra en .php-fil."""
+    data = _site(tmp_path)
+    db = tmp_path / "calib.sqlite"
+    cfg = tmp_path / "db.php"
+    cfg.write_text(f"<?php\nreturn ['dsn' => 'sqlite:{db}'];\n")
+    last = NOW.replace(minute=0) - timedelta(hours=1)
+    g = {"band": "20m", "loc": "JO59", "lat": 59.5, "lon": 10.9, "path": "eu", "n": 12, "tx": 1, "rx": 9,
+         "snr": 41.0, "pwr": 37.0, "km": 1200.0}
+    job = {"mode": "maybe", "data": str(data), "now": int(NOW.timestamp()),
+           "sources": {"wspr": {str(int(last.timestamp())): [g]}}}
+
+    def run(env_ini, **kw):
+        res = subprocess.run(["php", str(RUNNER)], input=json.dumps({**job, **kw}), capture_output=True, text=True,
+                             env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path / "nohome"),
+                                  **({"RADIOVAER_DB_INI": env_ini} if env_ini else {})})
+        assert res.returncode == 0, res.stderr + res.stdout
+        return json.loads(res.stdout)
+
+    assert run(None)["msg"] is None  # uten oppsett skjer ingenting
+    out = run(str(cfg))
+    assert "logget 1 timer (1 grupper)" in out["msg"]
+    assert (data / "calib" / "accuracy.json").exists() and (data / "calib" / "calibration.json").exists()
+    assert run(str(cfg), now=int(NOW.timestamp()) + 900)["msg"] is None  # samme time: ikke igjen
+    nxt = run(str(cfg), now=int(NOW.timestamp()) + 3600)
+    assert nxt["msg"] is not None and "logget 0 timer" in nxt["msg"]  # ny time (kilden har ikke mer)
