@@ -120,6 +120,31 @@ jobs:
             get \"$DIR/data/validation.json\" -o \"$RUNNER_TEMP/validation.json\"
           "
 
+      # Kalibreringen mot spotter over tid regnes ut på serveren (api/v1/lib/calib_cron.php) og
+      # ligger i data/calib/, som opplastingen aldri rører. WSPR-sjekken og lese-API-et bruker den.
+      - name: Hent kalibreringen fra serveren
+        if: steps.data.outcome == 'success'
+        continue-on-error: true
+        env:
+          LFTP_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
+          FTP_PORT: ${{ secrets.DEPLOY_PORT || vars.DEPLOY_PORT || '21' }}
+          VERIFY: ${{ secrets.DEPLOY_FTP_VERIFY_CERT || vars.DEPLOY_FTP_VERIFY_CERT || 'yes' }}
+        run: |
+          mkdir -p frontend/data/calib
+          if [ "$METHOD" = "ftp" ]; then
+            command -v lftp > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null; }
+            lftp -c "
+              set ftp:ssl-allow yes
+              set ssl:verify-certificate $VERIFY
+              set net:max-retries 2
+              open --env-password -u \"$LOGIN\" -p $FTP_PORT \"$HOST\"
+              get \"$DIR/data/calib/calibration.json\" -o frontend/data/calib/calibration.json
+            "
+          else
+            curl -fsSL "$SITE_URL/data/calib/calibration.json" -o frontend/data/calib/calibration.json
+          fi
+          python3 -c "import json; c = json.load(open('frontend/data/calib/calibration.json')); print('Kalibrering fra', c['generated_at'], 'med', c['groups'], 'grupper')"
+
       # Sammenligner forrige times prognose med WSPR-spotter og legger timen til historikken.
       - name: Sjekk prognosen mot WSPR
         if: steps.data.outcome == 'success'
@@ -148,10 +173,11 @@ jobs:
           VERIFY: ${{ secrets.DEPLOY_FTP_VERIFY_CERT || vars.DEPLOY_FTP_VERIFY_CERT || 'yes' }}
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null
-          EXCLUDE=""
+          # data/calib/ skrives av serveren selv og skal aldri overskrives eller slettes herfra.
+          EXCLUDE="--exclude ^data/calib/"
           # Feilet NOAA-hentingen eller VOACAP, beholder serveren forrige datafiler.
           if [ "${{ steps.data.outcome }}" != "success" ]; then EXCLUDE="--exclude ^data/"
-          elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXCLUDE="--exclude ^data/voacap/"; fi
+          elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXCLUDE="$EXCLUDE --exclude ^data/voacap/"; fi
           if [ ! -f frontend/data/validation.json ]; then EXCLUDE="$EXCLUDE --exclude ^data/validation.json$"; fi
           # Uten nytt lese-API beholder serveren de forrige API-filene (men ikke filer som ligger i repoet).
           if [ "${{ steps.api.outcome }}" != "success" ]; then EXCLUDE="$EXCLUDE --exclude ^api/v1/forecast/ --exclude ^api/v1/places/ --exclude ^api/v1/index.json$ --exclude ^api/v1/spaceweather.json$"; fi
@@ -180,9 +206,9 @@ jobs:
           SSH_PORT: ${{ secrets.DEPLOY_PORT || vars.DEPLOY_PORT || '22' }}
         run: |
           SSH="ssh -i $HOME/.ssh/id_deploy -p $SSH_PORT"
-          EXTRA=""
+          EXTRA="--exclude /data/calib/"
           if [ "${{ steps.data.outcome }}" != "success" ]; then EXTRA="--exclude data/"
-          elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXTRA="--exclude data/voacap/"; fi
+          elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXTRA="$EXTRA --exclude data/voacap/"; fi
           if [ ! -f frontend/data/validation.json ]; then EXTRA="$EXTRA --exclude data/validation.json"; fi
           if [ "${{ steps.api.outcome }}" != "success" ]; then EXTRA="$EXTRA --exclude /api/v1/forecast/ --exclude /api/v1/places/ --exclude /api/v1/index.json --exclude /api/v1/spaceweather.json"; fi
           $SSH "$LOGIN@$HOST" "mkdir -p \"$DIR\""

@@ -220,7 +220,7 @@
   }
 
   /* Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene (se model.py). */
-  function voacapPath(vp, hour, ratio, simple, aurora) {
+  function voacapPath(vp, hour, ratio, simple, aurora, offsets, trace) {
     var order = VOACAP_BANDS.map(function (b, k) { return k; })
       .sort(function (a, b) { return VOACAP_BANDS[a].mhz - VOACAP_BANDS[b].mhz; });
     var freqs = order.map(function (k) { return VOACAP_BANDS[k].mhz; });
@@ -229,10 +229,13 @@
     snr.forEach(function (s, k) { if (s > snr[peak]) peak = k; });
     var muf = vp.muf[hour] * ratio, good = SNR_LEVELS[0], luf, bands = {};
     Object.keys(simple.bands).forEach(function (n) { bands[n] = simple.bands[n]; });
+    var cal = order.map(function (k) { var v = offsets && offsets[VOACAP_BANDS[k].name]; return v == null ? 0 : v; });
+    var raw = {};
     freqs.forEach(function (f, k) {
       var name = VOACAP_BANDS[order[k]].name;
       var s = k > peak ? snrAt(freqs, snr, Math.max(freqs[peak], f / ratio)) : snr[k];
-      var r = snrRate(s);
+      raw[name] = Math.round(s * 10) / 10;
+      var r = snrRate(s + cal[k]);
       if (f > muf) r = Math.min(r, 1);
       if (aurora && k <= peak) r = Math.min(r, simple.bands[name].rating);
       bands[name] = { rating: r, es: false };
@@ -242,6 +245,11 @@
       if (b.mhz < freqs[0]) bands[b.name] = { rating: Math.min(bands[b.name].rating, bands[lo].rating), es: false };
       else if (b.mhz > freqs[freqs.length - 1]) bands[b.name] = { rating: b.mhz <= muf ? bands[hi].rating : 0, es: false };
     });
+    if (cal.some(function (c) { return c !== 0; })) {
+      snr = snr.map(function (x, k) { return x + cal[k]; });
+      peak = 0;
+      snr.forEach(function (s, k) { if (s > snr[peak]) peak = k; });
+    }
     if (snr[peak] < good) luf = muf;
     else if (snr[0] >= good) luf = Math.min(simple.luf, freqs[0]);
     else {
@@ -250,7 +258,29 @@
       var w = (good - snr[k - 1]) / (snr[k] - snr[k - 1]);
       luf = freqs[k - 1] * Math.pow(freqs[k] / freqs[k - 1], w);
     }
-    return { muf: round2(muf), luf: round2(Math.min(luf, muf)), bands: bands };
+    var out = { muf: round2(muf), luf: round2(Math.min(luf, muf)), bands: bands };
+    if (trace) out.snr = raw;
+    return out;
+  }
+
+  // ---------- Kalibrering mot WSPR over tid (som calibration_offsets i model.py) ----------
+  var CALIB_BLOCK_H = 3, CALIB_ZONES = [40, 55], CALIB_KP_SPLIT = 4;
+
+  function calibrationCell(lat, lon, t, kp) {
+    var d = new Date(t), solar = (((d.getUTCHours() + d.getUTCMinutes() / 60 + lon / 15) % 24) + 24) % 24;
+    var gm = Math.abs(geomagLat(lat, lon));
+    var zone = CALIB_ZONES.filter(function (z) { return gm >= z; }).length;
+    return [Math.floor(solar / CALIB_BLOCK_H) % (24 / CALIB_BLOCK_H), zone, kp >= CALIB_KP_SPLIT ? 1 : 0];
+  }
+
+  function calibrationOffsets(cal, lat, lon, t, kp) {
+    if (!cal || !cal.snr) return {};
+    var c = calibrationCell(lat, lon, t, kp), out = {};
+    Object.keys(cal.snr).forEach(function (pid) {
+      out[pid] = {};
+      Object.keys(cal.snr[pid]).forEach(function (band) { out[pid][band] = cal.snr[pid][band][c[0]][c[1]][c[2]]; });
+    });
+    return out;
   }
 
   // ---------- Solutbrudd, protonhendelser og fersk Kp (som i model.py) ----------
@@ -338,12 +368,13 @@
   }
 
   /* `steps` steg på `stepMin` minutter (60 som standard, 30 gir halvtimer). */
-  function forecast(lat, lon, startMs, steps, sfi, kpAt, correction, voacap, voacapSfi, events, measured, stepMin) {
+  function forecast(lat, lon, startMs, steps, sfi, kpAt, correction, voacap, voacapSfi, events, measured, stepMin, calibration, trace) {
     var step = (stepMin || 60) * 60e3, start = Math.floor(startMs / step) * step, out = [], anchor = {};
     function corr(pid) { return correction == null ? 1 : typeof correction === "object" ? correction[pid] : correction; }
     for (var i = 0; i < steps; i++) {
       var t = start + i * step, ahead = i * step / 3600e3, kp = kpAt(t), raw = iono(lat, lon, t, sfi, kp), paths = {};
       var decay = Math.exp(-ahead / NOWCAST_TAU_H), gl = grayline(lat, lon, t);
+      var offs = voacap ? calibrationOffsets(calibration, lat, lon, t, kp) : {};
       PATHS.forEach(function (p) {
         var io = {}; Object.keys(raw).forEach(function (k) { io[k] = raw[k]; });
         io.fof2 = raw.fof2 * Math.pow(corr(p.id), decay);
@@ -356,7 +387,7 @@
             if (!(p.id in anchor)) anchor[p.id] = clamp(fr.muf / (vp.muf[0] * ratio), ANCHOR_LIMITS[0], ANCHOR_LIMITS[1]);
             ratio *= Math.pow(anchor[p.id], decay);
           }
-          pd = voacapPath(vp, 0, ratio, pd, io.aurora > 0);
+          pd = voacapPath(vp, 0, ratio, pd, io.aurora > 0, offs[p.id], trace);
           if (p.id in anchor && decay >= ANCHOR_CLOSED_MIN) {
             BANDS.forEach(function (b) { if (b.mhz > pd.muf) pd.bands[b.name] = { rating: 0, es: false }; });
           }
@@ -459,6 +490,7 @@
     VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath,
     kpWithEstimate: kpWithEstimate, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esObserved: esObserved, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
     sunElev: sunElev, grayline: grayline, GRAYLINE_MAX_MHZ: GRAYLINE_MAX_MHZ, GRAYLINE_PATHS: GRAYLINE_PATHS,
+    calibrationCell: calibrationCell, calibrationOffsets: calibrationOffsets,
     wsprNowcast: wsprNowcast, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

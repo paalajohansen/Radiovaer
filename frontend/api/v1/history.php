@@ -1,0 +1,172 @@
+<?php
+/* Historikk fra databasen kalibreringen bygger på (se lib/calib.php og api.html).
+ *
+ *   GET history.php?type=obs&from=2026-12-01&to=2026-12-02[&band=20m&path=eu&loc=JO&src=wspr&format=csv]
+ *       Hver spottgruppe time for time: målt og ventet SNR og rating. Høyst 7 døgn og 20 000 rader per kall.
+ *   GET history.php?type=daily[&from=…&to=…&band=…&path=…&src=…]
+ *       Treffsikkerhet per døgn (UTC), med og uten kalibreringen. Høyst 400 døgn.
+ *   GET history.php?type=hours[&from=…&to=…]
+ *       Hvilke timer som er logget, per kilde, med antall grupper.
+ *   GET history.php?type=calibration[&at=2026-12-05]
+ *       Uten at: listen over utregnede kalibreringer. Med at: kalibreringen som gjaldt da.
+ */
+declare(strict_types=1);
+
+require __DIR__ . '/lib/calib.php';
+
+use Radiovaer as M;
+
+header('Access-Control-Allow-Origin: *');
+
+function hfail(int $code, string $msg): void
+{
+    http_response_code($code);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['error' => $msg], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+/** Dato (2026-12-01) eller tidspunkt (2026-12-01T13:00Z) til Unix-sekunder. */
+function htime(?string $s, int $default): int
+{
+    if ($s === null || $s === '') return $default;
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}([T ]\d{2}(:\d{2}(:\d{2})?)?Z?)?$/', $s)) hfail(400, "Ugyldig tid: $s (bruk 2026-12-01 eller 2026-12-01T13:00Z)");
+    $t = strtotime(rtrim(str_replace(' ', 'T', $s), 'Z') . (strlen($s) <= 10 ? 'T00:00:00' : '') . 'Z');
+    if ($t === false) hfail(400, "Ugyldig tid: $s");
+    return $t;
+}
+
+function hout(array $data, string $format, array $columns = []): void
+{
+    header('Cache-Control: public, max-age=300');
+    if ($format === 'csv' && $columns) {
+        header('Content-Type: text/csv; charset=utf-8');
+        $f = fopen('php://output', 'w');
+        fputcsv($f, $columns, ',', '"', '');
+        foreach ($data['rows'] as $r) fputcsv($f, array_map(fn($c) => $r[$c] ?? '', $columns), ',', '"', '');
+        exit;
+    }
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
+    exit;
+}
+
+$type = $_GET['type'] ?? 'obs';
+$format = ($_GET['format'] ?? 'json') === 'csv' ? 'csv' : 'json';
+$now = time();
+
+try {
+    $db = M\calib_db(M\calib_db_ini());
+} catch (Throwable $e) {
+    hfail(503, 'Historikken er ikke tilgjengelig (databasen svarer ikke).');
+}
+
+// Felles filtre.
+$where = ['1 = 1'];
+$args = [];
+$bandNames = array_column(M\BANDS, 'name');
+foreach (['band' => $bandNames, 'path' => ['nvis', 'eu', 'dx']] as $k => $ok) {
+    if (isset($_GET[$k]) && $_GET[$k] !== '') {
+        if (!in_array($_GET[$k], $ok, true)) hfail(400, "Ukjent $k: " . $_GET[$k]);
+        $where[] = "$k = ?";
+        $args[] = $_GET[$k];
+    }
+}
+if (isset($_GET['src']) && $_GET['src'] !== '') {
+    if (!preg_match('/^[a-z0-9_]{1,8}$/', $_GET['src'])) hfail(400, 'Ugyldig src.');
+    $where[] = 'src = ?';
+    $args[] = $_GET['src'];
+}
+
+switch ($type) {
+    case 'obs':
+        $to = htime($_GET['to'] ?? null, $now);
+        $from = htime($_GET['from'] ?? null, $to - 86400);
+        if ($to <= $from) hfail(400, 'to må være etter from.');
+        if ($to - $from > 7 * 86400) hfail(400, 'Høyst 7 døgn per kall.');
+        if (isset($_GET['loc']) && $_GET['loc'] !== '') {
+            $loc = strtoupper($_GET['loc']);
+            if (!preg_match('/^[A-R]{2}([0-9]{2})?$/', $loc)) hfail(400, 'loc er 2 eller 4 tegn av en lokator, f.eks. JO eller JO59.');
+            $where[] = 'loc LIKE ?';
+            $args[] = "$loc%";
+        }
+        $cols = ['ts', 'src', 'band', 'path', 'loc', 'lat', 'lon', 'km', 'n', 'tx', 'rx', 'pwr', 'snr_meas', 'snr_model',
+            'snr_off', 'muf', 'kp', 'nc', 'blk', 'zone', 'kpc', 'r_meas', 'r_model', 'r_cal'];
+        $limit = 20000;
+        $st = $db->prepare('SELECT ' . implode(',', $cols) . ' FROM calib_obs WHERE ts >= ? AND ts < ? AND '
+            . implode(' AND ', $where) . " ORDER BY ts, src, band, path, loc LIMIT " . ($limit + 1));
+        $st->execute(array_merge([$from, $to], $args));
+        $rows = [];
+        while ($r = $st->fetch(PDO::FETCH_ASSOC)) {
+            foreach (['ts', 'n', 'tx', 'rx', 'blk', 'zone', 'kpc', 'r_meas', 'r_model', 'r_cal'] as $c) $r[$c] = (int)$r[$c];
+            foreach (['lat', 'lon', 'km', 'pwr', 'snr_meas', 'snr_model', 'snr_off', 'muf', 'kp', 'nc'] as $c) {
+                $r[$c] = $r[$c] === null ? null : round((float)$r[$c], in_array($c, ['lat', 'lon'], true) ? 2 : 2);
+            }
+            $r['time'] = M\iso($r['ts']);
+            $rows[] = $r;
+        }
+        $more = count($rows) > $limit;
+        if ($more) array_pop($rows);
+        hout(['type' => 'obs', 'from' => M\iso($from), 'to' => M\iso($to), 'count' => count($rows), 'truncated' => $more,
+            'rows' => $rows], $format, array_merge(['time'], $cols));
+
+    case 'daily':
+        $to = htime($_GET['to'] ?? null, $now);
+        $from = htime($_GET['from'] ?? null, $to - 30 * 86400);
+        if ($to - $from > 400 * 86400) hfail(400, 'Høyst 400 døgn per kall.');
+        $floor = M\CALIB_FLOOR_DB + 84 + M\CALIB_CENSOR_MARGIN;
+        $use = "snr_model IS NOT NULL AND pwr IS NOT NULL AND snr_model + snr_off >= $floor - pwr";
+        $st = $db->prepare("SELECT ts - (ts % 86400) AS d, COUNT(*) AS groups, SUM(n) AS spots,
+            AVG(CASE WHEN r_model = r_meas THEN 1.0 ELSE 0.0 END) AS hit_raw,
+            AVG(CASE WHEN r_cal = r_meas THEN 1.0 ELSE 0.0 END) AS hit_cal,
+            AVG(r_model - r_meas) AS bias_raw, AVG(r_cal - r_meas) AS bias_cal,
+            SUM(CASE WHEN $use THEN 1 ELSE 0 END) AS snr_groups,
+            SUM(CASE WHEN $use THEN ABS(snr_meas - snr_model) ELSE 0 END) AS mae_raw,
+            SUM(CASE WHEN $use THEN ABS(snr_meas - snr_model - snr_off) ELSE 0 END) AS mae_cal,
+            SUM(CASE WHEN $use THEN snr_meas - snr_model ELSE 0 END) AS err_raw
+            FROM calib_obs WHERE ts >= ? AND ts < ? AND " . implode(' AND ', $where) . ' GROUP BY ts - (ts % 86400) ORDER BY d');
+        $st->execute(array_merge([$from, $to], $args));
+        $rows = [];
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $m = (int)$r['snr_groups'];
+            $rows[] = ['day' => gmdate('Y-m-d', (int)$r['d']), 'groups' => (int)$r['groups'], 'spots' => (int)$r['spots'],
+                'hit_raw' => round((float)$r['hit_raw'], 3), 'hit_cal' => round((float)$r['hit_cal'], 3),
+                'bias_raw' => round((float)$r['bias_raw'], 3), 'bias_cal' => round((float)$r['bias_cal'], 3),
+                'snr_groups' => $m,
+                'mae_raw' => $m ? round((float)$r['mae_raw'] / $m, 2) : null,
+                'mae_cal' => $m ? round((float)$r['mae_cal'] / $m, 2) : null,
+                'snr_err_raw' => $m ? round((float)$r['err_raw'] / $m, 2) : null];
+        }
+        hout(['type' => 'daily', 'from' => M\iso($from), 'to' => M\iso($to), 'rows' => $rows], $format,
+            ['day', 'groups', 'spots', 'hit_raw', 'hit_cal', 'bias_raw', 'bias_cal', 'snr_groups', 'mae_raw', 'mae_cal', 'snr_err_raw']);
+
+    case 'hours':
+        $to = htime($_GET['to'] ?? null, $now);
+        $from = htime($_GET['from'] ?? null, $to - 7 * 86400);
+        if ($to - $from > 400 * 86400) hfail(400, 'Høyst 400 døgn per kall.');
+        $st = $db->prepare('SELECT ts, src, groups FROM calib_hours WHERE ts >= ? AND ts < ? ORDER BY ts, src');
+        $st->execute([$from, $to]);
+        $rows = array_map(fn($r) => ['time' => M\iso((int)$r['ts']), 'src' => $r['src'], 'groups' => (int)$r['groups']],
+            $st->fetchAll(PDO::FETCH_ASSOC));
+        hout(['type' => 'hours', 'from' => M\iso($from), 'to' => M\iso($to), 'rows' => $rows], $format, ['time', 'src', 'groups']);
+
+    case 'calibration':
+        if (isset($_GET['at']) && $_GET['at'] !== '') {
+            $at = htime($_GET['at'], $now);
+            // Kalibreringen som gjaldt ved tidspunktet: den siste som var regnet ut da.
+            $st = $db->prepare('SELECT body FROM calib_runs WHERE ts <= ? ORDER BY ts DESC LIMIT 1');
+            $st->execute([$at + (strlen($_GET['at']) <= 10 ? 86399 : 0)]);
+            $body = $st->fetchColumn();
+            if ($body === false) hfail(404, 'Ingen kalibrering fra før dette tidspunktet.');
+            header('Content-Type: application/json; charset=utf-8');
+            header('Cache-Control: public, max-age=3600');
+            echo $body;
+            exit;
+        }
+        $rows = array_map(fn($r) => ['generated_at' => M\iso((int)$r['ts']), 'groups' => (int)$r['groups']],
+            $db->query('SELECT ts, groups FROM calib_runs ORDER BY ts')->fetchAll(PDO::FETCH_ASSOC));
+        hout(['type' => 'calibration', 'rows' => $rows], $format, ['generated_at', 'groups']);
+
+    default:
+        hfail(400, 'type må være obs, daily, hours eller calibration.');
+}

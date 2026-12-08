@@ -218,9 +218,15 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
     <h2>Treffsikkerhet</h2>
     <p>Hver time sjekkes prognosen for timen før mot spotter fra <a href="https://wspr.live/">WSPR</a> (WSPRnet-data via wspr.live). Spottene grupperes etter senderens lokator, bånd og avstand, SNR regnes om til dB-Hz ved 100 W, og den målte ratingen sammenlignes med det modellen sa for samme sted og time.</p>
     <p>WSPR hører signaler ned til omtrent −28 dB, og bare spotter som kom gjennom telles, så svake åpninger ser litt bedre ut i målingene enn de er. Resultatene brukes til å justere tersklene og dempningen i modellen.</p>
+    <p>Sjekken her gjelder siste døgn. Treffsikkerheten over flere uker, med og uten kalibreringen mot spotter over tid, står på <a href="treffsikkerhet.html">treffsikkerhetssiden</a>.</p>
   </section>
 
-  <!-- LEDIG: kalibrering over tid (WSPR-historikk). Erstatt denne kommentaren med <section class="topic" id="kalibrering">. -->
+  <section class="topic" id="kalibrering">
+    <h2>Kalibrering over tid</h2>
+    <p>Justeringen etter WSPR-spotter siste time retter bare opp her og nå. I tillegg lærer modellen av sine egne feil over tid. Hver time lagres prognosen og de faktiske spottene for hver gruppe (senderens lokator, bånd og avstand) i en database på serveren. Én gang i døgnet regnes avviket mellom målt og ventet SNR ut, delt opp etter avstand, bånd, lokal soltid (8 blokker à 3 timer), geomagnetisk breddegrad (under 40°, 40–55° og over 55°) og Kp (under og over 4). Avviket legges til VOACAP-tabellenes SNR før ratingen, så et bånd som systematisk går bedre eller dårligere enn tabellene sier, får riktigere rating også i timer uten ferske spotter og lenger fram i prognosen.</p>
+    <p>De siste to ukene teller mest, så kalibreringen følger årstiden. En oppdeling med lite data trekkes mot det grovere nivået over seg (for eksempel hele døgnet for samme bånd), så noen få grupper ikke flytter noe. Korreksjonen endrer seg høyst 2 dB per døgn og blir aldri større enn 15 dB. Grupper der modellen venter et signal nær det WSPR kan høre (omtrent −28 dB i 2500 Hz, omregnet etter senderens effekt), brukes ikke, siden de svake signalene som ikke ble hørt, ellers ville mangle og trekke snittet opp. Spotter fra kilder uten kjent sendereffekt (som PSK Reporter og RBN) brukes til treffsikkerheten, men ikke til SNR-korreksjonen. 160 m og 6 m ligger utenfor VOACAP og kalibreres ikke direkte.</p>
+    <p>Kalibreringen gjelder for siden, for prognosen på serveren og for lese-API-et. Hvor godt modellen treffer med og uten den, vises på <a href="treffsikkerhet.html">treffsikkerhetssiden</a>.</p>
+  </section>
 
   <footer class="muted">
     <p><a href="./">Radiovær</a> · <a href="api.html">Lese-API</a></p>

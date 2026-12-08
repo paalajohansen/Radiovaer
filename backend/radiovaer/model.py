@@ -389,7 +389,8 @@ def voacap_hour(vp: dict, t: datetime) -> dict:
     }
 
 
-def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool) -> dict:
+def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool,
+                offsets: dict | None = None, trace: bool = False) -> dict:
     """Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene.
 
     `ratio` er foF2 justert for Kp og ionosonder delt på foF2 en rolig dag; den
@@ -398,6 +399,9 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool) -
     nordlysforhold kan ikke de lave båndene bli bedre enn den enkle modellen sier.
     160 m og 6 m ligger utenfor VOACAP-tabellene og tas fra den enkle modellen,
     men 160 m blir aldri bedre enn 80 m, og 6 m følger 10 m når MUF når opp.
+    `offsets` er {bånd: dB} fra kalibreringen mot WSPR (`calibration_offsets`); de
+    legges til SNR-en før ratingen. Med `trace` får svaret også "snr": {bånd: dB}
+    slik tabellene ga den, før kalibreringen (det er den som logges).
     """
     order = sorted(range(len(VOACAP_BANDS)), key=lambda k: VOACAP_BANDS[k].mhz)
     freqs = [VOACAP_BANDS[k].mhz for k in order]
@@ -405,9 +409,13 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool) -
     peak = max(range(len(snr)), key=lambda k: snr[k])
     muf = vp["muf"][hour] * ratio
     bands = dict(simple["bands"])
+    offsets = offsets or {}
+    cal = [offsets.get(VOACAP_BANDS[k].name, 0.0) for k in order]
+    raw = {}
     for k, f in enumerate(freqs):
         s = _snr_at(freqs, snr, max(freqs[peak], f / ratio)) if k > peak else snr[k]
-        r = snr_rate(s)
+        raw[VOACAP_BANDS[order[k]].name] = round(s, 1)
+        r = snr_rate(s + cal[k])
         if f > muf:
             r = min(r, 1)
         if aurora and k <= peak:
@@ -420,6 +428,9 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool) -
         elif b.mhz > freqs[-1]:
             bands[b.name] = {"rating": bands[hi]["rating"] if b.mhz <= muf else 0, "es": False}
     good = SNR_LEVELS[0]  # LUF: laveste frekvens med brukbar SNR (svakt eller bedre)
+    if any(cal):
+        snr = [x + c for x, c in zip(snr, cal)]
+        peak = max(range(len(snr)), key=lambda k: snr[k])
     if snr[peak] < good:
         luf = muf
     elif snr[0] >= good:
@@ -428,7 +439,37 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict, aurora: bool) -
         k = next(k for k in range(1, peak + 1) if snr[k] >= good)
         w = (good - snr[k - 1]) / (snr[k] - snr[k - 1])
         luf = freqs[k - 1] * (freqs[k] / freqs[k - 1]) ** w
-    return {"muf": round(muf, 2), "luf": round(min(luf, muf), 2), "bands": bands}
+    out = {"muf": round(muf, 2), "luf": round(min(luf, muf), 2), "bands": bands}
+    if trace:
+        out["snr"] = raw
+    return out
+
+
+# ---------- Kalibrering mot WSPR over tid ----------
+
+# Kalibreringen (data/calib/calibration.json, regnet ut på serveren av
+# frontend/api/v1/lib/calib.php) er en SNR-korreksjon i dB per avstand og bånd,
+# delt opp etter lokal soltid (8 blokker à 3 timer), geomagnetisk breddegrad og
+# Kp. Den legges til VOACAP-tabellenes SNR før ratingen.
+CALIB_BLOCK_H = 3
+CALIB_ZONES = (40.0, 55.0)  # |geomagnetisk breddegrad| under 40, 40–55 og over
+CALIB_KP_SPLIT = 4.0  # Kp under dette er rolig, ellers urolig
+
+
+def calibration_cell(lat: float, lon: float, t: datetime, kp: float) -> tuple[int, int, int]:
+    """(soltidsblokk, sone, Kp-klasse) for et sted og tidspunkt."""
+    solar = (t.hour + t.minute / 60 + lon / 15) % 24
+    gm = abs(geomag_lat(lat, lon))
+    zone = sum(1 for z in CALIB_ZONES if gm >= z)
+    return int(solar // CALIB_BLOCK_H) % (24 // CALIB_BLOCK_H), zone, 1 if kp >= CALIB_KP_SPLIT else 0
+
+
+def calibration_offsets(cal: dict | None, lat: float, lon: float, t: datetime, kp: float) -> dict:
+    """{avstand: {bånd: dB}} fra kalibreringen for et sted og tidspunkt."""
+    if not cal or not cal.get("snr"):
+        return {}
+    b, z, k = calibration_cell(lat, lon, t, kp)
+    return {pid: {band: v[b][z][k] for band, v in bands.items()} for pid, bands in cal["snr"].items()}
 
 
 # ---------- Solutbrudd, protonhendelser og fersk Kp ----------
@@ -514,6 +555,8 @@ def forecast(
     events: dict | None = None,
     measured: tuple[str, ...] | list[str] = (),
     step_minutes: int = 60,
+    calibration: dict | None = None,
+    trace: bool = False,
 ) -> list[dict]:
     """Prognose i steg på `step_minutes` (time for time som standard, 30 gir
     halvtimer). `hours` er antall steg. `kp_at` gir forventet Kp for et tidspunkt.
@@ -533,6 +576,8 @@ def forecast(
     VOACAP-tabellene har én verdi per UTC-time; mellom hele timer interpoleres de.
     I gråsonen (`grayline`) heves 160–40 m ett trinn for Europa og DX; steget får
     "grayline" med fase og solhøyde, og avstandene listen over bånd som ble hevet.
+    `calibration` er kalibreringen mot WSPR over tid (se `calibration_offsets`).
+    Med `trace` får hver avstand også "snr": VOACAP-SNR per bånd før kalibreringen.
     """
     start = start.astimezone(timezone.utc).replace(second=0, microsecond=0)
     start = start.replace(minute=start.minute - start.minute % step_minutes if step_minutes < 60 else 0)
@@ -545,6 +590,7 @@ def forecast(
         raw = iono(lat, lon, t, sfi, kp)
         decay = math.exp(-ahead / NOWCAST_TAU_H)
         gl = grayline(lat, lon, t)
+        offs = calibration_offsets(calibration, lat, lon, t, kp) if voacap else {}
         paths = {}
         for p in PATHS:
             c = correction[p.id] if isinstance(correction, dict) else correction
@@ -563,7 +609,7 @@ def forecast(
                         a = muf / (vp["muf"][0] * ratio)
                         anchor[p.id] = _clamp(a, *ANCHOR_LIMITS)
                     ratio *= anchor[p.id] ** decay
-                pd = voacap_path(vp, 0, ratio, pd, io.aurora > 0)
+                pd = voacap_path(vp, 0, ratio, pd, io.aurora > 0, offs.get(p.id), trace)
                 if p.id in anchor and decay >= ANCHOR_CLOSED_MIN:
                     for b in BANDS:
                         if b.mhz > pd["muf"]:
