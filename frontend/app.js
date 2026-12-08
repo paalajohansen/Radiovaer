@@ -330,7 +330,7 @@
     var rows = [
       ["Time (UTC)", h0.time.replace("T", " ").replace(":00Z", "")],
       ["Sted", num(p.lat, 2) + ", " + num(p.lon, 2) + " · geomagnetisk " + num(d.gm, 1) + "°"],
-      ["Solhøyde", num(elev, 1) + "° (cos χ " + num(io.sunCos, 3) + ")"],
+      ["Solhøyde", num(elev, 1) + "° (cos χ " + num(io.sunCos, 3) + ")" + (h0.grayline ? " · gråsone ved " + (h0.grayline.phase === "sunrise" ? "soloppgang" : "solnedgang") : "")],
       ["Solfluks F10.7", num(d.sfi, 1) + " sfu" + (l.sfi_time ? " · målt " + esc(l.sfi_time) : "")],
       ["Solflekktall", num(d.ssn, 0) + " (fra SFI)" + (m ? " · VOACAP-tabeller for " + m.ssn : "")],
       ["Kp brukt", num(kp, 2) + " · " + kpSrc],
@@ -368,7 +368,8 @@
       var vi = M.VOACAP_BANDS.indexOf(b);
       html += '<tr><th scope="row">' + bandLabel(b.name) + "</th>" + M.PATHS.map(function (pp) {
         var snr = r.vc && vi >= 0 ? num(r.vc[pp.id].snr[hour][vi], 0) : "–", br = h0.paths[pp.id].bands[b.name];
-        return "<td>" + snr + "</td><td>" + br.rating + (br.es ? " Es" : "") + (br.wspr ? " W" + (br.wspr > 0 ? "+" : "") + br.wspr : "") + "</td>";
+        var gl = (h0.paths[pp.id].grayline || []).indexOf(b.name) >= 0;
+        return "<td>" + snr + "</td><td>" + br.rating + (br.es ? " Es" : "") + (gl ? " G" : "") + (br.wspr ? " W" + (br.wspr > 0 ? "+" : "") + br.wspr : "") + "</td>";
       }).join("") + "</tr>";
     });
     $("raw").innerHTML = html + "</tbody></table>";
@@ -494,11 +495,18 @@
     out += '<tr class="kp"><th scope="row"><b>Kp</b></th>' + d.hours.map(function (h, i) {
       return '<td' + cls(h, i, h.kp >= 5 ? "storm" : "") + ' title="Kp ' + h.kp + '">' + (fullHour(h.time) ? Math.round(h.kp) : "") + '</td>';
     }).join("") + '</tr>';
+    // Gråsone: sol-terminatoren passerer stedet, og 160–40 m går ekstra godt på lange avstander.
+    out += '<tr class="gl"><th scope="row"><b>Gråsone</b></th>' + d.hours.map(function (h, i) {
+      var g = h.grayline;
+      return '<td' + cls(h, i, g ? "glc" : "") + (g ? ' title="Gråsone ved ' + (g.phase === "sunrise" ? "soloppgang" : "solnedgang") +
+        " kl. " + timeOf(h.time) + ", sola " + String(g.elev).replace(".", ",") + '° over horisonten"' : "") + '>' + (g ? (g.phase === "sunrise" ? "↗" : "↘") : "") + '</td>';
+    }).join("") + '</tr>';
     M.BANDS.forEach(function (b) {
       out += '<tr><th scope="row"><b>' + bandLabel(b.name) + '</b><i>' + (b.mhz < 10 ? b.mhz.toFixed(1) : Math.round(b.mhz)) + '</i></th>';
       d.hours.forEach(function (h, i) {
-        var c = h.paths[state.path].bands[b.name];
-        out += '<td' + cls(h, i, "r" + c.rating) + ' title="' + bandLabel(b.name) + " kl. " + timeOf(h.time) + ": " + RLABEL[c.rating] + (c.es ? " (sporadisk E)" : "") +
+        var c = h.paths[state.path].bands[b.name], gl = (h.paths[state.path].grayline || []).indexOf(b.name) >= 0;
+        out += '<td' + cls(h, i, "r" + c.rating + (gl ? " gl" : "")) + ' title="' + bandLabel(b.name) + " kl. " + timeOf(h.time) + ": " + RLABEL[c.rating] + (c.es ? " (sporadisk E)" : "") +
+          (gl ? " (gråsone-forsterkning)" : "") +
           (c.wspr ? " (" + (c.wspr > 0 ? "hevet" : "senket") + " etter WSPR-spotter)" : "") + '">' + (c.es ? "Es" : c.wspr ? (c.wspr > 0 ? "↑" : "↓") : "") + '</td>';
       });
       out += '</tr>';

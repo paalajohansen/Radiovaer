@@ -98,3 +98,16 @@ def test_voacap_rows_around_picks_neighbours():
     assert validate.voacap_rows_around(5, rows) == [{"lat": 5}]
     assert validate.voacap_rows_around(-20, rows) == [{"lat": -5}]
     assert validate.voacap_rows_around(40, rows) == [{"lat": 10}]
+
+
+def test_step_carries_grayline_only_when_present():
+    from datetime import datetime, timezone
+    from radiovaer import api_build
+    t = datetime(2026, 12, 8, 7, 30, tzinfo=timezone.utc)
+    gray, noon = model.forecast(59.91, 10.75, t, 9, 140, lambda _t: 2, step_minutes=30)[::8]
+    s = api_build._step(gray)
+    assert s["grayline"]["phase"] == "sunrise"
+    assert s["paths"]["dx"]["grayline"] == ["40m", "60m", "80m", "160m"]
+    assert "grayline" not in s["paths"]["nvis"]
+    s = api_build._step(noon)
+    assert "grayline" not in s and all("grayline" not in p for p in s["paths"].values())
