@@ -40,6 +40,13 @@ DIRECTIONS = {
     "dx": (6500, model.AZ8),
 }
 
+# Tabeller per retning for prognosen mot et valgt mål (`model.voacap_target`):
+# avstand i km og retninger. 1300 og 6500 km i de åtte hovedretningene er de
+# samme kretsene som over; de lange avstandene får 16 retninger, siden sidesprang
+# på 22,5° der betyr mer enn tusen kilometer. Ett lite filnavn per rutepunkt.
+AZ16 = [k * 22.5 for k in range(16)]
+TARGET_SETS = [(1300, model.AZ8), (3500, model.AZ8), (6500, AZ16), (12000, AZ16)]
+
 # Lavere SNR enn dette lagres som dette, så filene holder seg små.
 SNR_FLOOR = -10
 
@@ -142,23 +149,50 @@ def aggregate(results: list[dict]) -> dict:
     return {"muf": muf, "snr": snr}
 
 
-def compute_row(itshfbc: Path, lat: float, year: int, month: int, ssn: float, voacapl: str = "voacapl") -> dict:
-    """Alle rutepunkter langs én breddegrad."""
-    circuits, index = [], []
+def target_set(results: list[dict], km: float, azs: list[float]) -> dict:
+    """Kretsene i én avstand til mål, i retningsrekkefølge, avrundet som tabellene."""
+    return {
+        "km": km, "az": azs,
+        "muf": [[round(m, 1) for m in r["muf"]] for r in results],
+        "snr": [[[round(max(SNR_FLOOR, x)) for x in row] for row in r["snr"]] for r in results],
+    }
+
+
+def compute_row(itshfbc: Path, lat: float, year: int, month: int, ssn: float, voacapl: str = "voacapl",
+                targets: bool = False) -> dict:
+    """Alle rutepunkter langs én breddegrad.
+
+    Med `targets` regnes også kretsene i TARGET_SETS, og hvert punkt får
+    `targets`: én oppføring per avstand med MUF og SNR for hver retning.
+    """
+    circuits: list[tuple] = []
+    index: dict[tuple, int] = {}
+
+    def add(lon: float, az: float, km: float) -> None:
+        if (lon, az, km) not in index:
+            index[(lon, az, km)] = len(circuits)
+            circuits.append((lat, lon, *destination(lat, lon, az, km)))
+
     for lon in LONS:
-        for pid, (km, azs) in DIRECTIONS.items():
+        for km, azs in DIRECTIONS.values():
             for az in azs:
-                circuits.append((lat, lon, *destination(lat, lon, az, km)))
-                index.append((lon, pid))
+                add(lon, az, km)
+        if targets:
+            for km, azs in TARGET_SETS:
+                for az in azs:
+                    add(lon, az, km)
     results = parse_output(run_deck(itshfbc, deck(year, month, ssn, circuits), voacapl))
     if len(results) != len(circuits):
         raise ValueError(f"Fikk {len(results)} kretser fra VOACAP, ventet {len(circuits)}")
     points = []
     for lon in LONS:
         paths = {}
-        for pid in DIRECTIONS:
-            paths[pid] = aggregate([r for r, (lo, p) in zip(results, index) if lo == lon and p == pid])
-        points.append({"lon": lon, "paths": paths})
+        for pid, (km, azs) in DIRECTIONS.items():
+            paths[pid] = aggregate([results[index[(lon, az, km)]] for az in azs])
+        pt = {"lon": lon, "paths": paths}
+        if targets:
+            pt["targets"] = [target_set([results[index[(lon, az, km)]] for az in azs], km, azs) for km, azs in TARGET_SETS]
+        points.append(pt)
     return {"lat": lat, "points": points}
 
 
@@ -166,13 +200,23 @@ def row_file(lat: int) -> str:
     return f"lat{lat}.json"
 
 
+def target_file(lat: int, lon: int) -> str:
+    """Retningstabellene for ett rutepunkt, under `dir/` i tabellmappa."""
+    return f"dir/{lat}_{lon}.json"
+
+
 def build(itshfbc: Path, out: Path, ssn: float, now: datetime, voacapl: str = "voacapl", workers: int = 0) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     ssn = round(ssn)
     workers = workers or os.cpu_count() or 2
     with ThreadPoolExecutor(workers) as pool:
-        rows = list(pool.map(lambda lat: compute_row(itshfbc, lat, now.year, now.month, ssn, voacapl), LATS))
+        rows = list(pool.map(lambda lat: compute_row(itshfbc, lat, now.year, now.month, ssn, voacapl, True), LATS))
+    (out / "dir").mkdir(exist_ok=True)
     for row in rows:
+        for pt in row["points"]:
+            sets = pt.pop("targets")
+            (out / target_file(row["lat"], pt["lon"])).write_text(
+                json.dumps({"lat": row["lat"], "lon": pt["lon"], "sets": sets}, separators=(",", ":")), encoding="utf-8")
         (out / row_file(row["lat"])).write_text(json.dumps(row, separators=(",", ":")), encoding="utf-8")
     meta = {
         "generated_at": now.isoformat().replace("+00:00", "Z"),
@@ -180,6 +224,7 @@ def build(itshfbc: Path, out: Path, ssn: float, now: datetime, voacapl: str = "v
         "lats": LATS, "lons": LONS,
         "bands": [b.name for b in BANDS],
         "paths": {pid: {"km": km, "azimuths": azs} for pid, (km, azs) in DIRECTIONS.items()},
+        "targets": {"file": "dir/{lat}_{lon}.json", "sets": [{"km": km, "azimuths": azs} for km, azs in TARGET_SETS]},
         "system": "100 W SSB, 2 dBi, boligstrøk-støy (-145 dBW), krav SNR 45 dB-Hz",
     }
     (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")

@@ -21,7 +21,8 @@ jobs:
       - name: Regn ut hele VOACAP-rutenettet slik publiseringen gjør
         run: |
           python -m radiovaer.voacap "$HOME/itshfbc" "$RUNNER_TEMP/voacap" 90
-          test -f "$RUNNER_TEMP/voacap/meta.json" && test -f "$RUNNER_TEMP/voacap/lat60.json"
+          test -f "$RUNNER_TEMP/voacap/meta.json" && test -f "$RUNNER_TEMP/voacap/lat60.json" && test -f "$RUNNER_TEMP/voacap/dir/60_10.json"
+          echo "Retningsfiler: $(ls "$RUNNER_TEMP/voacap/dir" | wc -l), $(du -sh "$RUNNER_TEMP/voacap/dir" | cut -f1)"
       # Spør wspr.live med den ekte spørringen, så en feil i SQL-en oppdages før publisering.
       - name: Hent en time med WSPR-spotter
         run: |

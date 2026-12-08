@@ -1,9 +1,11 @@
 <?php
 /* Prognose for ett sted, regnet på serveren.
  *
- *   GET forecast.php?lat=59.91&lon=10.75[&steps=96&step=30]
+ *   GET forecast.php?lat=59.91&lon=10.75[&steps=96&step=30][&to=FN31pr | &to=40.7,-74.0]
  *
  * step er minutter per steg (60 eller 30, standard 30) og steps antall steg (standard 48 timer).
+ * to er et mål (lokator eller «lat,lon»); da får hvert steg også paths.target, prognosen
+ * langs storsirkelen mot målet, og svaret får target med avstand, retning og hopp.
  *
  * Bruker de samme dataene som nettsiden (data/indices.json, ionosondes.json og
  * VOACAP-tabellene fra timesjobben), men WSPR-spotter som er høyst 10 minutter
@@ -43,6 +45,29 @@ if ($lat === null || $lat === false || $lon === null || $lon === false || abs($l
 }
 if ($steps === false) fail(400, 'steps er for mange (høyst 72 timer).');
 
+/** Mål som Maidenhead-lokator (4, 6 eller 8 tegn, midten av ruta) eller «lat,lon». */
+function parse_target(string $q): ?array
+{
+    $q = trim($q);
+    if (preg_match('/^(-?\d+(?:\.\d+)?)\s*[,;]\s*(-?\d+(?:\.\d+)?)$/', $q, $m)) {
+        $la = (float)$m[1]; $lo = (float)$m[2];
+        return abs($la) <= 90 && abs($lo) <= 180 ? [$la, $lo] : null;
+    }
+    $u = strtoupper($q);
+    if (!preg_match('/^[A-R]{2}[0-9]{2}([A-X]{2}([0-9]{2})?)?$/', $u)) return null;
+    $lon = (ord($u[0]) - 65) * 20 - 180 + (int)$u[2] * 2; $lat = (ord($u[1]) - 65) * 10 - 90 + (int)$u[3];
+    $dlon = 2; $dlat = 1;
+    if (strlen($u) >= 6) { $dlon = 2 / 24; $dlat = 1 / 24; $lon += (ord($u[4]) - 65) * $dlon; $lat += (ord($u[5]) - 65) * $dlat; }
+    if (strlen($u) === 8) { $dlon /= 10; $dlat /= 10; $lon += (int)$u[6] * $dlon; $lat += (int)$u[7] * $dlat; }
+    return [$lat + $dlat / 2, $lon + $dlon / 2];
+}
+$target = null;
+$to = filter_input(INPUT_GET, 'to');
+if ($to !== null && $to !== false && $to !== '') {
+    $target = parse_target((string)$to);
+    if (!$target) fail(400, 'to må være en lokator (for eksempel FN31pr) eller «lat,lon».');
+}
+
 $dataDir = realpath(__DIR__ . '/../../data') ?: __DIR__ . '/../../data';
 $live = read_json("$dataDir/indices.json");
 if (!$live) fail(503, 'Romværdata mangler.');
@@ -77,6 +102,25 @@ if ($meta) {
 
 $fc = M\forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin);
 
+// Mål: prognose langs storsirkelen mot målet, med ionosonder der stien reflekteres og
+// VOACAP-tabellene for den retningen og avstanden.
+$tinfo = null;
+if ($target) {
+    $path = M\target_path($lat, $lon, $target[0], $target[1]);
+    $tnc = M\nowcast_target($lat, $lon, $now, $stations, $sfi, $kpAt, $path);
+    $vt = null;
+    if ($meta && !empty($meta['targets']) && $path['class'] !== 'nvis') {
+        $corners = [];
+        foreach (M\target_corners($lat, $lon, $meta['lats'], $meta['lons']) as [$la, $lo]) {
+            $corners[] = read_json("$dataDir/voacap/dir/{$la}_{$lo}.json");
+        }
+        if (!in_array(null, $corners, true)) $vt = M\voacap_target($lat, $lon, $corners, $path['az'], $path['km']);
+    }
+    $fc = M\add_target($fc, $lat, $lon, $path, $sfi, $kpAt, $tnc['factor'], $vt, $vsfi, $events);
+    $tinfo = ['lat' => $target[0], 'lon' => $target[1], 'km' => $path['km'], 'az' => $path['az'], 'hops' => $path['hops'],
+        'class' => $path['class'], 'points' => $path['points'], 'voacap' => $vt !== null, 'nowcast' => $tnc];
+}
+
 // Til slutt: flytt de nærmeste timene mot det WSPR-spottene rundt stedet viser nå.
 [$wspr, $wsrc] = M\wspr_latest($dataDir, $now);
 $wn = null;
@@ -92,6 +136,7 @@ echo json_encode([
     'sfi' => $sfi, 'kp_now' => $live['kp_now'], 'ssn' => round(M\ssn_from_sfi($sfi)),
     'voacap' => $vc !== null, 'step_minutes' => $stepMin,
     'nowcast' => $nc,
+    'target' => $tinfo,
     'wspr' => $wspr ? ['time' => $wspr['time'], 'source' => $wsrc, 'obs' => $wn ?: new stdClass()] : null,
     'hours' => $fc,
 ], JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
