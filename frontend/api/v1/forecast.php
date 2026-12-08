@@ -5,7 +5,8 @@
  *
  * step er minutter per steg (60 eller 30, standard 30) og steps antall steg (standard 48 timer).
  * to er et mål (lokator eller «lat,lon»); da får hvert steg også paths.target, prognosen
- * langs storsirkelen mot målet, og svaret får target med avstand, retning og hopp.
+ * langs storsirkelen mot målet, og svaret får target med avstand, retning og hopp, og
+ * target.spots med det spotparene mellom stedet og målet viser (som spots.obs, per bånd).
  *
  * Bruker de samme dataene som nettsiden (data/indices.json, ionosondes.json og
  * VOACAP-tabellene fra timesjobben), men faktiske spotter som er høyst 10 minutter
@@ -138,11 +139,27 @@ if ($wspr) {
     array_unshift($sets, ['time' => $wspr['time'], 'cells' => $wspr['cells']]);
     $sources = ['wspr' => ['time' => $wspr['time'], 'from' => $wsrc, 'cells' => count($wspr['cells'])]] + $sources;
 }
+// Mot et mål: også WSPR-spotparene med én ende nær stedet (PSKReporter, RBN og
+// DX-cluster har sine par med i settene over).
+if ($target && $tinfo['class'] !== 'nvis') {
+    $wl = M\wspr_links_latest($lat, $lon, $now);
+    if ($wl) {
+        $sets[] = ['time' => $wl['time'], 'cells' => [], 'links' => $wl['links'], 'link_srcs' => ['wspr']];
+        if (isset($sources['wspr'])) $sources['wspr']['links'] = count($wl['links']);
+    }
+}
 $spots = M\merge_spots($sets);
 $wn = null;
 if ($spots) {
     $wn = M\wspr_nowcast($lat, $lon, $spots['cells']);
     $fc = M\apply_wspr($fc, $wn, M\parse_time($spots['time']));
+    // Og stien mot målet mot det spotparene mellom stedet og målet viser.
+    if ($target) {
+        $tobs = M\target_spots($lat, $lon, $path, $spots);
+        $fc = M\apply_wspr($fc, $tobs, M\parse_time($spots['time']));
+        $tinfo['spots'] = ['time' => $spots['time'], 'radius_km' => round(M\target_spot_radius((float)$path['km'])),
+            'obs' => (object)($tobs['target'] ?? [])];
+    }
 }
 
 header('Cache-Control: public, max-age=120');

@@ -123,6 +123,13 @@
       tg = { path: tp, nowcast: tnc, voacap: !!vt, vt: vt };
     }
     if (wn) M.applyWspr(hours, wn, Date.parse(ws.time));
+    // Stien mot målet flyttes mot det spotparene mellom stedet og målet viser (RBN og DX-cluster
+    // fra timesjobben; serveren legger til WSPR og PSKReporter).
+    if (tg && ws) {
+      var tobs = M.targetSpots(p.lat, p.lon, tg.path, ws);
+      M.applyWspr(hours, tobs, Date.parse(ws.time));
+      tg.spots = { time: ws.time, radius_km: Math.round(M.targetSpotRadius(tg.path.km)), obs: tobs.target || {} };
+    }
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
       locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc, voacap: !!vc,
@@ -148,7 +155,7 @@
       if (state.place !== place || state.data !== local || !f.hours || f.hours.length !== local.hours.length) return;
       if (state.target !== target || (target && !f.target)) return;
       local.hours = f.hours;
-      if (target) { local.target.nowcast = f.target.nowcast; local.target.voacap = f.target.voacap; }
+      if (target) { local.target.nowcast = f.target.nowcast; local.target.voacap = f.target.voacap; local.target.spots = f.target.spots || null; }
       local.nowcast = f.nowcast;
       local.wspr = f.wspr ? f.wspr.obs : null;
       local.wsprTime = f.wspr ? f.wspr.time : null;
@@ -654,7 +661,24 @@
         tp.hops + " hopp. MUF styres der signalet reflekteres " + pts + ". " +
         (nc.stations.length ? "Ionosonder langs stien: " + nc.stations.slice(0, 3).map(function (x) { return x.name.split(",")[0]; }).join(", ") +
           " (" + ((nc.factor - 1) * 100 > 0 ? "+" : "") + Math.round((nc.factor - 1) * 100) + " % på foF2). " : "Ingen ionosonder med ferske målinger langs stien. ") +
-        (tg.voacap ? "VOACAP for denne retningen og avstanden." : "VOACAP-tabellene per retning er ikke lastet, så målet bruker den enkle modellen."))) + more;
+        (tg.voacap ? "VOACAP for denne retningen og avstanden." : "VOACAP-tabellene per retning er ikke lastet, så målet bruker den enkle modellen.") +
+        " " + targetSpotText(tg))) + more;
+  }
+  // Det spotparene mellom stedet og målet sier: bånd som går (med SNR) og bånd som er stille.
+  function targetSpotText(tg) {
+    var sp = tg.spots;
+    if (!sp) return "";
+    var open = [], quiet = [];
+    M.BANDS.forEach(function (b) {
+      var o = sp.obs[b.name];
+      if (!o) return;
+      if (o.obs > 0) open.push(bandLabel(b.name) + " (" + Math.round(o.snr) + " dB-Hz)");
+      else if (o.obs == null && o.open) open.push(bandLabel(b.name));
+      else if (o.obs === 0) quiet.push(bandLabel(b.name));
+    });
+    if (!open.length && !quiet.length) return "Ingen spotter mellom området ditt og målet siste time.";
+    return "Spotter mellom området ditt og målet siste time: " + (open.length ? open.join(", ") + " går" : "ingen bånd går") +
+      (quiet.length ? ", stille på " + quiet.join(", ") : "") + ". Prognosen de nærmeste timene følger det (endrede bånd er merket ↑ ↓).";
   }
   function renderTabs() {
     var ps = shownPaths();

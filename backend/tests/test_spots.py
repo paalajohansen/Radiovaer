@@ -38,6 +38,14 @@ def all_cells() -> dict:
     }
 
 
+def all_links() -> dict:
+    return {
+        "pskr": spots.build_links(spots.pskr_reports(xml()), "pskr"),
+        "rbn": spots.build_links(spots.rbn_reports(rbn()), "rbn"),
+        "dxc": spots.build_links(spots.dxc_reports(dxc(), NOW - timedelta(hours=1)), "dxc"),
+    }
+
+
 def test_locator_and_band():
     assert spots.locator_latlon("JO59") == (59.5, 11.0)
     lat, lon = spots.locator_latlon("jo59jw")
@@ -105,7 +113,11 @@ def test_merge_spots():
     b = {"time": "2026-12-08T20:05:00Z", "cells": [2, 3]}
     old = {"time": "2026-12-08T17:00:00Z", "cells": [9]}
     m = model.merge_spots([a, None, b, old])
-    assert m == {"time": "2026-12-08T20:00:00Z", "cells": [1, 2, 3]}
+    assert m == {"time": "2026-12-08T20:00:00Z", "cells": [1, 2, 3], "links": [], "link_srcs": []}
+    a["links"], a["link_srcs"] = [{"n": 1}], ["rbn"]
+    b["links"], b["link_srcs"] = [], ["wspr", "rbn"]
+    m = model.merge_spots([a, b])
+    assert m["links"] == [{"n": 1}] and m["link_srcs"] == ["rbn", "wspr"]
     assert model.merge_spots([None]) is None
 
 
@@ -139,6 +151,7 @@ def test_php_matches_python():
     php = json.loads(res.stdout)
     for k in ("pskr", "rbn", "dxc"):
         assert php[k] == c[k], k
+    assert php["links"] == all_links(), "links"
     assert php["square"] == "JO59"
     assert php["url"] == spots.pskr_url("JO59")
     merged = model.merge_spots(sets)

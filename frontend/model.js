@@ -636,13 +636,15 @@
   function mergeSpots(sets) {
     sets = (sets || []).filter(function (s) { return s && s.cells && s.time; });
     if (!sets.length) return null;
-    var ts = sets.map(function (s) { return Date.parse(s.time); }), newest = Math.max.apply(null, ts), oldest = null, cells = [];
+    var ts = sets.map(function (s) { return Date.parse(s.time); }), newest = Math.max.apply(null, ts), oldest = null, cells = [], links = [], srcs = {};
     sets.forEach(function (s, i) {
       if (newest - ts[i] > WSPR_MAX_AGE_H * 3600e3) return;
       oldest = oldest == null ? ts[i] : Math.min(oldest, ts[i]);
       cells = cells.concat(s.cells);
+      links = links.concat(s.links || []);
+      (s.link_srcs || []).forEach(function (x) { srcs[x] = true; });
     });
-    return { time: new Date(oldest).toISOString().slice(0, 19) + "Z", cells: cells };
+    return { time: new Date(oldest).toISOString().slice(0, 19) + "Z", cells: cells, links: links, link_srcs: Object.keys(srcs).sort() };
   }
 
   function wsprTarget(model, obs) {
@@ -854,6 +856,53 @@
     };
   }
 
+  // ---------- Spotter mot målet (som target_spots i model.py) ----------
+  var TARGET_SPOT_FAR = [0.15, 500, 1500], TARGET_SPOT_OPEN_MIN = 1, TARGET_SILENT_SRCS = ["wspr"];
+
+  function targetSpotRadius(km) { return clamp(TARGET_SPOT_FAR[0] * km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2]); }
+
+  /* Spotpar mellom stedet og målet → {target: {bånd: {st, act, snr, obs, open, src}}} for applyWspr. */
+  function targetSpots(lat, lon, path, spots) {
+    if (!spots) return {};
+    if (path["class"] === "nvis") {
+      var near = wsprNowcast(lat, lon, spots.cells || []).nvis;
+      return near ? { target: near } : {};
+    }
+    var tlat = path.lat, tlon = path.lon, rt = targetSpotRadius(path.km), acc = {};
+    function slot(band) { return acc[band] = acc[band] || { st: 0, here: 0, there: 0, raw: 0, snr: 0, sw: 0, src: {} }; }
+    function sw(src) { return SPOT_WEIGHT[src] != null ? SPOT_WEIGHT[src] : 1; }
+    (spots.links || []).forEach(function (x) {
+      var ends = [[x.a, x.b], [x.b, x.a]];
+      for (var i = 0; i < 2; i++) {
+        var a = ends[i][0], b = ends[i][1];
+        var d1 = distanceKm(lat, lon, a[0], a[1]), d2 = distanceKm(tlat, tlon, b[0], b[1]);
+        if (d1 > WSPR_RADIUS_KM || d2 > rt) continue;
+        var src = x.src || "wspr", w = sw(src) / (1 + Math.pow(d1 / WSPR_SCALE_KM, 2)) / (1 + Math.pow(2 * d2 / rt, 2)), s = slot(x.band);
+        s.st += w * x.n; s.raw += x.n; s.src[src] = (s.src[src] || 0) + x.n;
+        if (x.snr != null) { s.sw += w * x.n; s.snr += w * x.n * x.snr; }
+        break;
+      }
+    });
+    var silent = (spots.link_srcs || []).filter(function (x) { return TARGET_SILENT_SRCS.indexOf(x) >= 0; });
+    (spots.cells || []).forEach(function (c) {
+      var src = c.src || "wspr";
+      if (silent.indexOf(src) < 0) return;
+      var act = sw(src) * (c.act || 0), d1 = distanceKm(lat, lon, c.lat, c.lon), d2 = distanceKm(tlat, tlon, c.lat, c.lon);
+      if (d1 <= WSPR_RADIUS_KM) slot(c.band).here += act / (1 + Math.pow(d1 / WSPR_SCALE_KM, 2));
+      if (d2 <= rt) slot(c.band).there += act / (1 + Math.pow(2 * d2 / rt, 2));
+    });
+    var out = {}, any = false;
+    Object.keys(acc).forEach(function (band) {
+      var a = acc[band], snr = a.sw > 0 ? a.snr / a.sw : null, act = Math.min(a.here, a.there), open = a.st >= TARGET_SPOT_OPEN_MIN, obs = null;
+      if (open) obs = snr == null ? null : Math.max(1, snrRate(snr));
+      else if (a.raw === 0 && act >= WSPR_ACTIVE_MIN) obs = 0;
+      if (a.raw === 0 && obs == null) return;
+      out[band] = { st: round2(a.st), act: round2(act), snr: snr == null ? null : Math.round(snr * 10) / 10, obs: obs, open: open, src: a.src };
+      any = true;
+    });
+    return any ? { target: out } : {};
+  }
+
   var api = {
     BANDS: BANDS, PATHS: PATHS, sunCos: sunCos, geomagLat: geomagLat, ssnFromSfi: ssnFromSfi, sfiFromSsn: sfiFromSsn,
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
@@ -867,7 +916,8 @@
     calibrationCell: calibrationCell, calibrationOffsets: calibrationOffsets,
     wsprNowcast: wsprNowcast, spotsNowcast: wsprNowcast, mergeSpots: mergeSpots, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM,
     bearing: bearing, targetPath: targetPath, targetCorners: targetCorners, voacapTarget: voacapTarget,
-    nowcastTarget: nowcastTarget, addTarget: addTarget, TARGET_NVIS_KM: TARGET_NVIS_KM
+    nowcastTarget: nowcastTarget, addTarget: addTarget, TARGET_NVIS_KM: TARGET_NVIS_KM,
+    targetSpots: targetSpots, targetSpotRadius: targetSpotRadius
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RadiovaerModel = api;
