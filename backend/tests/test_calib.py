@@ -115,7 +115,8 @@ def test_run_logs_hours_writes_calibration_and_accuracy(tmp_path):
          "snr": 20.0, "pwr": 37.0, "km": 700.0},
     ]
     hours = {str(int((last - timedelta(hours=k)).timestamp())): groups for k in range(3)}
-    other = {str(int(last.timestamp())): [{**groups[0], "snr": 35.0, "pwr": None, "n": 30}]}
+    other = {str(int(last.timestamp())): [{**groups[0], "snr": 35.0, "pwr": None, "n": 30},
+                                          {**groups[1], "snr": None, "pwr": None}]}  # uten SNR: logges ikke
     job = {"mode": "run", "dsn": f"sqlite:{db}", "data": str(data), "now": int(NOW.timestamp()),
            "sources": {"wspr": hours, "psk": other}}
     out = php(job)

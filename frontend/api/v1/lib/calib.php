@@ -33,7 +33,7 @@ const CALIB_VERSION = 1;
 const CALIB_MIN_SPOTS = 3;
 const CALIB_MAX_GROUPS = 400;
 const CALIB_BACKFILL_H = 6;      // så mange timer bakover tas igjen hvis cron har stått
-const CALIB_LAG_S = 15 * 60;     // WSPR-spotter kommer inn noen minutter etter at timen er over
+const CALIB_LAG_S = 8 * 60;      // spotter kommer inn noen minutter etter timen; RBN/DX-cluster har bare siste time
 const CALIB_WINDOW_D = 42;       // dager som brukes til korreksjonen
 const CALIB_TAU_D = 14.0;        // vekt exp(−alder/τ): siste par uker teller mest (følger årstiden)
 const CALIB_SHRINK = 8.0;        // «grupper» som trekker en celle mot nivået over
@@ -139,7 +139,13 @@ function calib_fetch(int $hour): ?array
  * ikke til SNR-korreksjonen, som trenger kjent effekt. */
 function calib_sources(): array
 {
-    return ['wspr' => __NAMESPACE__ . '\calib_fetch'];
+    $sources = ['wspr' => __NAMESPACE__ . '\calib_fetch'];
+    // Flere kilder (RBN, DX-cluster, PSK Reporter) fra lib/spots.php når den finnes.
+    if (is_file(__DIR__ . '/spots.php')) {
+        require_once __DIR__ . '/spots.php';
+        if (function_exists(__NAMESPACE__ . '\spots_calib_sources')) $sources += spots_calib_sources();
+    }
+    return $sources;
 }
 
 // ---------- Modellen for gruppene ----------
@@ -196,6 +202,9 @@ function calib_compare(array $groups, int $hour, array &$in, ?array $cal): array
     $cache = [];
     $out = [];
     foreach ($groups as $g) {
+        // Uten SNR (f.eks. DX-cluster) kan ratingen ikke sammenlignes; slike grupper logges ikke ennå.
+        if (!isset($g['snr']) || !is_numeric($g['snr'])) continue;
+        $g['snr'] = (float)$g['snr'];
         $key = $g['loc'];
         if (!isset($cache[$key])) {
             $rows = calib_voacap($in, $g['lat']);
@@ -262,8 +271,9 @@ function calib_log(\PDO $db, string $dataDir, int $now, ?array $cal, ?array $sou
             if ($groups === null) continue; // kilden svarte ikke; prøves igjen neste time
             $inputs = $inputs ?? calib_inputs($dataDir);
             if (!$inputs) return $out;
-            calib_store($db, $hour, $src, calib_compare($groups, $hour, $inputs, $cal));
-            $out["$src " . gmdate('Y-m-d H', $hour)] = count($groups);
+            $rows = calib_compare($groups, $hour, $inputs, $cal);
+            calib_store($db, $hour, $src, $rows);
+            $out["$src " . gmdate('Y-m-d H', $hour)] = count($rows);
         }
     }
     return $out;
