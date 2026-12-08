@@ -124,8 +124,10 @@ def main(argv: list[str]) -> int:
     except Exception as e:  # noqa: BLE001 - siden virker uten WSPR-justering
         print(f"Fikk ikke hentet WSPR-spotter: {e}", file=sys.stderr)
     # RBN og DX-cluster (PSKReporter hentes bare live på serveren, per lokatorrute).
+    # RBN normaliseres med stasjonsnivåene serveren har lært (calib/stations.json,
+    # hentet av publiseringen før dette steget), når de finnes.
     try:
-        sp = spotsrc.fetch_spots()
+        sp = spotsrc.fetch_spots(stations=spotsrc.load_stations(out / "calib" / "stations.json"))
         if sp["sources"]:
             (out / "spots.json").write_text(json.dumps(sp, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             print(f"Skrev spots.json: {spotsrc.summary(sp)}, {(out / 'spots.json').stat().st_size // 1024} kB")

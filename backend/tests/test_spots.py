@@ -190,4 +190,74 @@ echo json_encode(['pskr' => M\\spots_groups(M\\pskr_reports($x), 'JO59'), 'rbn' 
     assert {g["loc"] for g in out["pskr"]} == {"JO59"}
     g = [g for g in out["pskr"] if g["band"] == "40m"][0]
     assert g["path"] == "nvis" and g["tx"] == 2 and g["rx"] == 3 and g["pwr"] is None and g["snr"] == 35.0
-    assert all(set(g) == {"band", "loc", "lat", "lon", "path", "n", "tx", "rx", "km", "snr", "pwr"} for g in out["rbn"])
+    assert all(set(g) == {"band", "loc", "lat", "lon", "path", "n", "tx", "rx", "km", "snr", "pwr", "pairs"}
+               for g in out["rbn"])
+    # Ett par per sender og mottaker, med median SNR; gruppens median er den samme som før.
+    assert len(g["pairs"]) == len({(p[0], p[1]) for p in g["pairs"]}) and all(len(p) == 3 for p in g["pairs"])
+    assert all(p[0] == p[0].upper() for gg in out["rbn"] for p in gg["pairs"])
+
+
+STATIONS = {"rbn": {"t": {}, "r": {}}, "pskr": {"t": {}, "r": {}}}
+
+
+def _stations():
+    """Nivåer for noen av stasjonene i testdataene (som i stations.json)."""
+    st = json.loads(json.dumps(STATIONS))
+    reps = spots.pskr_reports(xml())
+    st["pskr"]["t"][reps[0][3].upper()] = {"*": 6.0, reps[0][0]: 9.5}
+    st["pskr"]["r"][reps[0][6].upper()] = {"*": -4.0}
+    r = spots.rbn_reports(rbn())
+    st["rbn"]["r"][r[0][6].upper()] = {"*": 3.0}
+    return st
+
+
+def test_normalized_cells():
+    st = _stations()
+    reps = spots.pskr_reports(xml())
+    band, *_, tx, _, _, rx, snr = reps[0]
+    assert spots.station_offset(st, "pskr", "t", tx.lower(), band) == 9.5
+    assert spots.station_offset(st, "pskr", "t", tx, "6m") == 6.0
+    assert spots.station_offset(st, "pskr", "t", "XX0XX", band) is None
+    assert spots.normalize(st, "pskr", band, tx, rx, snr) == (snr - 5.5, True)
+    assert spots.normalize(st, "pskr", band, "XX0XX", "YY0YY", snr) == (snr, False)
+    plain = spots.build_cells(reps, "pskr")
+    cells = spots.build_cells(reps, "pskr", st)
+    assert all("nrm" not in c for c in plain)
+    assert sum(c["nrm"] for c in cells) >= 2
+    # Uten kjente stasjoner er cellene som før (bortsett fra nrm = 0).
+    empty = spots.build_cells(reps, "pskr", STATIONS)
+    assert [{k: v for k, v in c.items() if k != "nrm"} for c in empty] == plain
+
+
+def test_fetch_spots_normalizes_rbn(tmp_path):
+    def handler(req):
+        if req.url.path.endswith("/rbn"):
+            return httpx.Response(200, json=rbn())
+        return httpx.Response(200, json=dxc())
+    f = tmp_path / "stations.json"
+    f.write_text(json.dumps({"version": 1, "sources": _stations()}))
+    st = spots.load_stations(f)
+    assert st and spots.load_stations(tmp_path / "mangler.json") is None
+    out = spots.fetch_spots(httpx.Client(transport=httpx.MockTransport(handler)), now=NOW, stations=st)
+    assert out["sources"]["rbn"]["normalized"] >= 1 and "normalized" not in out["sources"]["dxc"]
+
+
+@pytest.mark.skipif(shutil.which("php") is None, reason="php er ikke installert")
+def test_php_normalized_cells_match_python():
+    st = _stations()
+    code = """<?php
+require 'frontend/api/v1/lib/model.php'; require 'frontend/api/v1/lib/wspr.php'; require 'frontend/api/v1/lib/spots.php';
+use Radiovaer as M;
+$st = json_decode(<<<'J'
+%s
+J, true);
+$x = file_get_contents('backend/tests/fixtures/pskr_jo59.xml');
+$r = json_decode(file_get_contents('backend/tests/fixtures/hamqth_rbn.json'), true);
+echo json_encode(['pskr' => M\\build_cells(M\\pskr_reports($x), 'pskr', $st),
+  'rbn' => M\\build_cells(M\\rbn_reports($r), 'rbn', $st)], JSON_PRESERVE_ZERO_FRACTION);
+"""
+    root = Path(__file__).resolve().parents[2]
+    res = subprocess.run(["php"], input=code % json.dumps(st), capture_output=True, text=True, check=True, cwd=root)
+    out = json.loads(res.stdout)
+    assert out["pskr"] == spots.build_cells(spots.pskr_reports(xml()), "pskr", st)
+    assert out["rbn"] == spots.build_cells(spots.rbn_reports(rbn()), "rbn", st)

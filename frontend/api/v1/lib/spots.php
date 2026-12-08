@@ -8,11 +8,16 @@
  * midlertidige mappe; svarer ikke en kilde, brukes forrige svar (høyst 2 timer
  * gammelt) og ellers data/spots.json fra timesjobben.
  *
+ * SNR fra PSKReporter og RBN normaliseres med hver stasjons typiske nivå når det er kjent
+ * (data/calib/stations.json fra lib/stations.php): sender og mottakers nivå trekkes fra.
+ *
  * Krever lib/model.php og lib/wspr.php (http_get).
  */
 declare(strict_types=1);
 
 namespace Radiovaer;
+
+require_once __DIR__ . '/stations.php';
 
 const SPOTS_CELL_DEG = [2, 4];
 const PSKR_URL = 'https://retrieve.pskreporter.info/query';
@@ -75,16 +80,29 @@ function path_of(float $km): ?string
     return null;
 }
 
-/** Som build_cells i spots.py. Rapport: [bånd, lat1, lon1, kall1, lat2, lon2, kall2, dB-Hz eller null]. */
-function build_cells(array $reports, string $src): array
+/** SNR for en rapport med senderens og mottakerens kjente nivå trukket fra (som normalize i spots.py).
+ * Svarer med [dB-Hz, om minst én av dem var kjent]. */
+function normalize_snr(?array $stations, string $src, string $band, string $tx, string $rx, float $snr): array
+{
+    $ot = station_file_offset($stations, $src, 't', $tx, $band);
+    $or = station_file_offset($stations, $src, 'r', $rx, $band);
+    return [rnd($snr - ($ot ?? 0.0) - ($or ?? 0.0), 1), $ot !== null || $or !== null];
+}
+
+/** Som build_cells i spots.py. Rapport: [bånd, lat1, lon1, kall1, lat2, lon2, kall2, dB-Hz eller null].
+ * Med $stations (stations.json) normaliseres SNR, og cellen får "nrm": rapporter der minst én stasjon var kjent. */
+function build_cells(array $reports, string $src, ?array $stations = null): array
 {
     $acc = [];
     foreach ($reports as [$band, $la1, $lo1, $k1, $la2, $lo2, $k2, $snr]) {
         $p = path_of(distance_km($la1, $lo1, $la2, $lo2));
+        $known = false;
+        if ($stations !== null && $snr !== null) [$snr, $known] = normalize_snr($stations, $src, $band, $k1, $k2, (float)$snr);
         foreach ([[$la1, $lo1, $k1], [$la2, $lo2, $k2]] as [$la, $lo, $k]) {
             $key = $band . '|' . (int)floor($la / SPOTS_CELL_DEG[0]) . '|' . (int)floor($lo / SPOTS_CELL_DEG[1]);
-            $c = $acc[$key] ?? ['band' => $band, 'lat' => 0.0, 'lon' => 0.0, 'n' => 0, 'act' => [], 'p' => []];
+            $c = $acc[$key] ?? ['band' => $band, 'lat' => 0.0, 'lon' => 0.0, 'n' => 0, 'nrm' => 0, 'act' => [], 'p' => []];
             $c['lat'] += $la; $c['lon'] += $lo; $c['n']++;
+            if ($known) $c['nrm']++;
             $c['act'][$k] = true;
             if ($p !== null) {
                 $c['p'][$p]['st'][$k] = true;
@@ -102,6 +120,7 @@ function build_cells(array $reports, string $src): array
             $s = $q['snr']; sort($s);
             $cell[$p] = [count($q['st']), $s ? (float)$s[intdiv(count($s), 2)] : null];
         }
+        if ($stations !== null) $cell['nrm'] = $c['nrm'];
         $out[] = $cell;
     }
     usort($out, fn($a, $b) => [$a['band'], -$a['act'], $a['lat'], $a['lon']] <=> [$b['band'], -$b['act'], $b['lat'], $b['lon']]);
@@ -212,19 +231,20 @@ function json_get(string $url, int $timeout = 20): ?array
     return is_array($d) ? $d : null;
 }
 
-function pskr_fetch(string $square, int $now): ?array
+function pskr_fetch(string $square, int $now, ?array $stations = null): ?array
 {
     $xml = http_get(pskr_url($square), 25);
     if ($xml === null || strpos($xml, '<receptionReports') === false) return null;
     return ['time' => iso($now), 'square' => $square, 'window_min' => PSKR_WINDOW_S / 60,
-        'cells' => build_cells(pskr_reports($xml), 'pskr')];
+        'cells' => build_cells(pskr_reports($xml), 'pskr', $stations)];
 }
 
-function rbn_fetch(int $now): ?array
+function rbn_fetch(int $now, ?array $stations = null): ?array
 {
     $d = json_get(RBN_URL . '?maxAge=' . RBN_WINDOW_S . '&modes=CW&include=locations');
     if (!$d || !isset($d['spots'])) return null;
-    return ['time' => iso($now), 'window_min' => RBN_WINDOW_S / 60, 'cells' => build_cells(rbn_reports($d), 'rbn')];
+    return ['time' => iso($now), 'window_min' => RBN_WINDOW_S / 60,
+        'cells' => build_cells(rbn_reports($d), 'rbn', $stations)];
 }
 
 function dxc_fetch(int $now): ?array
@@ -244,18 +264,21 @@ function spots_latest(string $dataDir, float $lat, float $lon, ?int $now = null)
     $now = $now ?? time();
     $hourly = json_decode((string)@file_get_contents($dataDir . '/spots.json'), true);
     $live = !getenv('RADIOVAER_NO_LIVE_WSPR');
+    $st = stations_file($dataDir);
     $sets = []; $sources = [];
     $add = function (string $name, ?array $d, string $from) use (&$sets, &$sources) {
         if (!$d) return;
         $sets[] = ['time' => $d['time'], 'cells' => $d['cells']];
+        $nrm = array_sum(array_map(fn($c) => $c['nrm'] ?? 0, $d['cells']));
         $sources[$name] = ['time' => $d['time'], 'from' => $from, 'cells' => count($d['cells'])]
-            + (isset($d['square']) ? ['square' => $d['square']] : []);
+            + (isset($d['square']) ? ['square' => $d['square']] : [])
+            + ($nrm > 0 ? ['normalized' => $nrm] : []);
     };
     if ($live) {
         $sq = square_of($lat, $lon);
-        $add('pskr', spots_cached("pskr-$sq", PSKR_CACHE_S, $now, fn() => pskr_fetch($sq, $now)), 'live');
+        $add('pskr', spots_cached("pskr-$sq", PSKR_CACHE_S, $now, fn() => pskr_fetch($sq, $now, $st)), 'live');
     }
-    foreach (['rbn' => fn() => rbn_fetch($now), 'dxc' => fn() => dxc_fetch($now)] as $name => $fetch) {
+    foreach (['rbn' => fn() => rbn_fetch($now, $st), 'dxc' => fn() => dxc_fetch($now)] as $name => $fetch) {
         $d = $live ? spots_cached($name, HAMQTH_CACHE_S, $now, $fetch) : null;
         if ($d) { $add($name, $d, 'live'); continue; }
         // Timesjobbens fil: bare cellene fra denne kilden.
@@ -272,7 +295,8 @@ function spots_latest(string $dataDir, float $lat, float $lon, ?int $now = null)
 /**
  * Rapporter gruppert per senderens 4-tegns lokator, bånd og avstandsklasse, i formen
  * calib.php bruker for WSPR: band, loc, lat, lon, path, n, tx, rx, km, snr (median
- * dB-Hz omregnet som over, null for DX-cluster), pwr (alltid null: effekten er ukjent).
+ * dB-Hz omregnet som over, null for DX-cluster), pwr (alltid null: effekten er ukjent) og
+ * pairs: [sender, mottaker, median dB-Hz] per stasjonspar, som stations.php lærer stasjonsnivåene av.
  * $only begrenser til én lokatorrute (PSKReporter, der bare ruten som ble spurt om er komplett).
  */
 function spots_groups(array $reports, ?string $only = null): array
@@ -286,10 +310,13 @@ function spots_groups(array $reports, ?string $only = null): array
         if ($only !== null && $loc !== $only) continue;
         $key = "$band|$loc|$p";
         $g = $acc[$key] ?? ['band' => $band, 'loc' => $loc, 'path' => $p, 'lat' => 0.0, 'lon' => 0.0, 'km' => 0.0,
-            'n' => 0, 'tx' => [], 'rx' => [], 'snr' => []];
+            'n' => 0, 'tx' => [], 'rx' => [], 'snr' => [], 'pairs' => []];
         $g['lat'] += $la1; $g['lon'] += $lo1; $g['km'] += $km; $g['n']++;
         $g['tx'][$k1] = true; $g['rx'][$k2] = true;
-        if ($snr !== null) $g['snr'][] = $snr;
+        if ($snr !== null) {
+            $g['snr'][] = $snr;
+            $g['pairs'][station_call($k1) . '|' . station_call($k2)][] = $snr;
+        }
         $acc[$key] = $g;
     }
     $out = [];
@@ -298,7 +325,11 @@ function spots_groups(array $reports, ?string $only = null): array
         $out[] = ['band' => $g['band'], 'loc' => $g['loc'], 'lat' => rnd($g['lat'] / $g['n'], 2),
             'lon' => rnd($g['lon'] / $g['n'], 2), 'path' => $g['path'], 'n' => $g['n'],
             'tx' => count($g['tx']), 'rx' => count($g['rx']), 'km' => (int)round($g['km'] / $g['n']),
-            'snr' => $s ? (float)$s[intdiv(count($s), 2)] : null, 'pwr' => null];
+            'snr' => $s ? (float)$s[intdiv(count($s), 2)] : null, 'pwr' => null,
+            'pairs' => array_map(function ($k, $v) {
+                sort($v);
+                return [...explode('|', $k), (float)$v[intdiv(count($v), 2)]];
+            }, array_keys($g['pairs']), array_values($g['pairs']))];
     }
     return $out;
 }
