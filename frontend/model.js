@@ -332,6 +332,31 @@
     var te = parseUtc(est.time);
     return function (t) { return Math.abs(t - te) <= KP_ESTIMATE_WINDOW_H * 3600e3 ? est.kp : kpAt(t); };
   }
+  // ---------- Tidlig stormvarsel fra solvinden ved L1 (som i model.py) ----------
+  var SW_L1_KM = 1.5e6, SW_RESPONSE_H = 0.5, SW_HOLD_H = 1, SW_TAU_H = 3, SW_MAX_AGE_H = 2;
+  var STORM_KP = [4.67, 5.67, 6.67, 7.67, 8.67];
+
+  function newellCoupling(v, by, bz) {
+    var th = Math.atan2(by, bz);
+    return Math.pow(v, 4 / 3) * Math.pow(Math.hypot(by, bz), 2 / 3) * Math.pow(Math.abs(Math.sin(th / 2)), 8 / 3);
+  }
+  function kpFromSolarwind(coupling, viscous) { return clamp(0.05 + 2.244e-4 * coupling + 2.844e-6 * viscous, 0, 9); }
+  function stormLevel(kp) { return STORM_KP.filter(function (k) { return kp >= k; }).length; }
+  function solarwindWeight(sw, t) {
+    var h = (t - parseUtc(sw.time)) / 3600e3, lead = sw.lead_min / 60 + SW_RESPONSE_H;
+    if (h <= 0) return 0;
+    if (h < lead) return h / lead;
+    if (h < lead + SW_HOLD_H) return 1;
+    return Math.exp(-(h - lead - SW_HOLD_H) / SW_TAU_H);
+  }
+  function kpWithSolarwind(kpAt, sw, now) {
+    if (!sw || sw.kp_pred == null || now - parseUtc(sw.time) > SW_MAX_AGE_H * 3600e3) return kpAt;
+    return function (t) {
+      var base = kpAt(t), w = solarwindWeight(sw, t);
+      if (w <= 0 || sw.kp_pred <= base) return base;
+      return Math.round((base + w * (sw.kp_pred - base)) * 100) / 100;
+    };
+  }
   function flareHaf(flux) { return 10 * Math.log10(flux) + 65; }
   function pcaCutoff(kp) { return 65 - 1.2 * kp; }
 
@@ -908,7 +933,8 @@
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
     nowcast: nowcast, nowcastPaths: nowcastPaths, correctionAt: correctionAt, profileSlot: profileSlot, M3000_REF: M3000_REF, distanceKm: distanceKm, destination: destination,
     VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath,
-    kpWithEstimate: kpWithEstimate, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esObserved: esObserved, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
+    kpWithEstimate: kpWithEstimate, kpWithSolarwind: kpWithSolarwind, solarwindWeight: solarwindWeight, newellCoupling: newellCoupling,
+    kpFromSolarwind: kpFromSolarwind, stormLevel: stormLevel, SW_L1_KM: SW_L1_KM, SW_RESPONSE_H: SW_RESPONSE_H, SW_MAX_AGE_H: SW_MAX_AGE_H, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esObserved: esObserved, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
     geomagLon: geomagLon, subsolarMlon: subsolarMlon, mlt: mlt, ovalA30: ovalA30, ovationAt: ovationAt,
     absorptionGeometry: absorptionGeometry, absorptionK: absorptionK, median: median, AZ8: AZ8,
     AURORA_KP0: AURORA_KP0, OVATION_MIN: OVATION_MIN, OVATION_DB: OVATION_DB, ABSORB_REPORT_K: ABSORB_REPORT_K,

@@ -565,6 +565,72 @@ def kp_with_estimate(kp_at: Callable[[datetime], float], estimate: dict | None) 
     return at
 
 
+# ---------- Tidlig stormvarsel fra solvinden ved L1 ----------
+# Satellittene ved L1 (SWFO-L1/SOLAR1, DSCOVR, ACE) måler solvinden 1,5 millioner km
+# før den treffer jorda. Kp ventet fra solvinden (Newell mfl. 2008) brukes de nærmeste
+# timene, men bare til å heve Kp: den offisielle prognosen tar med ting solvinden ved L1
+# ikke viser ennå, som en CME som er på vei.
+SW_L1_KM = 1.5e6
+SW_RESPONSE_H = 0.5  # magnetosfæren og ionosfæren svarer omtrent en halvtime etter at plasmaet treffer
+SW_HOLD_H = 1.0  # solvinden holder seg gjerne en stund; så lenge brukes den fullt ut
+SW_TAU_H = 3.0  # deretter går Kp tilbake mot den offisielle prognosen
+SW_MAX_AGE_H = 2.0  # eldre solvinddata brukes ikke
+STORM_KP = (4.67, 5.67, 6.67, 7.67, 8.67)  # NOAA G1–G5 (Kp 5-, 6-, 7-, 8-, 9-)
+
+
+def newell_coupling(v: float, by: float, bz: float) -> float:
+    """dΦ/dt = v^(4/3) · B_T^(2/3) · sin^(8/3)(θ/2), der B_T = √(By² + Bz²) og θ = atan2(By, Bz)
+    i GSM: feltet på tvers av jord–sol-linjen og retningen det peker (rett sør gir θ = 180°)."""
+    theta = math.atan2(by, bz)
+    return v ** (4 / 3) * math.hypot(by, bz) ** (2 / 3) * abs(math.sin(theta / 2)) ** (8 / 3)
+
+
+def kp_from_solarwind(coupling: float, viscous: float) -> float:
+    """Kp fra timemidler av Newell-koblingen og √n·v² (Newell mfl. 2008, JGR 113, A04218)."""
+    return _clamp(0.05 + 2.244e-4 * coupling + 2.844e-6 * viscous, 0.0, 9.0)
+
+
+def storm_level(kp: float) -> int:
+    """NOAA G-skala: 0 = ingen storm, 1–5 = G1–G5."""
+    return sum(1 for k in STORM_KP if kp >= k)
+
+
+def solarwind_weight(sw: dict, t: datetime) -> float:
+    """Hvor mye Kp fra solvinden teller ved tidspunktet t (0–1).
+
+    Øker fra 0 ved måletidspunktet til 1 når plasmaet har nådd jorda og ionosfæren har
+    svart, holder seg en time og klinger så av mot den offisielle prognosen."""
+    ts = datetime.fromisoformat(sw["time"].replace("Z", "+00:00"))
+    h = (t - ts).total_seconds() / 3600
+    lead = sw["lead_min"] / 60 + SW_RESPONSE_H
+    if h <= 0:
+        return 0.0
+    if h < lead:
+        return h / lead
+    if h < lead + SW_HOLD_H:
+        return 1.0
+    return math.exp(-(h - lead - SW_HOLD_H) / SW_TAU_H)
+
+
+def kp_with_solarwind(kp_at: Callable[[datetime], float], sw: dict | None,
+                      now: datetime) -> Callable[[datetime], float]:
+    """Hever Kp de nærmeste timene når solvinden ved L1 varsler mer uro enn `kp_at`."""
+    if not sw or sw.get("kp_pred") is None:
+        return kp_at
+    ts = datetime.fromisoformat(sw["time"].replace("Z", "+00:00"))
+    if (now - ts).total_seconds() > SW_MAX_AGE_H * 3600:
+        return kp_at
+    pred = sw["kp_pred"]
+
+    def at(t: datetime) -> float:
+        base = kp_at(t)
+        w = solarwind_weight(sw, t)
+        if w <= 0 or pred <= base:
+            return base
+        return round(base + w * (pred - base), 2)
+    return at
+
+
 def flare_haf(flux: float) -> float:
     """Høyeste frekvens med 1 dB dempning under sola ved røntgenfluks `flux` (W/m², som D-RAP)."""
     return 10 * math.log10(flux) + 65

@@ -78,7 +78,7 @@ button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); ba
         <tr><td><code>history.php?type=…</code></td><td>Historikk fra databasen: hver spottgruppe time for time med målt og ventet SNR og rating, treffsikkerhet per døgn, loggede timer og tidligere kalibreringer. Se <a href="#historikk">under</a>.</td></tr>
         <tr><td><code>../../data/calib/calibration.json</code></td><td>Kalibreringen modellen bruker: SNR-korreksjon i dB per avstand, bånd, lokal soltid, breddegradssone og Kp. Se <a href="#kalibrering">under</a>.</td></tr>
         <tr><td><code>../../data/calib/accuracy.json</code></td><td>Treffsikkerheten per døgn (siste 60) og per bånd (siste 14 døgn), med og uten kalibreringen. Det samme som vises på <a href="treffsikkerhet.html">treffsikkerhetssiden</a>.</td></tr>
-        <tr><td><code>spaceweather.json</code></td><td>Romværet prognosen bygger på: solfluks (SFI), solflekktall, Kp nå og Kp-prognosen fra NOAA, røntgen- og protonfluks fra GOES, og nordlysvarselet OVATION (varseltid og høyeste sannsynlighet i nord og sør).</td></tr>
+        <tr><td><code>spaceweather.json</code></td><td>Romværet prognosen bygger på: solfluks (SFI), solflekktall, Kp nå og Kp-prognosen fra NOAA, røntgen- og protonfluks fra GOES, solvinden ved L1 (<code>solar_wind</code>, se <a href="#solvind">stormvarsel</a>) og nordlysvarselet OVATION (varseltid og høyeste sannsynlighet i nord og sør).</td></tr>
       </tbody>
     </table></div>
   </section>
@@ -139,7 +139,7 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
         <tr><th>wspr</th><td>Bånd der ratingen er flyttet etter faktiske spotter siste time, med hvor mange trinn (for eksempel <code>{"20m": -1}</code>). Navnet er historisk: spottene kommer fra WSPR, Reverse Beacon Network og DX-cluster (og PSKReporter i <code>forecast.php</code>). Feltet er med bare når noe er flyttet.</td></tr>
         <tr><th>grayline</th><td>I steget: stedet ligger i gråsonen rundt soloppgang (<code>sunrise</code>) eller solnedgang (<code>sunset</code>), med solhøyden i grader (<code>elev</code>). Gråsonen regnes fra 6° under til 3° over horisonten mens sola stiger eller synker. I en avstandsklasse: båndene på 160–40 m som er hevet ett trinn for gråsone-forsterkning (bare <code>eu</code> og <code>dx</code>, bare under MUF og ikke ved nordlysforhold). Feltene er med bare i gråsonen.</td></tr>
         <tr><th>absorb</th><td>Ekstra D-lagsdempning langs banen fra nordlys, polkalott (PCA) og solutbrudd. <code>k</code> er åtte tall, ett per retning (N, NØ, Ø, SØ, S, SV, V, NV), i dB·MHz² for hele banen: en frekvens f mister <code>k / f²</code> dB, så 600 gir 3 dB på 20 m og 12 dB på 40 m. For <code>nvis</code> er alle åtte like. I <code>paths.target</code> er <code>k</code> ett tall, for banen mot målet. <code>cause</code> lister årsakene: <code>aurora</code>, <code>pca</code> og <code>flare</code>. Ratingen følger medianen av retningene, så polare baner kan være dempet selv om ratingen ser grei ut. Feltet er med bare når minst én retning har <code>k</code> på 30 eller mer.</td></tr>
-        <tr><th>kp, fof2, sun_cos</th><td>Kp brukt i steget, foF2 i MHz over stedet etter justering mot ionosonder, og cosinus til solens senitvinkel (under 0 er natt).</td></tr>
+        <tr><th>kp, fof2, sun_cos</th><td>Kp brukt i steget (de nærmeste timene hevet etter solvinden når en storm er på vei, se <a href="#solvind">stormvarsel</a>), foF2 i MHz over stedet etter justering mot ionosonder, og cosinus til solens senitvinkel (under 0 er natt).</td></tr>
         <tr><th>model</th><td>Hva prognosen bygger på: VOACAP-tabellene (måned og solflekktall), solfluksen, justeringen mot målte ionosonder per avstandsklasse nå (foF2 og MUF(3000)) og hvilke ionosonder som ble brukt; timene framover går justeringen over mot ionosondenes døgnprofil de siste fem døgnene. <code>calibration</code> sier når kalibreringen mot spotter over tid sist ble regnet ut, og hvor mange spottgrupper den bygger på (<code>null</code> når den ikke brukes). <code>wspr</code> sier om prognosen er justert etter faktiske spotter, og <code>spot_sources</code> fra hvilke kilder (<code>wspr</code>, <code>rbn</code>, <code>dxc</code>). Se <a href="#kalibrering">under</a>. <code>ovation</code> er tiden NOAAs nordlysvarsel gjelder for, eller <code>null</code> når nordlysovalen bare er regnet fra Kp.</td></tr>
       </tbody>
     </table></div>
@@ -233,6 +233,25 @@ for step in d["forecast"][:12]:
         <tr><th>spots.sources</th><td>Kildene som er med, hver med <code>time</code>, <code>from</code> (<code>live</code>, <code>cache</code> eller <code>hourly</code> når timesjobbens fil ble brukt) og <code>cells</code>. <code>wspr</code> er WSPR via wspr.live, <code>pskr</code> FT8 fra PSKReporter (med <code>square</code>, lokatorruten), <code>rbn</code> CW-skimmere fra Reverse Beacon Network og <code>dxc</code> DX-cluster, begge via HamQTH.</td></tr>
         <tr><th>spots.obs</th><td>Hva spottene inntil 500 km fra stedet sier, per avstandsklasse og bånd: <code>st</code> stasjoner med spotter (vektet etter avstand og kilde), <code>act</code> aktive stasjoner, <code>snr</code> median SNR i dB-Hz omregnet til 100 W (eller <code>null</code>), <code>obs</code> målt rating (0 stille tross aktivitet, 1–3 når båndet går, <code>null</code> når styrken er ukjent), <code>open</code> om båndet går, og <code>src</code> antall stasjoner per kilde.</td></tr>
         <tr><th>wspr</th><td>Det samme som <code>spots</code> (<code>time</code>, <code>obs</code>), beholdt for eldre klienter.</td></tr>
+        <tr><th>solar_wind</th><td>Solvinden ved L1, høyst fem minutter gammel; se <a href="#solvind">stormvarsel</a>. <code>from</code> er <code>live</code>, <code>cache</code> eller <code>hourly</code>.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="solvind">
+    <h2>Stormvarsel fra solvinden</h2>
+    <p>Satellittene ved L1 måler solvinden 30–60 minutter før den treffer jorda. Både <code>spaceweather.json</code> (fra timesjobben) og <code>forecast.php</code> (hentet direkte fra NOAA, høyst fem minutter gammel) har feltet <code>solar_wind</code>, eller <code>null</code> når det ikke finnes ferske data. Er <code>kp_pred</code> høyere enn Kp ellers, heves <code>kp</code> i stegene fra nå til plasmaet har nådd jorda, holdes en time og går så tilbake mot NOAAs prognose. Se <a href="modell.html#stormvarsel">forklaringen</a>.</p>
+<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=69.65&amp;lon=18.96&amp;step=30&amp;steps=8" \
+  | jq '{sw: .solar_wind | {kp_pred, g, speed, bz, lead_min}, kp: [.hours[].kp]}'</code></pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Felt</th><th>Betydning</th></tr></thead>
+      <tbody>
+        <tr><th>time, source</th><td>Siste minutt med målinger (UTC) og satellitten (<code>SOLAR1</code> er SWFO-L1; ellers <code>DSCOVR</code>, <code>ACE</code> eller <code>IMAP</code>). NOAA velger hvilken som er aktiv.</td></tr>
+        <tr><th>speed, density, bt, bz</th><td>Snitt siste ti minutter: fart i km/s, protontetthet i cm⁻³, magnetfeltets styrke og nord–sør-komponent (GSM) i nT. Negativ Bz (sørover) gir storm.</td></tr>
+        <tr><th>bz_min, south_min, samples</th><td>Laveste Bz siste time, hvor mange av minuttene Bz pekte sørover, og hvor mange minutter med data det er snitt over.</td></tr>
+        <tr><th>coupling</th><td>Newells koblingsfunksjon dΦ/dt = v<sup>4/3</sup>·B<sub>T</sub><sup>2/3</sup>·sin<sup>8/3</sup>(θ/2), med B<sub>T</sub> = √(By² + Bz²) og θ = atan2(By, Bz) i GSM, snitt siste time.</td></tr>
+        <tr><th>kp_pred, g</th><td>Kp solvinden ventes å gi (Newell mfl. 2008), og tilsvarende NOAA G-nivå (0 = ingen storm, 1–5 = G1–G5).</td></tr>
+        <tr><th>lead_min</th><td>Minutter plasmaet bruker fra L1 til jorda med farten nå. Ionosfæren svarer omtrent 30 minutter senere.</td></tr>
       </tbody>
     </table></div>
   </section>
