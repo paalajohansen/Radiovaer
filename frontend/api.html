@@ -77,6 +77,7 @@ button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); ba
         <tr><td><code>angle.php?km=…&amp;mhz=…</code></td><td>Utstrålingsvinkel: regner ut hvilken vinkel som treffer et punkt et gitt antall km unna på en gitt frekvens, med reell refleksjonshøyde og jordkrumning. Se <a href="#vinkel">under</a>.</td></tr>
         <tr><td><code>history.php?type=…</code></td><td>Historikk fra databasen: hver spottgruppe time for time med målt og ventet SNR og rating, treffsikkerhet per døgn, loggede timer og tidligere kalibreringer. Se <a href="#historikk">under</a>.</td></tr>
         <tr><td><code>../../data/calib/calibration.json</code></td><td>Kalibreringen modellen bruker: SNR-korreksjon i dB per avstand, bånd, lokal soltid, breddegradssone og Kp. Se <a href="#kalibrering">under</a>.</td></tr>
+        <tr><td><code>../../data/calib/stations.json</code></td><td>Hver stasjons lærte nivå i PSKReporter og RBN, som sender og mottaker. Brukes til å normalisere SNR fra disse kildene. Se <a href="#stasjoner">under</a>.</td></tr>
         <tr><td><code>../../data/calib/accuracy.json</code></td><td>Treffsikkerheten per døgn (siste 60) og per bånd (siste 14 døgn), med og uten kalibreringen. Det samme som vises på <a href="treffsikkerhet.html">treffsikkerhetssiden</a>.</td></tr>
         <tr><td><code>spaceweather.json</code></td><td>Romværet prognosen bygger på: solfluks (SFI), solflekktall, Kp nå og Kp-prognosen fra NOAA, røntgen- og protonfluks fra GOES, solvinden ved L1 (<code>solar_wind</code>, se <a href="#solvind">stormvarsel</a>) og nordlysvarselet OVATION (varseltid og høyeste sannsynlighet i nord og sør).</td></tr>
       </tbody>
@@ -155,6 +156,20 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
   "snr": { "eu": { "20m": [ [ [-1.5, -2.0], [-2.2, -3.1], [-2.0, -2.4] ], ... ], ... }, ... }
 }</code></pre>
     <p><code>snr[avstand][bånd][blokk][sone][kp]</code> er korreksjonen i dB. Blokk er lokal soltid (UTC + lengdegrad/15) delt på <code>block_hours</code>, sone er 0, 1 eller 2 for geomagnetisk breddegrad under, mellom og over <code>zones</code>, og kp er 1 når Kp er minst <code>kp_split</code>. Bare båndene 80–10 m har korreksjon, siden de kommer fra VOACAP.</p>
+    <p><code>groups</code> er WSPR-grupper (kjent effekt). <code>groups_spots</code> er grupper fra PSKReporter og RBN med normalisert SNR, som teller med vekten <code>spot_weight</code> (0,5). <code>accuracy.json</code> har i tillegg <code>stations</code>: hvor mange sendere (<code>tx</code>) og mottakere (<code>rx</code>) per kilde som har kjent nivå.</p>
+  </section>
+
+  <section id="stasjoner">
+    <h2>Stasjonenes nivå</h2>
+    <p>PSKReporter og RBN oppgir ikke effekten. Serveren lærer derfor hver stasjons typiske nivå: hvor mye sterkere eller svakere den er enn modellen venter for en gjennomsnittsstasjon (100 W og enkel antenne), som sender (<code>t</code>) og som mottaker (<code>r</code>). Nivåene oppdateres hver time og skrives til <code>data/calib/stations.json</code>. Bare stasjoner med nok historikk (<code>min_weight</code>) er med:</p>
+<pre><code>{
+  "version": 1, "generated_at": "2026-12-09T08:20:11Z", "tau_d": 21.0, "min_weight": 6.0, "stations": 4120,
+  "sources": {
+    "pskr": { "t": { "LA1ABC": { "*": 4.2, "40m": 7.9 }, ... }, "r": { "SM5XYZ": { "*": -3.1 }, ... } },
+    "rbn":  { "t": { ... }, "r": { ... } }
+  }
+}</code></pre>
+    <p>Tallet for båndet gjelder når det finnes, ellers <code>"*"</code> (snitt over båndene). Normalisert SNR er målt SNR i dB-Hz (FT8-SNR + 34, RBN-SNR + 22) minus senderens og mottakerens nivå. Spottene i <code>forecast.php</code> og i timesjobbens <code>spots.json</code> er normalisert på denne måten; cellene får da <code>nrm</code>, antall rapporter der minst én stasjon var kjent, og <code>spots.sources</code> får <code>normalized</code> med summen.</p>
   </section>
 
   <section id="historikk">
@@ -163,7 +178,7 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
     <div class="scroll"><table>
       <thead><tr><th>Kall</th><th>Innhold</th></tr></thead>
       <tbody>
-        <tr><td><code>history.php?type=obs&amp;from=…&amp;to=…</code></td><td>Hver spottgruppe (senderens 4-tegns lokator, bånd og avstand) time for time, høyst 7 døgn og 20 000 rader per kall. Filtre: <code>band</code>, <code>path</code>, <code>src</code> og <code>loc</code> (2 eller 4 tegn, f.eks. <code>JO</code> eller <code>JO59</code>). Feltene: <code>snr_meas</code> målt median SNR i dB-Hz ved 100 W, <code>snr_model</code> VOACAP-SNR før kalibreringen, <code>snr_off</code> korreksjonen som gjaldt da, <code>r_meas</code>, <code>r_model</code> og <code>r_cal</code> målt rating og prognosens rating uten og med kalibrering, <code>n</code> spotter, <code>tx</code>/<code>rx</code> stasjoner, <code>pwr</code> median effekt i dBm, <code>km</code> snittavstand, <code>kp</code>, <code>nc</code> ionosondefaktoren, <code>muf</code>, og cellen i kalibreringen (<code>blk</code>, <code>zone</code>, <code>kpc</code>).</td></tr>
+        <tr><td><code>history.php?type=obs&amp;from=…&amp;to=…</code></td><td>Hver spottgruppe (senderens 4-tegns lokator, bånd og avstand) time for time, høyst 7 døgn og 20 000 rader per kall. Filtre: <code>band</code>, <code>path</code>, <code>src</code> og <code>loc</code> (2 eller 4 tegn, f.eks. <code>JO</code> eller <code>JO59</code>). Feltene: <code>snr_meas</code> målt median SNR i dB-Hz ved 100 W, <code>snr_model</code> VOACAP-SNR før kalibreringen, <code>snr_off</code> korreksjonen som gjaldt da, <code>r_meas</code>, <code>r_model</code> og <code>r_cal</code> målt rating og prognosens rating uten og med kalibrering, <code>n</code> spotter, <code>tx</code>/<code>rx</code> stasjoner, <code>pwr</code> median effekt i dBm, <code>km</code> snittavstand, <code>kp</code>, <code>nc</code> ionosondefaktoren, <code>muf</code>, cellen i kalibreringen (<code>blk</code>, <code>zone</code>, <code>kpc</code>), og for PSKReporter og RBN <code>snr_norm</code> (median normalisert SNR, se <a href="#stasjoner">stasjonenes nivå</a>) og <code>n_norm</code> (spotter den bygger på).</td></tr>
         <tr><td><code>history.php?type=daily</code></td><td>Treffsikkerhet per døgn med og uten kalibrering (standard siste 30 døgn, høyst 400). Samme filtre som over, unntatt <code>loc</code>.</td></tr>
         <tr><td><code>history.php?type=hours</code></td><td>Timene som er logget, per kilde, med antall grupper.</td></tr>
         <tr><td><code>history.php?type=calibration</code></td><td>Listen over utregnede kalibreringer. Med <code>&amp;at=2026-12-05</code>: hele kalibreringen som gjaldt da, i samme format som <code>calibration.json</code>.</td></tr>
@@ -231,7 +246,7 @@ for step in d["forecast"][:12]:
     <div class="scroll"><table>
       <tbody>
         <tr><th>spots.time</th><td>Når spottene ble hentet (den eldste kilden som er med).</td></tr>
-        <tr><th>spots.sources</th><td>Kildene som er med, hver med <code>time</code>, <code>from</code> (<code>live</code>, <code>cache</code> eller <code>hourly</code> når timesjobbens fil ble brukt) og <code>cells</code>. <code>wspr</code> er WSPR via wspr.live, <code>pskr</code> FT8 fra PSKReporter (med <code>square</code>, lokatorruten), <code>rbn</code> CW-skimmere fra Reverse Beacon Network og <code>dxc</code> DX-cluster, begge via HamQTH.</td></tr>
+        <tr><th>spots.sources</th><td>Kildene som er med, hver med <code>time</code>, <code>from</code> (<code>live</code>, <code>cache</code> eller <code>hourly</code> når timesjobbens fil ble brukt) og <code>cells</code> (og <code>normalized</code> når SNR er normalisert med <a href="#stasjoner">stasjonenes nivå</a>). <code>wspr</code> er WSPR via wspr.live, <code>pskr</code> FT8 fra PSKReporter (med <code>square</code>, lokatorruten), <code>rbn</code> CW-skimmere fra Reverse Beacon Network og <code>dxc</code> DX-cluster, begge via HamQTH.</td></tr>
         <tr><th>spots.obs</th><td>Hva spottene inntil 500 km fra stedet sier, per avstandsklasse og bånd: <code>st</code> stasjoner med spotter (vektet etter avstand og kilde), <code>act</code> aktive stasjoner, <code>snr</code> median SNR i dB-Hz omregnet til 100 W (eller <code>null</code>), <code>obs</code> målt rating (0 stille tross aktivitet, 1–3 når båndet går, <code>null</code> når styrken er ukjent), <code>open</code> om båndet går, og <code>src</code> antall stasjoner per kilde.</td></tr>
         <tr><th>wspr</th><td>Det samme som <code>spots</code> (<code>time</code>, <code>obs</code>), beholdt for eldre klienter.</td></tr>
         <tr><th>solar_wind</th><td>Solvinden ved L1, høyst fem minutter gammel; se <a href="#solvind">stormvarsel</a>. <code>from</code> er <code>live</code>, <code>cache</code> eller <code>hourly</code>.</td></tr>
