@@ -46,6 +46,7 @@ require_once __DIR__ . '/wspr.php';
 require_once __DIR__ . '/confidence.php';
 require_once __DIR__ . '/stations.php';
 require_once __DIR__ . '/reliability.php'; // norm_cdf
+require_once __DIR__ . '/calib_dist.php';
 
 const CALIB_VERSION = 1;
 const CALIB_MIN_SPOTS = 3;
@@ -683,12 +684,17 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
 {
     $calFile = "$dataDir/calib/calibration.json";
     $cal = calib_read_json($calFile);
+    // Kalibrering per strekning (calib_dist.php): WSPR gruppert etter avstand (i testene kilden 'wspr_dist').
+    $distFetch = $sources === null ? null : ($sources[CALIB_DIST_SRC . '_dist'] ?? fn(int $h) => null);
+    if ($sources !== null) unset($sources[CALIB_DIST_SRC . '_dist']);
     $logged = calib_log($db, $dataDir, $now, $cal, $sources);
     $msg = 'logget ' . count($logged) . ' timer (' . array_sum($logged) . ' grupper)';
+    $msg .= ', ' . calib_dist_log($db, $dataDir, $now, $distFetch) . ' timer per avstand';
     $age = $cal ? $now - (int)parse_time($cal['generated_at']) : PHP_INT_MAX;
     if ($force || $age >= CALIB_EVERY_S) {
         $new = calib_compute(calib_rows($db, $now - CALIB_WINDOW_D * 86400), $cal, $now);
         $new['conf'] = conf_table($db, $now); // hvor sikker prognosen er (confidence.php)
+        $new['dist'] = calib_dist_compute(calib_dist_rows($db, $now - CALIB_WINDOW_D * 86400), $cal['dist'] ?? null, $new['snr'], $now);
         $new['recal'] = verify_recal($db, $now); // etterjustering av prosentene (verify.php)
         verify_prune($db, $now);
         calib_write($calFile, $new);
@@ -697,6 +703,7 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
         $db->prepare('DELETE FROM calib_obs WHERE ts < ?')->execute([$now - CALIB_KEEP_D * 86400]);
         $db->prepare('DELETE FROM calib_hours WHERE ts < ?')->execute([$now - CALIB_KEEP_D * 86400]);
         stations_prune($db, $now);
+        calib_dist_prune($db, $now);
         $cal = $new;
         $msg .= "; ny kalibrering fra {$new['groups']} grupper ({$new['skipped_weak']} for svake),"
             . " {$new['groups_silent']} stille grupper og {$new['groups_spots']} normaliserte spottgrupper";
@@ -704,6 +711,7 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
     $stations = stations_export($db, $now);
     calib_write("$dataDir/calib/stations.json", $stations);
     $msg .= "; {$stations['stations']} stasjonsnivåer";
-    calib_write("$dataDir/calib/accuracy.json", calib_accuracy($db, $now, $cal) + ['by_lead' => conf_by_lead($db, $now), 'reliability' => verify_report($db, $now)]);
+    calib_write("$dataDir/calib/accuracy.json", calib_accuracy($db, $now, $cal) + ['by_lead' => conf_by_lead($db, $now),
+        'reliability' => verify_report($db, $now), 'by_distance' => calib_dist_accuracy($db, $now, $cal)]);
     return $msg;
 }

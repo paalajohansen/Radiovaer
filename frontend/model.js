@@ -86,12 +86,12 @@
     return 3;
   }
 
-  function esPossible(lat, lon, t, p, f) {
-    if (p.id !== "eu" || f < 24) return false;
-    var dt = new Date(t), m = dt.getUTCMonth() + 1;
-    var season = lat >= 0 ? (m >= 5 && m <= 8) : (m === 12 || m <= 2);
-    var solarHour = ((dt.getUTCHours() + dt.getUTCMinutes() / 60 + lon / 15) % 24 + 24) % 24;
-    return season && Math.abs(lat) >= 25 && Math.abs(lat) <= 65 && solarHour >= 8 && solarHour <= 22;
+  /* Kopi av et bånd med nye verdier (som {**old, ...} i model.py), så "es_p" følger med. */
+  function withBand(old, upd) {
+    var nb = {};
+    Object.keys(old).forEach(function (k) { nb[k] = old[k]; });
+    Object.keys(upd).forEach(function (k) { nb[k] = upd[k]; });
+    return nb;
   }
 
   function round2(x) { return Math.round(x * 100) / 100; }
@@ -129,20 +129,73 @@
     });
     return pts;
   }
-  // Sporadisk E sett i ferske spotter; som es_observed i model.py.
-  var ES_RADIUS_KM = 500, ES_HOLD_H = [1, 2];
+  // ---------- Sporadisk E (som es_climate, es_prob og apply_es i model.py) ----------
+  var ES_MIN_MHZ = 18, ES_HEIGHT_KM = 105, EARTH_KM = 6371;
+  var ES_SEASON = [0.15, 0.08, 0.05, 0.15, 0.6, 1.0, 0.9, 0.5, 0.15, 0.05, 0.05, 0.2];
+  var ES_DAY_PEAKS = [[11, 4, 1], [19, 2.5, 0.8]], ES_NIGHT = 0.15;
+  var ES_PEAK_P = 0.6, ES_REF_MHZ = 28, ES_FREQ_EXP = 1.2;
+  var ES_EU_KM = 2 * 650, ES_RADIUS_KM = 500, ES_TAU_H = 1.5;
+  var ES_SEEN_P = [0.6, 0.9], ES_SEEN_FULL = 4, ES_UPBAND = 0.3;
+  var ES_SONDE_KM = 400, ES_SONDE_P = 0.85, ES_SONDE_NEAR = [0.8, 0.4], ES_SONDE_MISS = 0.7;
+  var ES_RATING_P = [0.25, 0.6];
 
-  function esObserved(lat, lon, t, f, cells) {
-    var best = 0, pts = null;
-    cells.forEach(function (c) {
-      if (c.mhz < f - 0.5) return;
-      var age = (t - Date.parse(c.time)) / 3600e3;
-      var r = age <= ES_HOLD_H[0] ? 2 : age <= ES_HOLD_H[1] ? 1 : 0;
-      if (r <= best) return;
-      pts = pts || controlPoints(lat, lon, "eu");
-      if (pts.some(function (q) { return distanceKm(q[0], q[1], c.lat, c.lon) <= ES_RADIUS_KM; })) best = r;
+  function esClimate(lat, lon, t, f) {
+    if (f < ES_MIN_MHZ) return 0;
+    var dt = new Date(t), mo = dt.getUTCMonth();
+    var m = lat >= 0 ? mo : (mo + 6) % 12;
+    var h = ((dt.getUTCHours() + dt.getUTCMinutes() / 60 + lon / 15) % 24 + 24) % 24;
+    var day = Math.max.apply(null, ES_DAY_PEAKS.map(function (k) {
+      var x = (((h - k[0] + 12) % 24) + 24) % 24 - 12;
+      return k[2] * Math.exp(-Math.pow(x / k[1], 2));
+    }));
+    var d = ES_NIGHT + (1 - ES_NIGHT) * day, a = Math.abs(lat);
+    var latF = a < 25 ? 0.6 : a <= 60 ? 1 : Math.max(0.2, 1 - (a - 60) / 15);
+    var pmax = Math.min(ES_PEAK_P, ES_PEAK_P * Math.pow(ES_REF_MHZ / f, ES_FREQ_EXP));
+    return pmax * ES_SEASON[m] * d * latF;
+  }
+
+  function esObliquity(km) {
+    var th = km / (2 * EARTH_KM), x = EARTH_KM * Math.sin(th), y = ES_HEIGHT_KM + EARTH_KM * (1 - Math.cos(th));
+    return Math.sqrt(x * x + y * y) / y;
+  }
+
+  function esProb(pts, t, f, km, clim, cells, sondes) {
+    if (f < ES_MIN_MHZ) return 0;
+    var best = clim, miss = 0;
+    function near(lat, lon, r) { return pts.some(function (q) { return distanceKm(q[0], q[1], lat, lon) <= r; }); }
+    (cells || []).forEach(function (c) {
+      if (c.mhz < ES_MIN_MHZ - 0.5) return;
+      var w = Math.exp(-Math.max(0, (t - parseUtc(c.time)) / 3600e3) / ES_TAU_H);
+      if (w < 0.05) return;
+      var s = ES_SEEN_P[0] + (ES_SEEN_P[1] - ES_SEEN_P[0]) * Math.min(1, (c.n - 1) / (ES_SEEN_FULL - 1));
+      if (c.mhz < f - 0.5) s *= ES_UPBAND;
+      var p = clim + Math.max(0, s - clim) * w;
+      if (p > best && near(c.lat, c.lon, ES_RADIUS_KM)) best = p;
     });
-    return best;
+    var sec = esObliquity(km);
+    (sondes || []).forEach(function (s) {
+      if (s.foes == null) return;
+      var w = Math.exp(-Math.max(0, (t - parseUtc(s.time)) / 3600e3) / ES_TAU_H);
+      if (w < 0.05 || !near(s.lat, s.lon, ES_SONDE_KM)) return;
+      var q = s.foes * sec / f;
+      if (q >= ES_SONDE_NEAR[0]) best = Math.max(best, clim + Math.max(0, (q >= 1 ? ES_SONDE_P : ES_SONDE_NEAR[1]) - clim) * w);
+      else miss = Math.max(miss, ES_SONDE_MISS * w);
+    });
+    return best > clim ? best : clim * (1 - miss);
+  }
+
+  function esRating(p) { return p >= ES_RATING_P[1] ? 2 : p >= ES_RATING_P[0] ? 1 : 0; }
+
+  function applyEs(pd, pts, t, km, at, ev) {
+    BANDS.forEach(function (b) {
+      if (b.mhz < ES_MIN_MHZ) return;
+      var clim = esClimate(at[0], at[1], t, b.mhz);
+      var p = esProb(pts, t, b.mhz, km, clim, ev.es, ev.es_sondes);
+      var old = pd.bands[b.name], r = esRating(p);
+      if (r > old.rating) old = { rating: r, es: old.rating === 0 || b.mhz > pd.muf };
+      pd.bands[b.name] = withBand(old, { es_p: Math.floor(p * 100 + 0.5) });
+    });
+    return pd;
   }
 
 
@@ -342,7 +395,7 @@
 
   // ---------- Støy der du bor (ITU-R P.372, som i model.py) ----------
   var NOISE_ENVS = { city: [76.8, 27.7], residential: [72.5, 27.7], rural: [67.2, 27.7], quiet: [53.6, 28.6] };
-  var NOISE_REF = "residential", NOISE_OFFSET = [-25, 25], GALACTIC = [52, 23];
+  var NOISE_REF = "residential", NOISE_OFFSET = [-25, 45], GALACTIC = [52, 23];
   var ATMOS_NIGHT = [95, 0.6, 6], ATMOS_DAY_DB = 28, ATMOS_SLOPE = [45, 30], NOISE_SUMMER_DAY = 171.5, YEAR_DAYS = 365.2422;
   function noiseValue(noise) {
     if (noise == null || noise === "") return null;
@@ -484,6 +537,29 @@
     return out;
   }
 
+  // Kalibreringen per strekning ("dist" i calibration.json, som calibration_dist i model.py).
+  function calibrationDist(cal, cls, km, band, blk) {
+    var d = (cal && cal.dist) || {}, bins = d.bins || [], delta = d.delta || [], pts = [];
+    for (var i = 0; i < bins.length && i < delta.length; i++) {
+      if (bins[i][2] === cls && delta[i][band]) pts.push([Math.log(Math.sqrt(bins[i][0] * bins[i][1])), delta[i][band][blk]]);
+    }
+    if (!pts.length) return 0;
+    var x = Math.log(Math.max(km, 1));
+    if (x <= pts[0][0]) return pts[0][1];
+    for (var k = 1; k < pts.length; k++) {
+      if (x <= pts[k][0]) return pts[k - 1][1] + (pts[k][1] - pts[k - 1][1]) * (x - pts[k - 1][0]) / (pts[k][0] - pts[k - 1][0]);
+    }
+    return pts[pts.length - 1][1];
+  }
+
+  function calibrationTargetOffsets(cal, lat, lon, t, kp, cls, km) {
+    var offs = calibrationOffsets(cal, lat, lon, t, kp)[cls];
+    if (!offs || !cal.dist) return offs;
+    var b = calibrationCell(lat, lon, t, kp)[0], out = {};
+    Object.keys(offs).forEach(function (band) { out[band] = offs[band] + calibrationDist(cal, cls, km, band, b); });
+    return out;
+  }
+
   // ---------- Solutbrudd, protonhendelser og fersk Kp (som i model.py) ----------
   var XRAY_MIN = 1e-5, PROTON_MIN = 10, XRAY_TAU_H = 1, PROTON_TAU_H = 24, KP_ESTIMATE_WINDOW_H = 1.5;
   var DLAYER_PASSES = { nvis: 2, eu: 3, dx: 6 };
@@ -544,7 +620,7 @@
       var drop = loss >= 10 ? 3 : loss >= 6 ? 2 : loss >= 3 ? 1 : 0;
       if (drop) {
         var old = pd.bands[b.name], r = Math.max(0, old.rating - drop);
-        pd.bands[b.name] = { rating: r, es: old.es && r > 0 };
+        pd.bands[b.name] = withBand(old, { rating: r, es: old.es && r > 0 });
       }
     });
     pd.luf = round2(Math.min(Math.max(pd.luf, Math.sqrt(passes * k / 3)), pd.muf));
@@ -597,6 +673,7 @@
   function forecast(lat, lon, startMs, steps, sfi, kpAt, correction, voacap, voacapSfi, events, measured, stepMin, calibration, trace, station) {
     var step = (stepMin || 60) * 60e3, start = Math.floor(startMs / step) * step, out = [], anchor = {};
     var ev = events || {}, geo = absorptionGeometry(lat, lon), ov = ovationUsable(ev.ovation, start);
+    var esPts = controlPoints(lat, lon, "eu");
     function corr(pid) {
       return correction != null && typeof correction === "object" && pid in correction ? correction[pid] : correction;
     }
@@ -624,15 +701,7 @@
         } else pd = applyStationSimple(pd, st);
         var ab = absorptionK(DLAYER_PASSES[p.id], geo[p.id], t, ahead, kp, ev, sub, wOv), kMed = median(ab.ks);
         if (gl && GRAYLINE_PATHS.indexOf(p.id) >= 0) pd = applyGrayline(pd, kMed >= ABSORB_REPORT_K);
-        BANDS.forEach(function (b) {
-          if (pd.bands[b.name].rating < 1 && esPossible(lat, lon, t, p, b.mhz)) pd.bands[b.name] = { rating: 1, es: true };
-        });
-        if (events && events.es && events.es.length && p.id === "eu") {
-          BANDS.forEach(function (b) {
-            var r = b.mhz >= 24 ? esObserved(lat, lon, t, b.mhz, events.es) : 0;
-            if (r > pd.bands[b.name].rating) pd.bands[b.name] = { rating: r, es: b.mhz > pd.muf };
-          });
-        }
+        if (p.id === "eu") pd = applyEs(pd, esPts, t, ES_EU_KM, [lat, lon], ev);
         pd = applyAbsorption(pd, kMed, 1);
         var mx = Math.max.apply(null, ab.ks);
         if (mx >= ABSORB_REPORT_K) {
@@ -859,7 +928,7 @@
           var d = roundAway(delta * Math.exp(-ahead / WSPR_TAU_H));
           if (d === 0) break;
           var old = h.paths[pid].bands[band], r = clamp(old.rating + d, 0, 3);
-          if (r !== old.rating) h.paths[pid].bands[band] = { rating: r, es: old.es && r > 0, wspr: r - old.rating };
+          if (r !== old.rating) h.paths[pid].bands[band] = withBand(old, { rating: r, es: old.es && r > 0, wspr: r - old.rating });
         }
       });
     });
@@ -870,7 +939,7 @@
   var CONF_LEADS = [0, 1, 3, 6, 12, 24];
   var CONF_PRIOR_HIT = [[0.70, 0.60], [0.50, 0.40], [0.55, 0.42], [0.65, 0.50]];
   var CONF_PRIOR_TAU_H = 12, CONF_STORM_FACTOR = 0.75, CONF_SPOT_HIT = 0.8, CONF_SPOT_FULL_ST = 4;
-  var CONF_ES_CLOSED = 0.55, CONF_ES_HIT = 0.35;
+  var CONF_ES_HIT = 0.7;  // andelen av es_p på akkurat ratingen (se apply_confidence i model.py)
 
   function peaked(center, hit) {
     var w = [], s = 0, k;
@@ -935,13 +1004,15 @@
         var pd = h.paths[pid], po = obs ? obs[pid] : null;
         BANDS.forEach(function (b) {
           var c = pd.bands[b.name], r = c.rating, d;
-          if (c.es && r > 0) {
-            d = [CONF_ES_CLOSED, 0, 0, 0];
-            d[r] = CONF_ES_HIT;
+          var pes = c.es_p != null ? c.es_p / 100 : null;
+          if (c.es && r > 0 && pes != null) {
+            d = [1 - pes, 0, 0, 0];
+            d[r] = pes * CONF_ES_HIT;
             var rest = [r - 1, r + 1].filter(function (k) { return k >= 1 && k <= 3; });
-            rest.forEach(function (k) { d[k] = (1 - CONF_ES_CLOSED - CONF_ES_HIT) / rest.length; });
+            rest.forEach(function (k) { d[k] = pes * (1 - CONF_ES_HIT) / rest.length; });
           } else {
             d = confidenceDist(cal, cls, b.name, ahead, h.kp, r);
+            if (r === 0 && pes) { d[1] += d[0] * pes; d[0] *= 1 - pes; }
           }
           var o = po ? po[b.name] : null;
           if (o && obsMs != null && (o.obs != null || o.open)) {
@@ -1061,16 +1132,6 @@
     return out;
   }
 
-  function esSeenAt(pt, t, f, cells) {
-    var best = 0;
-    cells.forEach(function (c) {
-      if (c.mhz < f - 0.5) return;
-      var age = (t - Date.parse(c.time)) / 3600e3, r = age <= ES_HOLD_H[0] ? 2 : age <= ES_HOLD_H[1] ? 1 : 0;
-      if (r > best && distanceKm(pt[0], pt[1], c.lat, c.lon) <= ES_RADIUS_KM) best = r;
-    });
-    return best;
-  }
-
   /* Legger prognosen mot målet inn som paths.target i hvert steg (se add_target i model.py). */
   function addTarget(hours, lat, lon, path, sfi, kpAt, correction, vtarget, voacapSfi, events, calibration, station) {
     if (!hours || !hours.length) return hours;
@@ -1104,21 +1165,13 @@
       var pd = { muf: round2(muf), luf: round2(luf), bands: bands };
       if (vtarget) {
         var q = best[0], base = iono(q[0], q[1], t, voacapSfi == null ? sfi : voacapSfi, 0).fof2;
-        pd = voacapPath(voacapHour(vtarget, t), 0, best[1] / base, pd, calibrationOffsets(calibration, lat, lon, t, kp)[p.id], false, st);
+        pd = voacapPath(voacapHour(vtarget, t), 0, best[1] / base, pd, calibrationTargetOffsets(calibration, lat, lon, t, kp, p.id, path.km), false, st);
       } else pd = applyStationSimple(pd, st);
       var ends = targetGrayline(lat, lon, path.lat, path.lon, t);
       if (ends.length) { pd = applyGrayline(pd, k >= ABSORB_REPORT_K); pd.grayline_at = ends; }
       var mid = hopPts[0];
       if (path.hops === 1 && path.km >= TARGET_ES_KM[0] && path.km <= TARGET_ES_KM[1]) {
-        BANDS.forEach(function (b) {
-          if (pd.bands[b.name].rating < 1 && esPossible(mid[0], mid[1], t, PATHS[1], b.mhz)) pd.bands[b.name] = { rating: 1, es: true };
-        });
-        if (events && events.es && events.es.length) {
-          BANDS.forEach(function (b) {
-            var r = b.mhz >= 24 ? esSeenAt(mid, t, b.mhz, events.es) : 0;
-            if (r > pd.bands[b.name].rating) pd.bands[b.name] = { rating: r, es: b.mhz > pd.muf };
-          });
-        }
+        pd = applyEs(pd, [mid], t, path.km, mid, ev);
       }
       pd = applyAbsorption(pd, k, 1);
       if (k >= ABSORB_REPORT_K) {
@@ -1194,12 +1247,13 @@
     nowcast: nowcast, nowcastPaths: nowcastPaths, tecField: tecField, tecAt: tecAt, tecFof2: tecFof2, correctionAt: correctionAt, profileSlot: profileSlot, M3000_REF: M3000_REF, distanceKm: distanceKm, destination: destination,
     VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath,
     kpWithEstimate: kpWithEstimate, kpWithSolarwind: kpWithSolarwind, solarwindWeight: solarwindWeight, newellCoupling: newellCoupling,
-    kpFromSolarwind: kpFromSolarwind, stormLevel: stormLevel, SW_L1_KM: SW_L1_KM, SW_RESPONSE_H: SW_RESPONSE_H, SW_MAX_AGE_H: SW_MAX_AGE_H, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esObserved: esObserved, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
+    kpFromSolarwind: kpFromSolarwind, stormLevel: stormLevel, SW_L1_KM: SW_L1_KM, SW_RESPONSE_H: SW_RESPONSE_H, SW_MAX_AGE_H: SW_MAX_AGE_H, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esClimate: esClimate, esProb: esProb, esObliquity: esObliquity, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
     geomagLon: geomagLon, subsolarMlon: subsolarMlon, mlt: mlt, ovalA30: ovalA30, ovationAt: ovationAt,
     absorptionGeometry: absorptionGeometry, absorptionK: absorptionK, median: median, AZ8: AZ8,
     AURORA_KP0: AURORA_KP0, OVATION_MIN: OVATION_MIN, OVATION_DB: OVATION_DB, ABSORB_REPORT_K: ABSORB_REPORT_K,
     sunElev: sunElev, grayline: grayline, GRAYLINE_MAX_MHZ: GRAYLINE_MAX_MHZ, GRAYLINE_PATHS: GRAYLINE_PATHS,
     calibrationCell: calibrationCell, calibrationOffsets: calibrationOffsets,
+    calibrationDist: calibrationDist, calibrationTargetOffsets: calibrationTargetOffsets,
     stationProfile: stationProfile, stationSteps: stationSteps, stationAt: stationAt, noiseDelta: noiseDelta, noiseValue: noiseValue, NOISE_ENVS: NOISE_ENVS, MODE_LEVELS: MODE_LEVELS, STATION_REF_W: STATION_REF_W, STATION_REF_DBI: STATION_REF_DBI,
     wsprNowcast: wsprNowcast, spotsNowcast: wsprNowcast, mergeSpots: mergeSpots, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM,
     bearing: bearing, targetPath: targetPath, targetCorners: targetCorners, voacapTarget: voacapTarget,

@@ -177,7 +177,8 @@ def test_js_observed_es_matches_python():
     fx = Path(__file__).parent / "fixtures"
     rows = [json.loads((fx / f"voacap_lat{lat}.json").read_text()) for lat in (55, 60)]
     cells = es.cells(json.loads((fx / "wspr_es.json").read_text()))
-    ev = {"xray": None, "protons": None, "es": cells}
+    from tests.test_php_parity import SONDES
+    ev = {"xray": None, "protons": None, "es": cells, "es_sondes": SONDES}
     start = datetime(2026, 10, 12, 11, tzinfo=timezone.utc)
     for lat, lon in ((59.9, 10.7), (57.5, 15.0), (40.4, -3.7)):
         vc = model.voacap_at(lat, lon, rows) if lat > 50 else None

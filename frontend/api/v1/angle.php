@@ -373,7 +373,7 @@ if (!(PHP_SAPI === 'cli' && getenv('RADIOVAER_ANGLE_TEST'))) {
     // Din stasjon og motstasjonen: modus, effekt og antenne. Da får svaret også link, ratingen
     // for denne forbindelsen fra prognosemodellen (lib/forecast_run.php).
     require_once __DIR__ . '/lib/forecast_run.php';
-    [$station, $err] = Radiovaer\station_query($_GET);
+    [$station, $err] = Radiovaer\station_query($_GET, (float)$mhz);
     if ($err !== null) fail(400, $err);
     $wantLink = !empty($_GET['link']) && $_GET['link'] !== '0';
     if ($station !== null || $wantLink) {

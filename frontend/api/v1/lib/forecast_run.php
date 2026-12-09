@@ -13,6 +13,7 @@ require_once __DIR__ . '/spots.php';
 require_once __DIR__ . '/ionosonde.php';
 require_once __DIR__ . '/solarwind.php';
 require_once __DIR__ . '/tec.php';
+require_once __DIR__ . '/es.php';
 require_once __DIR__ . '/confidence.php';
 require_once __DIR__ . '/reliability.php';
 
@@ -88,7 +89,7 @@ function power_query(array $q, string $key): array
  * feilmelding eller null]; uten noen av parameterne er stasjonen null, og standardstasjonen
  * gjelder (100 W, 2 dBi i begge ender).
  */
-function station_query(array $q): array
+function station_query(array $q, ?float $defaultMhz = null): array
 {
     $mode = isset($q['mode']) && is_scalar($q['mode']) ? strtolower(trim((string)$q['mode'])) : '';
     $mode = ($mode === '' || $mode === 'standard') ? null : $mode;
@@ -101,18 +102,123 @@ function station_query(array $q): array
     if ($err) return [null, $err];
     [$toGainDbi, $toAnt, $err] = gain_query($q, 'to_gain', 'to_antenna');
     if ($err) return [null, $err];
-    $noise = isset($q['noise']) && is_scalar($q['noise']) ? trim((string)$q['noise']) : '';
-    try {
-        $noise = noise_value($noise === '' ? null : $noise);
-    } catch (\InvalidArgumentException $e) {
-        return [null, 'noise må være ' . implode(', ', array_keys(NOISE_ENVS)) . ' eller dB over boligstrøk (−25–25).'];
-    }
-    $remote = $toPowerW !== null || $toGainDbi !== null;
-    $st = station_profile($mode, $powerW ?? ($remote ? STATION_REF_W : null), $gainDbi, $noise);
+    [$noise, $err] = noise_query($q, 'noise');
+    if ($err) return [null, $err];
+    [$toNoise, $err] = noise_query($q, 'to_noise');
+    if ($err) return [null, $err];
+    [$sm, $err] = smeter_query($q, 'smeter', $defaultMhz);
+    if ($err) return [null, $err];
+    [$toSm, $err] = smeter_query($q, 'to_smeter', $defaultMhz);
+    if ($err) return [null, $err];
+    if ($sm && $noise !== null) return [null, 'Oppgi enten noise eller smeter, ikke begge.'];
+    if ($toSm && $toNoise !== null) return [null, 'Oppgi enten to_noise eller to_smeter, ikke begge.'];
+    $remote = $toPowerW !== null || $toGainDbi !== null || $toNoise !== null || $toSm !== null;
+    // Med smeter regnes støymiljøet ut i forecast_run (station_resolve_noise), når stedet og tiden er kjent.
+    $st = station_profile($mode, $powerW ?? ($remote ? STATION_REF_W : null), $gainDbi, $sm ? 0.0 : $noise);
     if ($st === null) return [null, null];
+    if ($sm) { $st['noise'] = null; $st['smeter'] = $sm; }
     if ($ant !== null) $st['antenna'] = $ant;
-    if ($remote) $st = station_with_remote($st, $toPowerW, $toGainDbi, $toAnt);
+    if ($remote) {
+        $st = station_with_remote($st, $toPowerW, $toGainDbi, $toAnt);
+        if ($toNoise !== null) $st['remote']['noise'] = $toNoise;
+        if ($toSm) $st['remote']['smeter'] = $toSm;
+    }
     return [$st, null];
+}
+
+/** Støymiljø fra spørringen (se noise_value). Gir [miljø|tall|null, feil|null]. */
+function noise_query(array $q, string $key): array
+{
+    $v = isset($q[$key]) && is_scalar($q[$key]) ? trim((string)$q[$key]) : '';
+    try {
+        return [noise_value($v === '' ? null : $v), null];
+    } catch (\InvalidArgumentException $e) {
+        return [null, "$key må være " . implode(', ', array_keys(NOISE_ENVS)) . ' eller dB over boligstrøk (−25–45).'];
+    }
+}
+
+// S-meter etter IARU-standarden for HF: S9 = −73 dBm (50 µV i 50 Ω), 6 dB per S-enhet.
+const SMETER_S9_DBM = -73.0;
+const SMETER_DB_PER_S = 6.0;
+const SMETER_BW = [100.0, 20000.0];
+const SMETER_BW_DEFAULT = 2400.0;
+
+/**
+ * Målt støygulv fra spørringen: $key (S0–S9, S9+10 osv.; «+» kan skrives som %2B eller mellomrom),
+ * {$key}_mhz (frekvens i MHz eller bånd som «80m», standard $defaultMhz) og {$key}_bw
+ * (båndbredden S-meteret måler i, Hz, standard 2400). Gir [['s', 'dbm', 'mhz', 'bw'] | null, feil | null].
+ */
+function smeter_query(array $q, string $key, ?float $defaultMhz = null): array
+{
+    $v = isset($q[$key]) && is_scalar($q[$key]) ? strtolower(trim((string)$q[$key])) : '';
+    if ($v === '') return [null, null];
+    $msg = "$key er S-meteret på støygulvet: S0–S9, eller S9+10 til S9+60 (dB over S9).";
+    if (!preg_match('/^s?\s*(\d+(?:[.,]\d+)?)(?:[\s+]+(\d+(?:[.,]\d+)?)\s*(?:db)?)?$/', $v, $m)) return [null, $msg];
+    $s = (float)str_replace(',', '.', $m[1]);
+    $over = isset($m[2]) ? (float)str_replace(',', '.', $m[2]) : 0.0;
+    if ($s > 9 || $over > 60 || ($over > 0 && $s < 9)) return [null, $msg];
+    $mv = isset($q["{$key}_mhz"]) && is_scalar($q["{$key}_mhz"]) ? strtolower(trim((string)$q["{$key}_mhz"])) : '';
+    $mhz = $defaultMhz;
+    if ($mv !== '') {
+        $mhz = null;
+        foreach (BANDS as $b) if ($b['name'] === $mv) $mhz = $b['mhz'];
+        if ($mhz === null && is_numeric(str_replace(',', '.', $mv))) $mhz = (float)str_replace(',', '.', $mv);
+    }
+    if ($mhz === null || $mhz < 1.0 || $mhz > 60.0) {
+        return [null, "{$key}_mhz må være frekvensen S-meteret ble lest av på, i MHz (1–60) eller som bånd (for eksempel 80m)."];
+    }
+    $bw = SMETER_BW_DEFAULT;
+    $bv = isset($q["{$key}_bw"]) && is_scalar($q["{$key}_bw"]) ? trim(str_replace(',', '.', (string)$q["{$key}_bw"])) : '';
+    if ($bv !== '') {
+        if (!is_numeric($bv) || (float)$bv < SMETER_BW[0] || (float)$bv > SMETER_BW[1]) return [null, "{$key}_bw er båndbredden i Hz (100–20000)."];
+        $bw = (float)$bv;
+    }
+    $txt = 'S' . rtrim(rtrim(number_format($s, 1, '.', ''), '0'), '.') . ($over > 0 ? '+' . rtrim(rtrim(number_format($over, 1, '.', ''), '0'), '.') : '');
+    $dbm = SMETER_S9_DBM + ($s - 9) * SMETER_DB_PER_S + $over;
+    return [['s' => $txt, 'dbm' => round($dbm, 1), 'mhz' => round($mhz, 3), 'bw' => $bw], null];
+}
+
+/**
+ * Regner et målt støygulv om til støymiljø (menneskeskapt støy i dB over boligstrøk, som noise=).
+ * Støyfaktoren er Fa = dBm − 10·log10(båndbredde) + 174. Det som er igjen når atmosfærisk og
+ * galaktisk støy (atmos_fa, GALACTIC) på stedet og tidspunktet er trukket fra, er menneskeskapt
+ * støy, og den antas å ha samme frekvensforløp som i ITU-R P.372 på alle bånd.
+ */
+function smeter_noise(array $sm, float $lat, float $lon, float $t): array
+{
+    $f = (float)$sm['mhz'];
+    $fa = $sm['dbm'] - 10 * log10($sm['bw']) + 174.0;
+    $nat = 10 * log10(10 ** (atmos_fa($lat, $lon, $t, $f) / 10) + 10 ** ((GALACTIC[0] - GALACTIC[1] * log10($f)) / 10));
+    $resid = 10 ** ($fa / 10) - 10 ** ($nat / 10);
+    $below = $resid <= 0;
+    $offset = $below ? NOISE_OFFSET[0] : 10 * log10($resid) - manmade_fa(NOISE_REF, $f);
+    $noise = noise_value($offset);
+    return $sm + ['fa' => round($fa, 1), 'natural_fa' => round($nat, 1), 'residential_fa' => round(manmade_fa(NOISE_REF, $f), 1),
+        'noise' => $noise, 'below_natural' => $below || $noise <= NOISE_OFFSET[0], 'time' => iso($t)];
+}
+
+/**
+ * Gjør smeter og to_smeter om til støymiljø (noise og remote.noise), med stedet, målet og tiden nå.
+ * Uten mål vet vi ikke hvor motstasjonen er, og to_noise og to_smeter brukes ikke (remote.smeter.applied = false).
+ */
+function station_resolve_noise(?array $st, float $lat, float $lon, float $now, ?array $target): ?array
+{
+    if (!$st) return $st;
+    // Motstasjonens sted, så støyen der også gjelder avstandsklassene (og nær-stien, som målet da følger).
+    if ((isset($st['remote']['noise']) || isset($st['remote']['smeter'])) && $target) $st['remote']['at'] = [round((float)$target[0], 4), round((float)$target[1], 4)];
+    if (!empty($st['smeter'])) {
+        $st['smeter'] = smeter_noise($st['smeter'], $lat, $lon, $now);
+        $st['noise'] = $st['smeter']['noise'];
+    }
+    if (!empty($st['remote']['smeter'])) {
+        if ($target) {
+            $st['remote']['smeter'] = smeter_noise($st['remote']['smeter'], (float)$target[0], (float)$target[1], $now) + ['applied' => true];
+            $st['remote']['noise'] = $st['remote']['smeter']['noise'];
+        } else {
+            $st['remote']['smeter']['applied'] = false;
+        }
+    }
+    return $st;
 }
 
 /**
@@ -143,6 +249,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
 {
     $live = read_json_file("$dataDir/indices.json");
     if (!$live) throw new \RuntimeException('Romværdata mangler.');
+    $station = station_resolve_noise($station, $lat, $lon, (float)$now, $target);
 
     $kpAt = kp_with_estimate(kp_from_series($live['kp_series'] ?? [], (float)$live['kp_now']), $live['kp_estimate'] ?? null);
     // Solvinden ved L1 (hentet direkte, høyst 5 minutter gammel) hever Kp de nærmeste timene
@@ -151,7 +258,6 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     $kpAt = kp_with_solarwind($kpAt, $sw, (float)$now);
     $sfi = (float)$live['sfi'];
     $events = ['xray' => $live['xray']['flux'] ?? null, 'protons' => $live['protons']['flux'] ?? null];
-    if (!empty($live['es']['cells'])) $events['es'] = $live['es']['cells'];
     // Nordlysvarselet (OVATION) gir nordlysovalen de nærmeste timene; uten det regnes den fra Kp.
     $ovation = read_json_file("$dataDir/ovation.json");
     if ($ovation) $events['ovation'] = $ovation;
@@ -163,6 +269,15 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     [$tecGrid, $tecSrc] = tec_latest($dataDir, $now);
     $tec = tec_field($tecGrid, $stations);
     $nc = nowcast_paths($lat, $lon, $now, $stations, $sfi, $kpAt, $tec);
+
+    // Spottene rundt stedet nå (brukes til slutt, men spotparene trengs også for sporadisk E).
+    [$wspr, $wsrc] = wspr_latest($dataDir, $now);
+    [$sets, $sources] = spots_latest($dataDir, $lat, $lon, $now);
+    // Sporadisk E: Es-celler fra timesjobben, ferske WSPR-spotter og spotparene over, og foEs
+    // fra ionosondene (lib/es.php); de gir sjansen for Es på 17–6 m ("es_p") i model.php.
+    [$esCells, $esSondes, $esInfo] = es_latest($live, $sets, $stations, $lat, $lon, $now);
+    if ($esCells) $events['es'] = $esCells;
+    if ($esSondes) $events['es_sondes'] = $esSondes;
     $corr = $nc;
     $measured = array_keys(array_filter($nc, fn($n) => count($n['stations']) > 0 || !empty($n['tec'])));
 
@@ -209,8 +324,6 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     }
 
     // Til slutt: flytt de nærmeste timene mot det spottene rundt stedet viser nå.
-    [$wspr, $wsrc] = wspr_latest($dataDir, $now);
-    [$sets, $sources] = spots_latest($dataDir, $lat, $lon, $now);
     if ($wspr) {
         array_unshift($sets, ['time' => $wspr['time'], 'cells' => $wspr['cells']]);
         $sources = ['wspr' => ['time' => $wspr['time'], 'from' => $wsrc, 'cells' => count($wspr['cells'])]] + $sources;
@@ -261,6 +374,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
         'station' => $station,
         'solar_wind' => $sw ? $sw + ['from' => $swsrc] : null,
         'ionosondes' => ['source' => $isrc, 'fetched_at' => $itime],
+        'es' => $esInfo,
         'tec' => $tec ? ['time' => $tec['time'], 'source' => $tecSrc, 'calibration_stations' => count($tec['cal'])] : null,
         // "spots" har alle kildene; "wspr" er med for bakoverkompatibilitet og har samme obs.
         'spots' => $spots ? ['time' => $spots['time'], 'sources' => $sources ?: new \stdClass(), 'obs' => $wn ?: new \stdClass()] : null,

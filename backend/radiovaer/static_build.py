@@ -25,6 +25,7 @@ from pathlib import Path
 import httpx
 
 from . import model
+from . import es as essrc
 from .es import fetch_es
 from .events import fetch_events
 from .ionosondes import fetch_export, fetch_raw, stations_with_profiles, update_history
@@ -80,7 +81,8 @@ def read_previous(src: str | None) -> dict | None:
         return None
 
 
-def ionosondes(out: Path, data: dict, prev_src: str | None) -> None:
+def ionosondes(out: Path, data: dict, prev_src: str | None) -> list | None:
+    """Skriver ionosondes.json og historikken; svarer med rådataene fra KC2G (til foEs)."""
     from .validate import kp_function
     now = datetime.now(timezone.utc)
     prev = read_previous(prev_src)
@@ -91,7 +93,7 @@ def ionosondes(out: Path, data: dict, prev_src: str | None) -> None:
         # Behold forrige historikk, så den ikke slettes på serveren ved neste opplasting.
         if prev:
             (out / "ionosonde_history.json").write_text(json.dumps(prev, separators=(",", ":")), encoding="utf-8")
-        return
+        return None
     hist = update_history(prev, raw, now, fetch_export())
     (out / "ionosonde_history.json").write_text(json.dumps(hist, separators=(",", ":")), encoding="utf-8")
     stations = stations_with_profiles(raw, hist, now, data["sfi"], kp_function(data))
@@ -104,6 +106,7 @@ def ionosondes(out: Path, data: dict, prev_src: str | None) -> None:
     n_prof = sum(1 for s in stations if s.get("profile"))
     print(f"Skrev ionosondes.json: {len(stations)} ionosonder, {n_prof} med døgnprofil "
           f"(historikk {'videreført' if prev else 'bygd på nytt'}, {len(hist['stations'])} ionosonder)")
+    return raw
 
 
 def write_tec(out: Path) -> None:
@@ -131,8 +134,9 @@ def main(argv: list[str]) -> int:
     print(f"Skrev indices.json: SFI {data['sfi']}, Kp {data['kp_now']}, kilde {data['source']}, "
           f"røntgen {data['xray'] and data['xray']['flux']}, protoner {data['protons'] and data['protons']['flux']}, "
           f"Es-celler {data['es'] and len(data['es']['cells'])}, solvind {data['solar_wind']}")
+    raw = None
     try:
-        ionosondes(out, data, argv[2] if len(argv) == 3 else None)
+        raw = ionosondes(out, data, argv[2] if len(argv) == 3 else None)
     except Exception as e:  # noqa: BLE001 - siden virker uten ionosondedata
         print(f"Fikk ikke laget ionosondes.json: {e}", file=sys.stderr)
     # Feiler WSPR, skrives ingen fil; publiseringen sletter da den gamle, så
@@ -146,6 +150,7 @@ def main(argv: list[str]) -> int:
     # RBN og DX-cluster (PSKReporter hentes bare live på serveren, per lokatorrute).
     # RBN normaliseres med stasjonsnivåene serveren har lært (calib/stations.json,
     # hentet av publiseringen før dette steget), når de finnes.
+    sp = None
     try:
         sp = spotsrc.fetch_spots(stations=spotsrc.load_stations(out / "calib" / "stations.json"))
         if sp["sources"]:
@@ -153,6 +158,13 @@ def main(argv: list[str]) -> int:
             print(f"Skrev spots.json: {spotsrc.summary(sp)}, {(out / 'spots.json').stat().st_size // 1024} kB")
     except Exception as e:  # noqa: BLE001 - siden virker uten
         print(f"Fikk ikke hentet RBN/DX-cluster: {e}", file=sys.stderr)
+    # Sporadisk E: Es-cellene fra WSPR får også spotparene fra RBN/DX-cluster og foEs fra ionosondene.
+    try:
+        data["es"] = essrc.add_sources(data["es"], sp, raw)
+        _write(out / "indices.json", data)
+        print(f"Sporadisk E: {data['es']['sources']} celler, {len(data['es']['sondes'])} ionosonder med foEs")
+    except Exception as e:  # noqa: BLE001 - indices.json fra før er fortsatt gyldig
+        print(f"Fikk ikke lagt til Es fra spotter og ionosonder: {e}", file=sys.stderr)
     # Nordlysvarselet: uten fil regner modellen ovalen ut fra Kp.
     try:
         ov = fetch_ovation()

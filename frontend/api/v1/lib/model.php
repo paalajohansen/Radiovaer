@@ -97,16 +97,6 @@ function rate(float $f, float $muf, float $luf): int
     return 3;
 }
 
-function es_possible(float $lat, float $lon, float $t, array $p, float $f): bool
-{
-    if ($p['id'] !== 'eu' || $f < 24) return false;
-    $m = (int)gmdate('n', (int)floor($t));
-    $season = $lat >= 0 ? ($m >= 5 && $m <= 8) : ($m === 12 || $m <= 2);
-    $hour = (int)gmdate('G', (int)floor($t)) + (int)gmdate('i', (int)floor($t)) / 60;
-    $solar = fmod(fmod($hour + $lon / 15, 24) + 24, 24);
-    return $season && abs($lat) >= 25 && abs($lat) <= 65 && $solar >= 8 && $solar <= 22;
-}
-
 function parse_time(string $s): float
 {
     if (!preg_match('/(Z|[+-]\d\d:\d\d)$/', $s)) $s .= 'Z';
@@ -115,24 +105,102 @@ function parse_time(string $s): float
 
 function iso(float $t): string { return gmdate('Y-m-d\TH:i:s\Z', (int)round($t)); }
 
-// ---------- Sporadisk E sett i ferske spotter ----------
+// ---------- Sporadisk E (som es_climate, es_prob og apply_es i model.py) ----------
+const ES_MIN_MHZ = 18.0;
+const ES_HEIGHT_KM = 105.0;
+const EARTH_KM = 6371.0;
+const ES_SEASON = [0.15, 0.08, 0.05, 0.15, 0.6, 1.0, 0.9, 0.5, 0.15, 0.05, 0.05, 0.2];
+const ES_DAY_PEAKS = [[11.0, 4.0, 1.0], [19.0, 2.5, 0.8]];
+const ES_NIGHT = 0.15;
+const ES_PEAK_P = 0.6;
+const ES_REF_MHZ = 28.0;
+const ES_FREQ_EXP = 1.2;
+const ES_EU_KM = 2 * 650.0;
 const ES_RADIUS_KM = 500.0;
-const ES_HOLD_H = [1.0, 2.0];
+const ES_TAU_H = 1.5;
+const ES_SEEN_P = [0.6, 0.9];
+const ES_SEEN_FULL = 4;
+const ES_UPBAND = 0.3;
+const ES_SONDE_KM = 400.0;
+const ES_SONDE_P = 0.85;
+const ES_SONDE_NEAR = [0.8, 0.4];
+const ES_SONDE_MISS = 0.7;
+const ES_RATING_P = [0.25, 0.6];
 
-function es_observed(float $lat, float $lon, float $t, float $f, array $cells): int
+function es_climate(float $lat, float $lon, float $t, float $f): float
 {
-    $best = 0; $pts = null;
-    foreach ($cells as $c) {
-        if ($c['mhz'] < $f - 0.5) continue;
-        $age = ($t - parse_time($c['time'])) / 3600;
-        $r = $age <= ES_HOLD_H[0] ? 2 : ($age <= ES_HOLD_H[1] ? 1 : 0);
-        if ($r <= $best) continue;
-        $pts = $pts ?? control_points($lat, $lon, 'eu');
-        foreach ($pts as [$plat, $plon]) {
-            if (distance_km($plat, $plon, $c['lat'], $c['lon']) <= ES_RADIUS_KM) { $best = $r; break; }
-        }
+    if ($f < ES_MIN_MHZ) return 0.0;
+    $mo = (int)gmdate('n', (int)floor($t)) - 1;
+    $m = $lat >= 0 ? $mo : ($mo + 6) % 12;
+    $hour = (int)gmdate('G', (int)floor($t)) + (int)gmdate('i', (int)floor($t)) / 60;
+    $h = fmod(fmod($hour + $lon / 15, 24) + 24, 24);
+    $day = 0.0;
+    foreach (ES_DAY_PEAKS as [$c, $w, $a]) {
+        $x = fmod(fmod($h - $c + 12, 24) + 24, 24) - 12;
+        $day = max($day, $a * exp(-(($x / $w) ** 2)));
     }
-    return $best;
+    $d = ES_NIGHT + (1 - ES_NIGHT) * $day;
+    $al = abs($lat);
+    $latF = $al < 25 ? 0.6 : ($al <= 60 ? 1.0 : max(0.2, 1 - ($al - 60) / 15));
+    $pmax = min(ES_PEAK_P, ES_PEAK_P * (ES_REF_MHZ / $f) ** ES_FREQ_EXP);
+    return $pmax * ES_SEASON[$m] * $d * $latF;
+}
+
+function es_obliquity(float $km): float
+{
+    $th = $km / (2 * EARTH_KM);
+    $x = EARTH_KM * sin($th);
+    $y = ES_HEIGHT_KM + EARTH_KM * (1 - cos($th));
+    return hypot($x, $y) / $y;
+}
+
+function es_near(array $pts, float $lat, float $lon, float $r): bool
+{
+    foreach ($pts as [$a, $b]) if (distance_km($a, $b, $lat, $lon) <= $r) return true;
+    return false;
+}
+
+/** Sannsynligheten for Es-åpning på $f; se es_prob i model.py. */
+function es_prob(array $pts, float $t, float $f, float $km, float $clim, ?array $cells, ?array $sondes): float
+{
+    if ($f < ES_MIN_MHZ) return 0.0;
+    $best = $clim; $miss = 0.0;
+    foreach ($cells ?? [] as $c) {
+        if ($c['mhz'] < ES_MIN_MHZ - 0.5) continue;
+        $w = exp(-max(0.0, ($t - parse_time($c['time'])) / 3600) / ES_TAU_H);
+        if ($w < 0.05) continue;
+        $s = ES_SEEN_P[0] + (ES_SEEN_P[1] - ES_SEEN_P[0]) * min(1.0, ($c['n'] - 1) / (ES_SEEN_FULL - 1));
+        if ($c['mhz'] < $f - 0.5) $s *= ES_UPBAND;
+        $p = $clim + max(0.0, $s - $clim) * $w;
+        if ($p > $best && es_near($pts, (float)$c['lat'], (float)$c['lon'], ES_RADIUS_KM)) $best = $p;
+    }
+    $sec = es_obliquity($km);
+    foreach ($sondes ?? [] as $s) {
+        if (!isset($s['foes'])) continue;
+        $w = exp(-max(0.0, ($t - parse_time($s['time'])) / 3600) / ES_TAU_H);
+        if ($w < 0.05 || !es_near($pts, (float)$s['lat'], (float)$s['lon'], ES_SONDE_KM)) continue;
+        $q = $s['foes'] * $sec / $f;
+        if ($q >= ES_SONDE_NEAR[0]) $best = max($best, $clim + max(0.0, ($q >= 1 ? ES_SONDE_P : ES_SONDE_NEAR[1]) - $clim) * $w);
+        else $miss = max($miss, ES_SONDE_MISS * $w);
+    }
+    return $best > $clim ? $best : $clim * (1 - $miss);
+}
+
+function es_rating(float $p): int { return $p >= ES_RATING_P[1] ? 2 : ($p >= ES_RATING_P[0] ? 1 : 0); }
+
+function apply_es(array $pd, array $pts, float $t, float $km, array $at, array $ev): array
+{
+    foreach (BANDS as $b) {
+        if ($b['mhz'] < ES_MIN_MHZ) continue;
+        $clim = es_climate($at[0], $at[1], $t, $b['mhz']);
+        $p = es_prob($pts, $t, $b['mhz'], $km, $clim, $ev['es'] ?? null, $ev['es_sondes'] ?? null);
+        $old = $pd['bands'][$b['name']];
+        $r = es_rating($p);
+        if ($r > $old['rating']) $old = ['rating' => $r, 'es' => (int)$old['rating'] === 0 || $b['mhz'] > $pd['muf']];
+        $old['es_p'] = (int)floor($p * 100 + 0.5);
+        $pd['bands'][$b['name']] = $old;
+    }
+    return $pd;
 }
 
 // ---------- Justering mot målte ionosonder ----------
@@ -437,7 +505,7 @@ function apply_station_simple(array $pd, ?array $station): array
 // ---------- Støy der du bor (ITU-R P.372, som i model.py) ----------
 const NOISE_ENVS = ['city' => [76.8, 27.7], 'residential' => [72.5, 27.7], 'rural' => [67.2, 27.7], 'quiet' => [53.6, 28.6]];
 const NOISE_REF = 'residential';
-const NOISE_OFFSET = [-25.0, 25.0];
+const NOISE_OFFSET = [-25.0, 45.0];
 const GALACTIC = [52.0, 23.0];
 const ATMOS_NIGHT = [95.0, 0.6, 6.0];
 const ATMOS_DAY_DB = 28.0;
@@ -492,12 +560,22 @@ function noise_delta($noise, float $lat, float $lon, float $t): array
 }
 
 /** Stasjonen ved tidspunktet $t, med støyen på mottakssiden per bånd (se station_at i model.py). */
-function station_at(?array $station, float $lat, float $lon, float $t): ?array
+function station_at(?array $station, float $lat, float $lon, float $t, ?array $remoteAt = null): ?array
 {
-    if (!$station || ($station['noise'] ?? null) === null || $station['noise'] === NOISE_REF) return $station;
-    $nd = noise_delta($station['noise'], $lat, $lon, $t);
-    $station['noise_db'] = $nd;
-    $station['bands_db'] = array_map(fn($x) => round(min($station['tx'], $station['rx'] + $x), 1), $nd);
+    if (!$station) return $station;
+    $own = ($station['noise'] ?? null) !== null && $station['noise'] !== NOISE_REF;
+    // Bare i PHP-API-et: støyen hos motstasjonen (remote.noise) flytter senderetningen, når vi vet hvor den er.
+    $rn = $station['remote']['noise'] ?? null;
+    $remoteAt = $remoteAt ?? ($station['remote']['at'] ?? null);
+    $remote = $remoteAt !== null && $rn !== null && $rn !== NOISE_REF;
+    if (!$own && !$remote) return $station;
+    $zero = array_fill_keys(array_column(BANDS, 'name'), 0.0);
+    $nd = $own ? noise_delta($station['noise'], $lat, $lon, $t) : $zero;
+    $rd = $remote ? noise_delta($rn, (float)$remoteAt[0], (float)$remoteAt[1], $t) : $zero;
+    if ($own) $station['noise_db'] = $nd;
+    if ($remote) $station['remote_noise_db'] = $rd;
+    $station['bands_db'] = [];
+    foreach ($nd as $b => $x) $station['bands_db'][$b] = round(min($station['tx'] + $rd[$b], $station['rx'] + $x), 1);
     return $station;
 }
 
@@ -633,6 +711,37 @@ function calibration_offsets(?array $cal, float $lat, float $lon, float $t, floa
     return $out;
 }
 
+/** Ekstra dB for en strekning på $km km i klassen $cls ("dist" i calibration.json, som
+ * calibration_dist i model.py). */
+function calibration_dist(?array $cal, string $cls, float $km, string $band, int $blk): float
+{
+    $d = $cal['dist'] ?? [];
+    $pts = [];
+    foreach ($d['bins'] ?? [] as $i => $bin) {
+        $dl = $d['delta'][$i] ?? null;
+        if ($bin[2] === $cls && !empty($dl[$band])) $pts[] = [log(sqrt($bin[0] * $bin[1])), (float)$dl[$band][$blk]];
+    }
+    if (!$pts) return 0.0;
+    $x = log(max($km, 1.0));
+    if ($x <= $pts[0][0]) return $pts[0][1];
+    for ($k = 1; $k < count($pts); $k++) {
+        if ($x <= $pts[$k][0]) {
+            return $pts[$k - 1][1] + ($pts[$k][1] - $pts[$k - 1][1]) * ($x - $pts[$k - 1][0]) / ($pts[$k][0] - $pts[$k - 1][0]);
+        }
+    }
+    return $pts[count($pts) - 1][1];
+}
+
+/** [bånd => dB] mot et mål: klassens korreksjon pluss den for strekningens lengde. */
+function calibration_target_offsets(?array $cal, float $lat, float $lon, float $t, float $kp, string $cls, float $km): ?array
+{
+    $offs = calibration_offsets($cal, $lat, $lon, $t, $kp)[$cls] ?? null;
+    if ($offs === null || empty($cal['dist'])) return $offs;
+    $b = calibration_cell($lat, $lon, $t, $kp)[0];
+    foreach ($offs as $band => $v) $offs[$band] = $v + calibration_dist($cal, $cls, $km, $band, $b);
+    return $offs;
+}
+
 // ---------- Solutbrudd, protonhendelser og fersk Kp ----------
 const XRAY_MIN = 1e-5;
 const PROTON_MIN = 10.0;
@@ -738,7 +847,7 @@ function apply_absorption(array $pd, float $k, float $passes): array
         if ($drop) {
             $old = $pd['bands'][$b['name']];
             $r = max(0, $old['rating'] - $drop);
-            $pd['bands'][$b['name']] = ['rating' => $r, 'es' => $old['es'] && $r > 0];
+            $pd['bands'][$b['name']] = ['rating' => $r, 'es' => $old['es'] && $r > 0] + $old;
         }
     }
     $pd['luf'] = round2(min(max($pd['luf'], sqrt($passes * $k / 3)), $pd['muf']));
@@ -796,6 +905,7 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
     $ev = $events ?? [];
     $geo = absorption_geometry($lat, $lon);
     $ov = ovation_usable($ev['ovation'] ?? null, $start);
+    $esPts = control_points($lat, $lon, 'eu');
     for ($i = 0; $i < $hours; $i++) {
         $t = $start + $i * $step;
         $ahead = $i * $stepMinutes / 60;
@@ -835,19 +945,7 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
             [$ks, $parts] = absorption_k((float)DLAYER_PASSES[$p['id']], $geo[$p['id']], $t, $ahead, $kp, $ev, $sub, $wOv);
             $kMed = median($ks);
             if ($gl && in_array($p['id'], GRAYLINE_PATHS, true)) $pd = apply_grayline($pd, $kMed >= ABSORB_REPORT_K);
-            foreach (BANDS as $b) {
-                if ($pd['bands'][$b['name']]['rating'] < 1 && es_possible($lat, $lon, $t, $p, $b['mhz'])) {
-                    $pd['bands'][$b['name']] = ['rating' => 1, 'es' => true];
-                }
-            }
-            if ($events && !empty($events['es']) && $p['id'] === 'eu') {
-                foreach (BANDS as $b) {
-                    $r = $b['mhz'] >= 24 ? es_observed($lat, $lon, $t, $b['mhz'], $events['es']) : 0;
-                    if ($r > $pd['bands'][$b['name']]['rating']) {
-                        $pd['bands'][$b['name']] = ['rating' => $r, 'es' => $b['mhz'] > $pd['muf']];
-                    }
-                }
-            }
+            if ($p['id'] === 'eu') $pd = apply_es($pd, $esPts, $t, ES_EU_KM, [$lat, $lon], $ev);
             $pd = apply_absorption($pd, $kMed, 1.0);
             if (max($ks) >= ABSORB_REPORT_K) {
                 $peakPart = max($parts);
@@ -1118,7 +1216,7 @@ function apply_wspr(array $hours, array $obs, float $obsTime): array
                 $old = $h['paths'][$pid]['bands'][$band];
                 $r = (int)clamp($old['rating'] + $d, 0, 3);
                 if ($r !== $old['rating']) {
-                    $hours[$i]['paths'][$pid]['bands'][$band] = ['rating' => $r, 'es' => $old['es'] && $r > 0, 'wspr' => $r - $old['rating']];
+                    $hours[$i]['paths'][$pid]['bands'][$band] = ['rating' => $r, 'es' => $old['es'] && $r > 0, 'wspr' => $r - $old['rating']] + $old;
                 }
             }
         }
@@ -1207,8 +1305,7 @@ const CONF_PRIOR_TAU_H = 12.0;
 const CONF_STORM_FACTOR = 0.75;
 const CONF_SPOT_HIT = 0.8;
 const CONF_SPOT_FULL_ST = 4.0;
-const CONF_ES_CLOSED = 0.55;
-const CONF_ES_HIT = 0.35;
+const CONF_ES_HIT = 0.7;  // andelen av es_p på akkurat ratingen (se apply_confidence i model.py)
 
 function conf_peaked(int $center, float $hit): array
 {
@@ -1294,13 +1391,15 @@ function apply_confidence(array $hours, ?array $cal = null, ?array $obs = null, 
                 $name = $b['name'];
                 $c = $pd['bands'][$name];
                 $r = (int)$c['rating'];
-                if ($c['es'] && $r > 0) {
-                    $d = [CONF_ES_CLOSED, 0.0, 0.0, 0.0];
-                    $d[$r] = CONF_ES_HIT;
+                $pes = isset($c['es_p']) ? $c['es_p'] / 100 : null;
+                if ($c['es'] && $r > 0 && $pes !== null) {
+                    $d = [1 - $pes, 0.0, 0.0, 0.0];
+                    $d[$r] = $pes * CONF_ES_HIT;
                     $rest = array_values(array_filter([$r - 1, $r + 1], fn($k) => $k >= 1 && $k <= 3));
-                    foreach ($rest as $k) $d[$k] = (1 - CONF_ES_CLOSED - CONF_ES_HIT) / count($rest);
+                    foreach ($rest as $k) $d[$k] = $pes * (1 - CONF_ES_HIT) / count($rest);
                 } else {
                     $d = confidence_dist($cal, $cls, $name, $ahead, (float)$h['kp'], $r);
+                    if ($r === 0 && $pes) { $d[1] += $d[0] * $pes; $d[0] *= 1 - $pes; }
                 }
                 $o = $po[$name] ?? null;
                 if ($o && $obsTime !== null && ($o['obs'] !== null || !empty($o['open']))) {
@@ -1454,18 +1553,6 @@ function target_grayline(float $lat, float $lon, float $tlat, float $tlon, float
     return $out;
 }
 
-function es_seen_at(array $pt, float $t, float $f, array $cells): int
-{
-    $best = 0;
-    foreach ($cells as $c) {
-        if ($c['mhz'] < $f - 0.5) continue;
-        $age = ($t - parse_time($c['time'])) / 3600;
-        $r = $age <= ES_HOLD_H[0] ? 2 : ($age <= ES_HOLD_H[1] ? 1 : 0);
-        if ($r > $best && distance_km($pt[0], $pt[1], $c['lat'], $c['lon']) <= ES_RADIUS_KM) $best = $r;
-    }
-    return $best;
-}
-
 /** Legger prognosen mot målet inn som paths.target i hvert steg (som add_target i model.py). */
 function add_target(array $hours, float $lat, float $lon, array $path, float $sfi, callable $kpAt, $correction = 1.0,
                     ?array $vtarget = null, ?float $voacapSfi = null, ?array $events = null, ?array $calibration = null,
@@ -1514,14 +1601,14 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
         // Ekstra D-lagsdempning (nordlys, PCA, utbrudd) der strålen krysser D-laget.
         [$ks, $parts] = absorption_k((float)$passes, $dpts, $t, $ahead, $kp, $ev, subsolar_mlon($t), ovation_weight($ov, $t));
         $k = $ks[0];
-        $st = station_at($station, $lat, $lon, $t);
+        $st = station_at($station, $lat, $lon, $t, [(float)$path['lat'], (float)$path['lon']]);
         $bands = [];
         foreach (BANDS as $b) $bands[$b['name']] = ['rating' => rate($b['mhz'], $muf, $luf), 'es' => false];
         $pd = ['muf' => round2($muf), 'luf' => round2($luf), 'bands' => $bands];
         if ($vtarget) {
             $q = $best[0];
             $base = iono($q[0], $q[1], $t, $voacapSfi ?? $sfi, 0)['fof2'];
-            $offs = calibration_offsets($calibration, $lat, $lon, $t, $kp)[$p['id']] ?? null;
+            $offs = calibration_target_offsets($calibration, $lat, $lon, $t, $kp, $p['id'], (float)$path['km']);
             $pd = voacap_path(voacap_hour($vtarget, $t), 0, $best[1] / $base, $pd, $offs, $trace, $st);
             if ($trace) {
                 // Bare i PHP-API-et: SNR fra VOACAP før kalibrering og ratingen før justeringene under,
@@ -1537,19 +1624,7 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
         if ($ends) { $pd = apply_grayline($pd, $k >= ABSORB_REPORT_K); $pd['grayline_at'] = $ends; }
         $mid = $hopPts[0];
         if ($path['hops'] === 1 && $path['km'] >= TARGET_ES_KM[0] && $path['km'] <= TARGET_ES_KM[1]) {
-            foreach (BANDS as $b) {
-                if ($pd['bands'][$b['name']]['rating'] < 1 && es_possible($mid[0], $mid[1], $t, PATHS[1], $b['mhz'])) {
-                    $pd['bands'][$b['name']] = ['rating' => 1, 'es' => true];
-                }
-            }
-            if ($events && !empty($events['es'])) {
-                foreach (BANDS as $b) {
-                    $r = $b['mhz'] >= 24 ? es_seen_at($mid, $t, $b['mhz'], $events['es']) : 0;
-                    if ($r > $pd['bands'][$b['name']]['rating']) {
-                        $pd['bands'][$b['name']] = ['rating' => $r, 'es' => $b['mhz'] > $pd['muf']];
-                    }
-                }
-            }
+            $pd = apply_es($pd, [$mid], $t, (float)$path['km'], $mid, $ev);
         }
         $pd = apply_absorption($pd, $k, 1.0);
         if ($k >= ABSORB_REPORT_K) {

@@ -96,8 +96,10 @@
     var kpAt = M.kpWithSolarwind(M.kpWithEstimate(M.kpFromSeries(live.kp_series, live.kp_now), live.kp_estimate), live.solar_wind, now);
     // Røntgenutbrudd og protonhendelser målt nå gir ekstra dempning som klinger av.
     var events = { xray: live.xray ? live.xray.flux : null, protons: live.protons ? live.protons.flux : null };
-    // Sporadisk E sett i WSPR-spotter siste time åpner 12–6 m for Europa-avstanden.
+    // Sporadisk E: spotter på 17–6 m over 500–2300 km siste time og foEs fra ionosondene
+    // gir sjansen for Es-åpning (es_p) for Europa-avstanden og mot et mål.
     if (live.es && live.es.cells) events.es = live.es.cells;
+    if (live.es && live.es.sondes) events.es_sondes = live.es.sondes;
     // NOAAs nordlysvarsel (OVATION) gir nordlysovalen de nærmeste timene; ellers regnes den fra Kp.
     if (state.ovation) events.ovation = state.ovation;
     // Modellen justeres mot målte ionosonder i nærheten.
@@ -458,6 +460,18 @@
       return pts.some(function (q) { return M.distanceKm(q[0], q[1], c.lat, c.lon) <= M.ES_RADIUS_KM; });
     });
   }
+  // Nærmeste ionosonde med fersk foEs: Es-skyen over den, og hvor høyt den reflekterer på Europa-hoppet.
+  function foesText(p, es) {
+    var best = null;
+    ((es && es.sondes) || []).forEach(function (s) {
+      var km = M.distanceKm(p.lat, p.lon, s.lat, s.lon);
+      if (km <= 1500 && (Date.now() - Date.parse(s.time)) < 2 * 3600e3 && (!best || km < best.km)) best = { s: s, km: km };
+    });
+    if (!best) return "";
+    var s = best.s;
+    return " · foEs " + num(s.foes) + " MHz i " + esc(s.name.split(",")[0]) + " " + s.time.slice(11, 16) + " UTC (når opp til ≈ " +
+      Math.round(s.foes * M.esObliquity(1300)) + " MHz på 1300 km)";
+  }
   function esSeen(p, cells, es) {
     if (!es) return "ingen data";
     var near = esNear(p, cells);
@@ -610,7 +624,7 @@
     var rows = [
       ["D", "60–90 km", day ? "Til stede, demper de lave båndene" : "Borte om natta"],
       ["E", "90–130 km", day ? "foE ≈ " + num(foE) + " MHz" : "Svakt, foE under 1 MHz"],
-      ["Es", "95–125 km", !l.es ? "Ingen data" : es.length ? "Sett siste time (" + esBands.join(", ") + ")" : "Ikke sett nær deg siste time"],
+      ["Es", "95–125 km", (!l.es ? "Ingen data" : es.length ? "Sett siste time (" + esBands.join(", ") + ")" : "Ikke sett nær deg siste time") + foesText(p, l.es)],
       ["F1", "150–220 km", foF1 ? "foF1 ≈ " + num(foF1) + " MHz" : "Ikke til stede, går i ett med F2"],
       ["F2", "220–400 km", f2 + " · foF2 " + num(h0.fof2) + " MHz"]
     ];
@@ -794,6 +808,7 @@
         var c = h.paths[state.path].bands[b.name], gl = (h.paths[state.path].grayline || []).indexOf(b.name) >= 0;
         var lc = c.p != null && c.p < LOW_CONF;
         out += '<td' + cls(h, i, "r" + c.rating + (gl ? " gl" : "") + (lc ? " lc" : "")) + ' title="' + bandLabel(b.name) + " kl. " + timeOf(h.time) + ": " + RLABEL[c.rating] + confText(c) + (c.es ? " (sporadisk E)" : "") +
+          (c.es_p != null && (c.es || c.es_p >= 10) ? " · sjanse for sporadisk E " + c.es_p + " %" : "") +
           (gl ? " (gråsone-forsterkning)" : "") +
           (c.wspr ? " (" + (c.wspr > 0 ? "hevet" : "senket") + " etter faktiske spotter)" : "") + '">' + (c.es ? "Es" : c.wspr ? (c.wspr > 0 ? "↑" : "↓") : "") + '</td>';
       });

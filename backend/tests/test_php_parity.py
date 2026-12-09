@@ -174,11 +174,14 @@ def test_ionosonde_profile_and_muf3000(lat, lon, step):
              "stations": profiled_stations(now), "rows": rows(), "vsfi": 140, "measured": ["nvis"], "step": step})
 
 
+SONDES = [{"code": "JR055", "lat": 54.6, "lon": 13.4, "foes": 7.5, "time": "2026-10-12T10:50:00Z"}, {"code": "EB040", "lat": 40.8, "lon": 0.5, "foes": 2.5, "time": "2026-10-12T10:45:00Z"}, {"code": "RO041", "lat": 41.9, "lon": 12.5, "foes": None, "time": "2026-10-12T10:45:00Z"}]
+
+
 @pytest.mark.parametrize("lat,lon", [(59.9, 10.7), (57.5, 15.0), (40.4, -3.7)])
 def test_observed_es(lat, lon):
     cells = es.cells(json.loads((FX / "wspr_es.json").read_text()))
     job = {"lat": lat, "lon": lon, "start": "2026-10-12T11:00:00Z", "hours": 4, "sfi": 90, "kp": 2,
-           "events": {"xray": None, "protons": None, "es": cells}}
+           "events": {"xray": None, "protons": None, "es": cells, "es_sondes": SONDES}}
     if lat > 50:
         job.update(rows=rows(), vsfi=110)
     compare(job)

@@ -101,11 +101,16 @@ def test_spots_now_pull_confidence_towards_what_they_show():
     assert fq[0]["paths"]["dx"]["bands"]["20m"]["p_open"] < base[0]["paths"]["dx"]["bands"]["20m"]["p_open"]
 
 
-def test_sporadic_e_is_always_uncertain():
+def test_sporadic_e_open_chance_is_es_p():
     fc = hours()
-    fc[0]["paths"]["eu"]["bands"]["10m"] = {"rating": 1, "es": True}
+    fc[0]["paths"]["eu"]["bands"]["10m"] = {"rating": 1, "es": True, "es_p": 40}
+    fc[0]["paths"]["eu"]["bands"]["6m"] = {"rating": 0, "es": False, "es_p": 20}
     model.apply_confidence(fc)
-    assert fc[0]["paths"]["eu"]["bands"]["10m"]["p"] == 35 and fc[0]["paths"]["eu"]["bands"]["10m"]["p_open"] == 45
+    ten = fc[0]["paths"]["eu"]["bands"]["10m"]
+    assert ten["p_open"] == 40 and ten["p"] == 28  # 70 % av åpningen på akkurat «svakt»
+    six = fc[0]["paths"]["eu"]["bands"]["6m"]
+    closed = model.confidence_dist(None, "eu", "6m", 0, fc[0]["kp"], 0)[0]
+    assert six["p_open"] == model._pct(1 - closed * 0.8)  # Es kan åpne et stengt bånd
 
 
 def test_target_uses_its_distance_class():
