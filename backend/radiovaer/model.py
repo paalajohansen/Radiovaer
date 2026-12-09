@@ -629,6 +629,72 @@ def kp_with_estimate(kp_at: Callable[[datetime], float], estimate: dict | None) 
     return at
 
 
+# ---------- Tidlig stormvarsel fra solvinden ved L1 ----------
+# Satellittene ved L1 (SWFO-L1/SOLAR1, DSCOVR, ACE) måler solvinden 1,5 millioner km
+# før den treffer jorda. Kp ventet fra solvinden (Newell mfl. 2008) brukes de nærmeste
+# timene, men bare til å heve Kp: den offisielle prognosen tar med ting solvinden ved L1
+# ikke viser ennå, som en CME som er på vei.
+SW_L1_KM = 1.5e6
+SW_RESPONSE_H = 0.5  # magnetosfæren og ionosfæren svarer omtrent en halvtime etter at plasmaet treffer
+SW_HOLD_H = 1.0  # solvinden holder seg gjerne en stund; så lenge brukes den fullt ut
+SW_TAU_H = 3.0  # deretter går Kp tilbake mot den offisielle prognosen
+SW_MAX_AGE_H = 2.0  # eldre solvinddata brukes ikke
+STORM_KP = (4.67, 5.67, 6.67, 7.67, 8.67)  # NOAA G1–G5 (Kp 5-, 6-, 7-, 8-, 9-)
+
+
+def newell_coupling(v: float, by: float, bz: float) -> float:
+    """dΦ/dt = v^(4/3) · B_T^(2/3) · sin^(8/3)(θ/2), der B_T = √(By² + Bz²) og θ = atan2(By, Bz)
+    i GSM: feltet på tvers av jord–sol-linjen og retningen det peker (rett sør gir θ = 180°)."""
+    theta = math.atan2(by, bz)
+    return v ** (4 / 3) * math.hypot(by, bz) ** (2 / 3) * abs(math.sin(theta / 2)) ** (8 / 3)
+
+
+def kp_from_solarwind(coupling: float, viscous: float) -> float:
+    """Kp fra timemidler av Newell-koblingen og √n·v² (Newell mfl. 2008, JGR 113, A04218)."""
+    return _clamp(0.05 + 2.244e-4 * coupling + 2.844e-6 * viscous, 0.0, 9.0)
+
+
+def storm_level(kp: float) -> int:
+    """NOAA G-skala: 0 = ingen storm, 1–5 = G1–G5."""
+    return sum(1 for k in STORM_KP if kp >= k)
+
+
+def solarwind_weight(sw: dict, t: datetime) -> float:
+    """Hvor mye Kp fra solvinden teller ved tidspunktet t (0–1).
+
+    Øker fra 0 ved måletidspunktet til 1 når plasmaet har nådd jorda og ionosfæren har
+    svart, holder seg en time og klinger så av mot den offisielle prognosen."""
+    ts = datetime.fromisoformat(sw["time"].replace("Z", "+00:00"))
+    h = (t - ts).total_seconds() / 3600
+    lead = sw["lead_min"] / 60 + SW_RESPONSE_H
+    if h <= 0:
+        return 0.0
+    if h < lead:
+        return h / lead
+    if h < lead + SW_HOLD_H:
+        return 1.0
+    return math.exp(-(h - lead - SW_HOLD_H) / SW_TAU_H)
+
+
+def kp_with_solarwind(kp_at: Callable[[datetime], float], sw: dict | None,
+                      now: datetime) -> Callable[[datetime], float]:
+    """Hever Kp de nærmeste timene når solvinden ved L1 varsler mer uro enn `kp_at`."""
+    if not sw or sw.get("kp_pred") is None:
+        return kp_at
+    ts = datetime.fromisoformat(sw["time"].replace("Z", "+00:00"))
+    if (now - ts).total_seconds() > SW_MAX_AGE_H * 3600:
+        return kp_at
+    pred = sw["kp_pred"]
+
+    def at(t: datetime) -> float:
+        base = kp_at(t)
+        w = solarwind_weight(sw, t)
+        if w <= 0 or pred <= base:
+            return base
+        return round(base + w * (pred - base), 2)
+    return at
+
+
 def flare_haf(flux: float) -> float:
     """Høyeste frekvens med 1 dB dempning under sola ved røntgenfluks `flux` (W/m², som D-RAP)."""
     return 10 * math.log10(flux) + 65
@@ -1103,8 +1169,10 @@ def apply_wspr(hours: list[dict], obs: dict, obs_time: datetime) -> list[dict]:
 def merge_spots(sets: list) -> dict | None:
     """Slår sammen spotdata fra flere kilder (wspr.json, spots.json, live-henting).
 
-    Hvert sett har "time" og "cells". Sett som er mer enn WSPR_MAX_AGE_H eldre enn
-    det nyeste, tas ikke med. Tiden for det samlede settet er det eldste som er
+    Hvert sett har "time" og "cells", og kan ha "links" (spotpar mellom to steder,
+    se `target_spots`) og "link_srcs" (kildene settet har par fra, også når det
+    ikke ble noen). Sett som er mer enn WSPR_MAX_AGE_H eldre enn det nyeste, tas
+    ikke med. Tiden for det samlede settet er det eldste som er
     med, så justeringen ikke gjelder fullt ut lenger enn den eldste kilden tilsier.
     """
     sets = [s for s in sets if s and s.get("cells") is not None and s.get("time")]
@@ -1115,7 +1183,9 @@ def merge_spots(sets: list) -> dict | None:
     keep = [(t, s) for t, s in zip(ts, sets) if (newest - t).total_seconds() <= WSPR_MAX_AGE_H * 3600]
     oldest = min(t for t, _ in keep)
     return {"time": oldest.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-            "cells": [c for _, s in keep for c in s["cells"]]}
+            "cells": [c for _, s in keep for c in s["cells"]],
+            "links": [x for _, s in keep for x in s.get("links") or []],
+            "link_srcs": sorted({x for _, s in keep for x in s.get("link_srcs") or []})}
 
 
 # ---------- Prognose mot et valgt mål ----------
@@ -1365,6 +1435,98 @@ def add_target(
             pd["absorb"] = {"k": round(k), "cause": [c for c in ABSORB_CAUSES if parts[c] >= 0.3 * peak]}
         h["paths"]["target"] = pd
     return hours
+
+
+# ---------- Spotter mot målet ----------
+
+# Spotpar (sender og mottaker) der én ende er nær stedet (som i `wspr_nowcast`)
+# og den andre nær målet. Nær målet betyr innenfor en andel av stilengden, men
+# minst og høyst så mange km: et par 900 km fra New York sier fortsatt mye om
+# stien Oslo–New York, et par 900 km fra Roma sier lite om Oslo–Roma.
+TARGET_SPOT_FAR = (0.15, 500.0, 1500.0)  # andel, minst km, høyst km
+# Så mange par (vektet etter avstand i begge ender og kilde) før stien regnes
+# som åpen. Ett tydelig par holder: det er direkte bevis for akkurat denne stien.
+TARGET_SPOT_OPEN_MIN = 1.0
+# Bare disse kildene kan si at stien er stille. WSPR-stasjoner sender og lytter
+# i samme mønster over hele verden, så aktivitet i begge ender uten ett eneste par
+# betyr noe. RBN-skimmere hører bare dem som kaller CQ, og to skimmere hører
+# aldri hverandre, så der betyr stillhet ingenting.
+TARGET_SILENT_SRCS = ("wspr",)
+
+
+def target_spot_radius(km: float) -> float:
+    """Hvor nær målet den andre enden av et spotpar må være."""
+    return _clamp(TARGET_SPOT_FAR[0] * km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2])
+
+
+def target_spots(lat: float, lon: float, path: dict, spots: dict | None, station: dict | None = None) -> dict:
+    """Hva spottene mellom stedet og målet sier om hvert bånd mot målet.
+
+    `path` er fra `target_path`, `spots` fra `merge_spots` (med "links": spotpar
+    {"src", "band", "a": [lat, lon], "b": [lat, lon], "n": antall par, "snr"}).
+    Et par teller når én ende er innenfor WSPR_RADIUS_KM fra stedet og den andre
+    innenfor `target_spot_radius` fra målet, med vekt etter avstanden i begge ender.
+
+    Svarer med {"target": {bånd: {"st", "act", "snr", "obs", "open", "src"}}} i samme
+    form som `wspr_nowcast`, så `apply_wspr` kan flytte prognosen mot målet. Er
+    målet så nært at det er nær-avstanden, er det spottene rundt stedet for den.
+    """
+    if not spots:
+        return {}
+    if path["class"] == "nvis":
+        near = wspr_nowcast(lat, lon, spots.get("cells") or []).get("nvis")
+        return {"target": near} if near else {}
+    tlat, tlon = path["lat"], path["lon"]
+    rt = target_spot_radius(path["km"])
+    acc: dict[str, dict] = {}
+
+    def slot(band: str) -> dict:
+        return acc.setdefault(band, {"st": 0.0, "here": 0.0, "there": 0.0, "raw": 0, "snr": 0.0, "sw": 0.0, "src": {}})
+
+    for x in spots.get("links") or []:
+        for a, b in ((x["a"], x["b"]), (x["b"], x["a"])):
+            d1 = distance_km(lat, lon, a[0], a[1])
+            d2 = distance_km(tlat, tlon, b[0], b[1])
+            if d1 > WSPR_RADIUS_KM or d2 > rt:
+                continue
+            src = x.get("src", "wspr")
+            w = SPOT_WEIGHT.get(src, 1.0) / (1 + (d1 / WSPR_SCALE_KM) ** 2) / (1 + (2 * d2 / rt) ** 2)
+            s = slot(x["band"])
+            s["st"] += w * x["n"]
+            s["raw"] += x["n"]
+            s["src"][src] = s["src"].get(src, 0) + x["n"]
+            if x.get("snr") is not None:
+                s["sw"] += w * x["n"]
+                s["snr"] += w * x["n"] * x["snr"]
+            break  # samme par skal ikke telle to ganger
+    silent = [x for x in spots.get("link_srcs") or [] if x in TARGET_SILENT_SRCS]
+    for c in spots.get("cells") or []:
+        src = c.get("src", "wspr")
+        if src not in silent:
+            continue
+        sw = SPOT_WEIGHT.get(src, 1.0) * c.get("act", 0)
+        d1 = distance_km(lat, lon, c["lat"], c["lon"])
+        d2 = distance_km(tlat, tlon, c["lat"], c["lon"])
+        if d1 <= WSPR_RADIUS_KM:
+            slot(c["band"])["here"] += sw / (1 + (d1 / WSPR_SCALE_KM) ** 2)
+        if d2 <= rt:
+            slot(c["band"])["there"] += sw / (1 + (2 * d2 / rt) ** 2)
+    out: dict[str, dict] = {}
+    for band, a in acc.items():
+        snr = a["snr"] / a["sw"] if a["sw"] > 0 else None
+        act = min(a["here"], a["there"])
+        is_open = a["st"] >= TARGET_SPOT_OPEN_MIN
+        obs = None
+        if is_open:
+            obs = None if snr is None else max(1, snr_rate(snr + (station["db"] if station else 0.0),
+                                                           station["levels"] if station else SNR_LEVELS))
+        elif a["raw"] == 0 and act >= WSPR_ACTIVE_MIN:
+            obs = 0
+        if a["raw"] == 0 and obs is None:
+            continue
+        out[band] = {"st": round(a["st"], 2), "act": round(act, 2), "snr": None if snr is None else round(snr, 1),
+                     "obs": obs, "open": is_open, "src": a["src"]}
+    return {"target": out} if out else {}
 
 
 def target_grayline(lat: float, lon: float, tlat: float, tlon: float, t: datetime) -> list[dict]:

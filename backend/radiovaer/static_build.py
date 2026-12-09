@@ -4,7 +4,7 @@ Kjøres av GitHub Actions hver time før filene publiseres:
 
     python -m radiovaer.static_build ../frontend/data [forrige ionosonde_history.json, sti eller URL]
 
-Skriver `indices.json` (NOAA SWPC), `ionosondes.json` (målt foF2 med døgnprofil),
+Skriver `indices.json` (NOAA SWPC, med solvinden ved L1), `ionosondes.json` (målt foF2 med døgnprofil),
 `ionosonde_history.json` (målingene de siste døgnene, se ionosondes.py),
 `wspr.json` (hvilke bånd som gikk siste time, fra WSPR-spotter),
 `spots.json` (det samme fra Reverse Beacon Network og DX-cluster) og
@@ -28,6 +28,7 @@ from .es import fetch_es
 from .events import fetch_events
 from .ionosondes import fetch_export, fetch_raw, stations_with_profiles, update_history
 from .ovation import fetch_ovation, summary as ovation_summary
+from .solarwind import fetch_solarwind
 from .swpc import SwpcClient
 from . import spots as spotsrc
 from .wsprnow import fetch_wspr, summary
@@ -47,6 +48,12 @@ def indices_json(client: SwpcClient) -> dict:
     except Exception as e:  # noqa: BLE001 - siden virker uten Es-spotter
         data["es"] = None
         data["errors"].append(f"es: {e}")
+    # Solvinden ved L1 gir tidlig varsel om at Kp stiger (se solarwind.py).
+    try:
+        data["solar_wind"] = fetch_solarwind()
+    except Exception as e:  # noqa: BLE001 - siden virker uten stormvarsel
+        data["solar_wind"] = None
+        data["errors"].append(f"solvind: {e}")
     if data["kp_estimate"] and data["source"] != "reserve":
         data["kp_now"] = data["kp_estimate"]["kp"]
     return data
@@ -110,7 +117,7 @@ def main(argv: list[str]) -> int:
     _write(out / "indices.json", data)
     print(f"Skrev indices.json: SFI {data['sfi']}, Kp {data['kp_now']}, kilde {data['source']}, "
           f"røntgen {data['xray'] and data['xray']['flux']}, protoner {data['protons'] and data['protons']['flux']}, "
-          f"Es-celler {data['es'] and len(data['es']['cells'])}")
+          f"Es-celler {data['es'] and len(data['es']['cells'])}, solvind {data['solar_wind']}")
     try:
         ionosondes(out, data, argv[2] if len(argv) == 3 else None)
     except Exception as e:  # noqa: BLE001 - siden virker uten ionosondedata

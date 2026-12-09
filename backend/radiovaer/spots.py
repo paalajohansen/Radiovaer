@@ -19,6 +19,9 @@ celler på 2° × 4° per bånd: `act` er antall ulike stasjoner i cellen på b�
 og per avstandsklasse antall stasjoner med spotter på den avstanden og median SNR
 (eller null). Cellene har "src" med kilden.
 
+I tillegg samles spotparene i "links" (`build_links`): hvilke steder som faktisk
+har hørt hverandre, til prognosen mot et valgt mål.
+
     data/spots.json  ←  fetch_spots()
 
 Serveren (frontend/api/v1/lib/spots.php) gjør det samme live for stedet som
@@ -120,6 +123,46 @@ def build_cells(reports: list[tuple], src: str) -> list[dict]:
     return sorted(out, key=lambda c: (c["band"], -c["act"], c["lat"], c["lon"]))
 
 
+# Kortere spotpar enn dette tas ikke med i "links" (målet er da nær-avstanden).
+LINK_MIN_KM = 400.0
+
+
+def build_links(reports: list[tuple], src: str) -> list[dict]:
+    """Spotpar mellom to celler på 2° × 4°, for prognosen mot et valgt mål (`model.target_spots`).
+
+    Rapportene er som i `build_cells`. Hvert par av celler per bånd blir én lenke
+    {"src", "band", "a": [lat, lon], "b": [lat, lon], "n", "snr"}: snittposisjonen
+    i hver ende, antall ulike par av stasjoner og median dB-Hz (eller None). Enden
+    i cellen som sorterer først, er "a"; retningen spiller ingen rolle (en sti går
+    begge veier).
+    """
+    acc: dict[tuple, dict] = {}
+    for band, la1, lo1, k1, la2, lo2, k2, snr in reports:
+        if distance_km(la1, lo1, la2, lo2) < LINK_MIN_KM:
+            continue
+        e1 = ((math.floor(la1 / CELL_DEG[0]), math.floor(lo1 / CELL_DEG[1])), la1, lo1, k1)
+        e2 = ((math.floor(la2 / CELL_DEG[0]), math.floor(lo2 / CELL_DEG[1])), la2, lo2, k2)
+        if e2[0] < e1[0]:
+            e1, e2 = e2, e1
+        x = acc.setdefault((band, e1[0], e2[0]), {"band": band, "a": [0.0, 0.0], "b": [0.0, 0.0], "m": 0,
+                                                   "pairs": set(), "snr": []})
+        x["a"][0] += e1[1]
+        x["a"][1] += e1[2]
+        x["b"][0] += e2[1]
+        x["b"][1] += e2[2]
+        x["m"] += 1
+        x["pairs"].add((e1[3], e2[3]))
+        if snr is not None:
+            x["snr"].append(snr)
+    out = []
+    for x in acc.values():
+        s = sorted(x["snr"])
+        out.append({"src": src, "band": x["band"], "a": [_r(x["a"][0] / x["m"], 2), _r(x["a"][1] / x["m"], 2)],
+                    "b": [_r(x["b"][0] / x["m"], 2), _r(x["b"][1] / x["m"], 2)], "n": len(x["pairs"]),
+                    "snr": float(s[len(s) // 2]) if s else None})
+    return sorted(out, key=lambda x: (x["band"], -x["n"], x["a"], x["b"]))
+
+
 # ---------- PSKReporter ----------
 
 def pskr_reports(xml: str, since: int | None = None, until: int | None = None) -> list[tuple]:
@@ -180,15 +223,18 @@ def dxc_reports(data: dict, since: datetime, until: datetime | None = None) -> l
 def fetch_rbn(client: httpx.Client, now: datetime) -> dict:
     r = client.get(RBN_URL, params={"maxAge": RBN_WINDOW_S, "modes": "CW", "include": "locations"})
     r.raise_for_status()
-    return {"time": _iso(now), "window_min": RBN_WINDOW_S // 60, "cells": build_cells(rbn_reports(r.json()), "rbn")}
+    reps = rbn_reports(r.json())
+    return {"time": _iso(now), "window_min": RBN_WINDOW_S // 60, "cells": build_cells(reps, "rbn"),
+            "links": build_links(reps, "rbn")}
 
 
 def fetch_dxc(client: httpx.Client, now: datetime) -> dict:
     r = client.get(DXC_URL, params={"limit": 200, "include": "locations"})
     r.raise_for_status()
     since = datetime.fromtimestamp(now.timestamp() - DXC_WINDOW_S, timezone.utc)
+    reps = dxc_reports(r.json(), since)
     return {"time": _iso(now), "window_min": DXC_WINDOW_S // 60,
-            "cells": build_cells(dxc_reports(r.json(), since), "dxc")}
+            "cells": build_cells(reps, "dxc"), "links": build_links(reps, "dxc")}
 
 
 def _iso(t: datetime) -> str:
@@ -199,17 +245,19 @@ def fetch_spots(client: httpx.Client | None = None, now: datetime | None = None)
     """RBN og DX-cluster for hele verden (PSKReporter hentes bare live per lokatorrute på serveren)."""
     client = client or httpx.Client(timeout=60, headers={"User-Agent": UA})
     now = now or datetime.now(timezone.utc)
-    sources, cells = {}, []
+    sources, cells, links = {}, [], []
     for name, fetch in (("rbn", fetch_rbn), ("dxc", fetch_dxc)):
         try:
             d = fetch(client, now)
         except Exception as e:  # noqa: BLE001 - de andre kildene kan fortsatt brukes
             print(f"Fikk ikke hentet {name}: {e}", file=sys.stderr)
             continue
-        sources[name] = {"time": d["time"], "window_min": d["window_min"], "cells": len(d["cells"])}
+        sources[name] = {"time": d["time"], "window_min": d["window_min"], "cells": len(d["cells"]),
+                         "links": len(d["links"])}
         cells += d["cells"]
+        links += d["links"]
     return {"time": _iso(now), "source": "Reverse Beacon Network og DX-cluster via HamQTH",
-            "sources": sources, "cells": cells}
+            "sources": sources, "cells": cells, "links": links, "link_srcs": sorted(sources)}
 
 
 def summary(data: dict) -> str:

@@ -96,3 +96,17 @@ jobs:
             if (!$p || !$r || !$d || !$p["cells"] || !$r["cells"]) exit(1);
             $m = M\merge_spots([$p, $r, $d]); $wn = M\wspr_nowcast(59.91, 10.75, $m["cells"]);
             echo json_encode($wn["dx"] ?? []), "\n";'
+      # Solvinden ved L1 fra NOAA (json/rtsw), i Python (timesjobben) og PHP (serveren), som skal gi det samme.
+      - name: Hent solvind fra NOAA
+        run: |
+          python - <<'PY'
+          from radiovaer import solarwind
+          sw = solarwind.fetch_solarwind()
+          print(sw)
+          assert sw and sw["samples"] >= 30, sw
+          PY
+      - name: Hent solvind fra PHP
+        working-directory: frontend/api/v1
+        run: |
+          php -r 'require "lib/solarwind.php"; use Radiovaer as M; [$sw, $src] = M\solarwind_latest(null, (float)time());
+            echo $src, " ", json_encode($sw), "\n"; if (!$sw || $src !== "live") exit(1);'

@@ -366,6 +366,31 @@
     var te = parseUtc(est.time);
     return function (t) { return Math.abs(t - te) <= KP_ESTIMATE_WINDOW_H * 3600e3 ? est.kp : kpAt(t); };
   }
+  // ---------- Tidlig stormvarsel fra solvinden ved L1 (som i model.py) ----------
+  var SW_L1_KM = 1.5e6, SW_RESPONSE_H = 0.5, SW_HOLD_H = 1, SW_TAU_H = 3, SW_MAX_AGE_H = 2;
+  var STORM_KP = [4.67, 5.67, 6.67, 7.67, 8.67];
+
+  function newellCoupling(v, by, bz) {
+    var th = Math.atan2(by, bz);
+    return Math.pow(v, 4 / 3) * Math.pow(Math.hypot(by, bz), 2 / 3) * Math.pow(Math.abs(Math.sin(th / 2)), 8 / 3);
+  }
+  function kpFromSolarwind(coupling, viscous) { return clamp(0.05 + 2.244e-4 * coupling + 2.844e-6 * viscous, 0, 9); }
+  function stormLevel(kp) { return STORM_KP.filter(function (k) { return kp >= k; }).length; }
+  function solarwindWeight(sw, t) {
+    var h = (t - parseUtc(sw.time)) / 3600e3, lead = sw.lead_min / 60 + SW_RESPONSE_H;
+    if (h <= 0) return 0;
+    if (h < lead) return h / lead;
+    if (h < lead + SW_HOLD_H) return 1;
+    return Math.exp(-(h - lead - SW_HOLD_H) / SW_TAU_H);
+  }
+  function kpWithSolarwind(kpAt, sw, now) {
+    if (!sw || sw.kp_pred == null || now - parseUtc(sw.time) > SW_MAX_AGE_H * 3600e3) return kpAt;
+    return function (t) {
+      var base = kpAt(t), w = solarwindWeight(sw, t);
+      if (w <= 0 || sw.kp_pred <= base) return base;
+      return Math.round((base + w * (sw.kp_pred - base)) * 100) / 100;
+    };
+  }
   function flareHaf(flux) { return 10 * Math.log10(flux) + 65; }
   function pcaCutoff(kp) { return 65 - 1.2 * kp; }
 
@@ -670,13 +695,15 @@
   function mergeSpots(sets) {
     sets = (sets || []).filter(function (s) { return s && s.cells && s.time; });
     if (!sets.length) return null;
-    var ts = sets.map(function (s) { return Date.parse(s.time); }), newest = Math.max.apply(null, ts), oldest = null, cells = [];
+    var ts = sets.map(function (s) { return Date.parse(s.time); }), newest = Math.max.apply(null, ts), oldest = null, cells = [], links = [], srcs = {};
     sets.forEach(function (s, i) {
       if (newest - ts[i] > WSPR_MAX_AGE_H * 3600e3) return;
       oldest = oldest == null ? ts[i] : Math.min(oldest, ts[i]);
       cells = cells.concat(s.cells);
+      links = links.concat(s.links || []);
+      (s.link_srcs || []).forEach(function (x) { srcs[x] = true; });
     });
-    return { time: new Date(oldest).toISOString().slice(0, 19) + "Z", cells: cells };
+    return { time: new Date(oldest).toISOString().slice(0, 19) + "Z", cells: cells, links: links, link_srcs: Object.keys(srcs).sort() };
   }
 
   function wsprTarget(model, obs) {
@@ -888,12 +915,60 @@
     };
   }
 
+  // ---------- Spotter mot målet (som target_spots i model.py) ----------
+  var TARGET_SPOT_FAR = [0.15, 500, 1500], TARGET_SPOT_OPEN_MIN = 1, TARGET_SILENT_SRCS = ["wspr"];
+
+  function targetSpotRadius(km) { return clamp(TARGET_SPOT_FAR[0] * km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2]); }
+
+  /* Spotpar mellom stedet og målet → {target: {bånd: {st, act, snr, obs, open, src}}} for applyWspr. */
+  function targetSpots(lat, lon, path, spots, station) {
+    if (!spots) return {};
+    if (path["class"] === "nvis") {
+      var near = wsprNowcast(lat, lon, spots.cells || []).nvis;
+      return near ? { target: near } : {};
+    }
+    var tlat = path.lat, tlon = path.lon, rt = targetSpotRadius(path.km), acc = {};
+    function slot(band) { return acc[band] = acc[band] || { st: 0, here: 0, there: 0, raw: 0, snr: 0, sw: 0, src: {} }; }
+    function sw(src) { return SPOT_WEIGHT[src] != null ? SPOT_WEIGHT[src] : 1; }
+    (spots.links || []).forEach(function (x) {
+      var ends = [[x.a, x.b], [x.b, x.a]];
+      for (var i = 0; i < 2; i++) {
+        var a = ends[i][0], b = ends[i][1];
+        var d1 = distanceKm(lat, lon, a[0], a[1]), d2 = distanceKm(tlat, tlon, b[0], b[1]);
+        if (d1 > WSPR_RADIUS_KM || d2 > rt) continue;
+        var src = x.src || "wspr", w = sw(src) / (1 + Math.pow(d1 / WSPR_SCALE_KM, 2)) / (1 + Math.pow(2 * d2 / rt, 2)), s = slot(x.band);
+        s.st += w * x.n; s.raw += x.n; s.src[src] = (s.src[src] || 0) + x.n;
+        if (x.snr != null) { s.sw += w * x.n; s.snr += w * x.n * x.snr; }
+        break;
+      }
+    });
+    var silent = (spots.link_srcs || []).filter(function (x) { return TARGET_SILENT_SRCS.indexOf(x) >= 0; });
+    (spots.cells || []).forEach(function (c) {
+      var src = c.src || "wspr";
+      if (silent.indexOf(src) < 0) return;
+      var act = sw(src) * (c.act || 0), d1 = distanceKm(lat, lon, c.lat, c.lon), d2 = distanceKm(tlat, tlon, c.lat, c.lon);
+      if (d1 <= WSPR_RADIUS_KM) slot(c.band).here += act / (1 + Math.pow(d1 / WSPR_SCALE_KM, 2));
+      if (d2 <= rt) slot(c.band).there += act / (1 + Math.pow(2 * d2 / rt, 2));
+    });
+    var out = {}, any = false;
+    Object.keys(acc).forEach(function (band) {
+      var a = acc[band], snr = a.sw > 0 ? a.snr / a.sw : null, act = Math.min(a.here, a.there), open = a.st >= TARGET_SPOT_OPEN_MIN, obs = null;
+      if (open) obs = snr == null ? null : Math.max(1, snrRate(snr + (station ? station.db : 0), station ? station.levels : null));
+      else if (a.raw === 0 && act >= WSPR_ACTIVE_MIN) obs = 0;
+      if (a.raw === 0 && obs == null) return;
+      out[band] = { st: round2(a.st), act: round2(act), snr: snr == null ? null : Math.round(snr * 10) / 10, obs: obs, open: open, src: a.src };
+      any = true;
+    });
+    return any ? { target: out } : {};
+  }
+
   var api = {
     BANDS: BANDS, PATHS: PATHS, sunCos: sunCos, geomagLat: geomagLat, ssnFromSfi: ssnFromSfi, sfiFromSsn: sfiFromSsn,
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
     nowcast: nowcast, nowcastPaths: nowcastPaths, correctionAt: correctionAt, profileSlot: profileSlot, M3000_REF: M3000_REF, distanceKm: distanceKm, destination: destination,
     VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath,
-    kpWithEstimate: kpWithEstimate, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esObserved: esObserved, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
+    kpWithEstimate: kpWithEstimate, kpWithSolarwind: kpWithSolarwind, solarwindWeight: solarwindWeight, newellCoupling: newellCoupling,
+    kpFromSolarwind: kpFromSolarwind, stormLevel: stormLevel, SW_L1_KM: SW_L1_KM, SW_RESPONSE_H: SW_RESPONSE_H, SW_MAX_AGE_H: SW_MAX_AGE_H, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esObserved: esObserved, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
     geomagLon: geomagLon, subsolarMlon: subsolarMlon, mlt: mlt, ovalA30: ovalA30, ovationAt: ovationAt,
     absorptionGeometry: absorptionGeometry, absorptionK: absorptionK, median: median, AZ8: AZ8,
     AURORA_KP0: AURORA_KP0, OVATION_MIN: OVATION_MIN, OVATION_DB: OVATION_DB, ABSORB_REPORT_K: ABSORB_REPORT_K,
@@ -902,7 +977,8 @@
     stationProfile: stationProfile, stationSteps: stationSteps, MODE_LEVELS: MODE_LEVELS, STATION_REF_W: STATION_REF_W, STATION_REF_DBI: STATION_REF_DBI,
     wsprNowcast: wsprNowcast, spotsNowcast: wsprNowcast, mergeSpots: mergeSpots, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM,
     bearing: bearing, targetPath: targetPath, targetCorners: targetCorners, voacapTarget: voacapTarget,
-    nowcastTarget: nowcastTarget, addTarget: addTarget, TARGET_NVIS_KM: TARGET_NVIS_KM
+    nowcastTarget: nowcastTarget, addTarget: addTarget, TARGET_NVIS_KM: TARGET_NVIS_KM,
+    targetSpots: targetSpots, targetSpotRadius: targetSpotRadius
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RadiovaerModel = api;
