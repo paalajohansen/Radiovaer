@@ -31,7 +31,10 @@ def base(tmp_path_factory):
     (data / "voacap").mkdir(parents=True)
     for lat in (55, 60):
         shutil.copy(FX / f"voacap_lat{lat}.json", data / "voacap" / f"lat{lat}.json")
-    (data / "voacap" / "meta.json").write_text(json.dumps({"lats": [55, 60], "ssn": 90, "generated_at": "x"}))
+    shutil.copytree(FX / "voacap_dir", data / "voacap" / "dir")
+    (data / "voacap" / "meta.json").write_text(json.dumps({
+        "lats": [55, 60], "lons": list(range(-180, 180, 10)), "ssn": 90, "generated_at": "x",
+        "targets": {"file": "dir/{lat}_{lon}.json"}}))
     now = datetime.now(timezone.utc)
     hour = now.replace(minute=0, second=0, microsecond=0)
     (data / "indices.json").write_text(json.dumps({
@@ -136,3 +139,65 @@ def test_angle_link_outside_bands_and_past(base):
     t = (datetime.now(timezone.utc) - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%MZ")
     link = get(base, f"angle.php?km=800&mhz=7.1&mode=cw&time={t}")["link"]
     assert link["band"] == "40m" and "rating" not in link and link["reason"]
+
+
+# ---------- Circuit reliability (lib/reliability.php) ----------
+
+def _rel(base, q, band="40m", to="41.9,12.5"):
+    fc = get(base, f"forecast.php?lat=59.91&lon=10.75&steps=8&step=30&to={to}" + q)
+    return [h["paths"]["target"]["bands"][band]["rel"] for h in fc["hours"]], fc
+
+
+def test_reliability_on_target_bands(base):
+    rels, fc = _rel(base, "")
+    for h in fc["hours"]:
+        pd = h["paths"]["target"]
+        assert "trace" not in pd and pd["snr_required"] == 15.0
+        for b in pd["bands"].values():
+            assert 1 <= b["rel"] <= 99
+        assert set(pd["snr"]) <= {"80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m"}
+    # Uten mål: ingen rel på avstandsklassene.
+    assert "rel" not in fc["hours"][0]["paths"]["eu"]["bands"]["40m"]
+
+
+def test_reliability_near_path_uses_snr(base):
+    _, fc = _rel(base, "&mode=ssb", "80m", "JO49hx")
+    assert fc["target"]["class"] == "nvis" and "80m" in fc["hours"][0]["paths"]["target"]["snr"]
+    assert "snr" not in fc["hours"][0]["paths"]["nvis"]
+
+
+@pytest.mark.parametrize("band,to", [("80m", "41.9,12.5"), ("40m", "41.9,12.5"), ("20m", "41.9,12.5"),
+                                     ("80m", "JO49hx"), ("40m", "JO49hx")])
+def test_reliability_grows_with_power_and_easier_mode(base, band, to):
+    low, _ = _rel(base, "&mode=cw&power=5&antenna=indoor", band, to)
+    mid, _ = _rel(base, "&mode=cw&power=100", band, to)
+    high, _ = _rel(base, "&mode=cw&power=1000&antenna=yagi3&to_antenna=yagi3", band, to)
+    assert all(a <= b <= c for a, b, c in zip(low, mid, high))
+    assert sum(low) < sum(high)
+    ssb, _ = _rel(base, "&mode=ssb&power=100", band, to)
+    ft8, _ = _rel(base, "&mode=ft8&power=100", band, to)
+    assert all(a <= b <= c for a, b, c in zip(ssb, mid, ft8))
+
+
+def test_reliability_moves_within_rating_step(base):
+    """50 W mot 100 W endrer ofte ikke ratingen, men skal kunne endre sjansen."""
+    a, fa = _rel(base, "&mode=ssb&power=100", "40m")
+    b, fb = _rel(base, "&mode=ssb&power=50", "40m")
+    ra = [h["paths"]["target"]["bands"]["40m"]["rating"] for h in fa["hours"]]
+    rb = [h["paths"]["target"]["bands"]["40m"]["rating"] for h in fb["hours"]]
+    same = [i for i in range(len(a)) if ra[i] == rb[i]]
+    assert same and any(b[i] < a[i] for i in same)
+    sa = fa["hours"][0]["paths"]["target"]["snr"]["40m"]
+    sb = fb["hours"][0]["paths"]["target"]["snr"]["40m"]
+    assert sa - sb == pytest.approx(3.0, abs=0.15)
+
+
+def test_angle_link_reliability(base):
+    q = "&mode=ssb&power=100&antenna=dipole&to_power=100&to_antenna=dipole"
+    out = get(base, "angle.php?locator=JO59jw&to=JO49hx&mhz=3.65" + q)
+    link = out["link"]
+    assert 1 <= link["reliability"] <= 99 and link["snr_required"] == 37.0 and link["snr"] is not None
+    lat, lon = out["from"]["lat"], out["from"]["lon"]
+    fc = get(base, f"forecast.php?lat={lat}&lon={lon}&steps=1&step=30&to=JO49hx" + q)
+    assert fc["hours"][0]["paths"]["target"]["bands"]["80m"]["rel"] == link["reliability"]
+    assert 1 <= get(base, "angle.php?km=800&mhz=7.1&link=1")["link"]["reliability"] <= 99

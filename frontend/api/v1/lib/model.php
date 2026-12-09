@@ -1367,13 +1367,20 @@ function es_seen_at(array $pt, float $t, float $f, array $cells): int
 /** Legger prognosen mot målet inn som paths.target i hvert steg (som add_target i model.py). */
 function add_target(array $hours, float $lat, float $lon, array $path, float $sfi, callable $kpAt, $correction = 1.0,
                     ?array $vtarget = null, ?float $voacapSfi = null, ?array $events = null, ?array $calibration = null,
-                    ?array $station = null): array
+                    ?array $station = null, bool $trace = false): array
 {
     if (!$hours) return $hours;
     if ($path['class'] === 'nvis') {
         foreach ($hours as &$h) {
             $nv = $h['paths']['nvis'];
             $h['paths']['target'] = ['muf' => $nv['muf'], 'luf' => $nv['luf'], 'bands' => $nv['bands']];
+            if ($trace && isset($nv['snr'])) {
+                // Se trace under; her fra forecast(..., trace: true) for nærstien.
+                $t = parse_time($h['time']);
+                $h['paths']['target']['trace'] = ['snr' => $nv['snr'],
+                    'offs' => calibration_offsets($calibration, $lat, $lon, $t, $kpAt($t))['nvis'] ?? [],
+                    'r0' => array_map(fn($x) => $x['rating'], $nv['bands'])];
+            }
             if (!empty($nv['absorb'])) {
                 $h['paths']['target']['absorb'] = ['k' => $nv['absorb']['k'][0], 'cause' => $nv['absorb']['cause']];
             }
@@ -1412,7 +1419,14 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
             $q = $best[0];
             $base = iono($q[0], $q[1], $t, $voacapSfi ?? $sfi, 0)['fof2'];
             $offs = calibration_offsets($calibration, $lat, $lon, $t, $kp)[$p['id']] ?? null;
-            $pd = voacap_path(voacap_hour($vtarget, $t), 0, $best[1] / $base, $pd, $offs, false, $station);
+            $pd = voacap_path(voacap_hour($vtarget, $t), 0, $best[1] / $base, $pd, $offs, $trace, $station);
+            if ($trace) {
+                // Bare i PHP-API-et: SNR fra VOACAP før kalibrering og ratingen før justeringene under,
+                // så lib/reliability.php kan regne sannsynligheten for QSO (fjernes før svaret sendes).
+                $pd['trace'] = ['snr' => $pd['snr'], 'offs' => $offs ?? [],
+                    'r0' => array_map(fn($x) => $x['rating'], $pd['bands'])];
+                unset($pd['snr']);
+            }
         } else {
             $pd = apply_station_simple($pd, $station);
         }

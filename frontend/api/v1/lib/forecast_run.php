@@ -14,6 +14,7 @@ require_once __DIR__ . '/ionosonde.php';
 require_once __DIR__ . '/solarwind.php';
 require_once __DIR__ . '/tec.php';
 require_once __DIR__ . '/confidence.php';
+require_once __DIR__ . '/reliability.php';
 
 /** Antennetyper som kan oppgis med antenna= i stedet for gain= (dBi, som i skjemaet «Din stasjon»). */
 const ANTENNA_PRESETS = [
@@ -176,7 +177,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
 
     // Kalibreringen mot WSPR over tid (lib/calib.php, regnes ut én gang i døgnet på serveren).
     $cal = read_json_file("$dataDir/calib/calibration.json");
-    $fc = forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin, $cal, false, $station);
+    $fc = forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin, $cal, $target !== null, $station);
 
     // Mål: prognose langs storsirkelen mot målet, med ionosonder der stien reflekteres og
     // VOACAP-tabellene for den retningen og avstanden.
@@ -192,7 +193,10 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
             }
             if (!in_array(null, $corners, true)) $vt = voacap_target($lat, $lon, $corners, $path['az'], $path['km']);
         }
-        $fc = add_target($fc, $lat, $lon, $path, $sfi, $kpAt, $tnc, $vt, $vsfi, $events, $cal, $station);
+        $fc = add_target($fc, $lat, $lon, $path, $sfi, $kpAt, $tnc, $vt, $vsfi, $events, $cal, $station, true);
+        // SNR fra VOACAP (trace) trengs bare for sjansen for QSO mot målet; ikke med i svaret.
+        foreach ($fc as &$fh) foreach (PATHS as $pp) unset($fh['paths'][$pp['id']]['snr']);
+        unset($fh);
         $tinfo = ['lat' => $target[0], 'lon' => $target[1], 'km' => $path['km'], 'az' => $path['az'], 'hops' => $path['hops'],
             'class' => $path['class'], 'points' => $path['points'], 'voacap' => $vt !== null, 'nowcast' => $tnc];
     }
@@ -233,6 +237,8 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     // Hvor sikker hver rating er ("p" og "p_open" i %), fra historikken i kalibreringen (lib/confidence.php)
     // og spottene nå. Uten historikk brukes modellens startverdier.
     $fc = apply_confidence($fc, $cal, $cobs, $spots ? parse_time($spots['time']) : null, $target ? $path['class'] : null);
+    // Mot et mål: sjansen for QSO i prosent ("rel") for stasjonene og modusen (lib/reliability.php).
+    if ($target) $fc = apply_reliability($fc, $station);
 
     return [
         'generated_at' => iso($now),
