@@ -237,6 +237,14 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
     <label id="stGainWrap" hidden>Gevinst (dBi)
       <input type="number" id="stGain" min="-20" max="20" step="0.5" inputmode="decimal">
     </label>
+    <label>Støy der du bor
+      <select id="stNoise">
+        <option value="">Boligstrøk (standard)</option>
+        <option value="city">By, sentrum eller næringsområde</option>
+        <option value="rural">Landlig</option>
+        <option value="quiet">Stille landlig, langt fra strømnett og hus</option>
+      </select>
+    </label>
     <button type="button" class="tclear" id="stReset" hidden>Tilbake til standard</button>
     <p class="src tinfo" id="stInfo"></p>
   </form>

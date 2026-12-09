@@ -12,6 +12,10 @@
  *   GET history.php?type=confidence[&from=…&to=…&band=…&path=…&lead=6]
  *       Prognoser gjort opp mot WSPR (lib/confidence.php): antall per døgn, avstand, bånd, ledetid
  *       (timer), Kp-klasse, varslet rating og målt rating. Grunnlaget for "p" i prognosen. Høyst 400 døgn.
+ *   GET history.php?type=reliability[&from=…&to=…&path=…&kind=open&lead_group=0]
+ *       Stemmer prosentene? (lib/verify.php): prognoser gjort opp per døgn, slag (open, exact, rel, open_raw,
+ *       exact_raw, relw0–relw100), avstand, ledetidsgruppe (0: 0–3 t, 1: 6–24 t) og 5 %-trinn, med antall,
+ *       treff og snittprosent. "summary" har pålitelighetsdiagram og Brier-score for utvalget. Høyst 400 døgn.
  */
 declare(strict_types=1);
 
@@ -196,6 +200,43 @@ switch ($type) {
         hout(['type' => 'confidence', 'from' => M\iso($from), 'to' => M\iso($to), 'rows' => $rows], $format,
             ['day', 'path', 'band', 'lead_h', 'kpc', 'r_pred', 'r_meas', 'n']);
 
+    case 'reliability':
+        $to = htime($_GET['to'] ?? null, $now);
+        $from = htime($_GET['from'] ?? null, $to - 14 * 86400);
+        if ($to - $from > 400 * 86400) hfail(400, 'Høyst 400 døgn per kall.');
+        M\conf_schema($db);
+        $rw = ['day_ts >= ?', 'day_ts < ?'];
+        $ra = [$from - $from % 86400, $to];
+        if (isset($_GET['path']) && $_GET['path'] !== '') { $rw[] = 'path = ?'; $ra[] = $_GET['path']; }
+        $kinds = array_merge(['open', 'open_raw', 'exact', 'exact_raw', 'rel'], array_map(fn($w) => "relw$w", M\VERIFY_REL_WEIGHTS));
+        $kind = $_GET['kind'] ?? 'open';
+        if (!in_array($kind, $kinds, true)) hfail(400, 'kind må være en av ' . implode(', ', $kinds) . '.');
+        $rw[] = 'kind = ?';
+        $ra[] = $kind;
+        if (isset($_GET['lead_group']) && $_GET['lead_group'] !== '') {
+            if (!in_array($_GET['lead_group'], ['0', '1'], true)) hfail(400, 'lead_group må være 0 eller 1.');
+            $rw[] = 'lg = ?';
+            $ra[] = (int)$_GET['lead_group'];
+        }
+        $st = $db->prepare('SELECT day_ts, kind, path, lg, bin, n, h, sp, sp2, sph FROM conf_prob WHERE '
+            . implode(' AND ', $rw) . ' ORDER BY day_ts, path, lg, bin');
+        $st->execute($ra);
+        $rows = [];
+        $bins = [];
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $n = (int)$r['n'];
+            $rows[] = ['day' => gmdate('Y-m-d', (int)$r['day_ts']), 'kind' => $r['kind'], 'path' => $r['path'],
+                'lead_group' => (int)$r['lg'], 'bin' => (int)$r['bin'] * M\VERIFY_BIN_PCT, 'n' => $n, 'hits' => (int)$r['h'],
+                'mean_p' => $n ? round((float)$r['sp'] / $n, 1) : null];
+            $b = $bins[(int)$r['bin']] ?? [0.0, 0.0, 0.0, 0.0, 0.0];
+            foreach (['n', 'h', 'sp', 'sp2', 'sph'] as $i => $c) $b[$i] += (float)$r[$c];
+            $bins[(int)$r['bin']] = $b;
+        }
+        ksort($bins);
+        hout(['type' => 'reliability', 'kind' => $kind, 'from' => M\iso($from), 'to' => M\iso($to),
+            'summary' => M\verify_summary($bins), 'rows' => $rows], $format,
+            ['day', 'kind', 'path', 'lead_group', 'bin', 'n', 'hits', 'mean_p']);
+
     default:
-        hfail(400, 'type må være obs, daily, hours, calibration eller confidence.');
+        hfail(400, 'type må være obs, daily, hours, calibration, confidence eller reliability.');
 }

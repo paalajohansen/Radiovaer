@@ -53,6 +53,9 @@ thead th { font-weight: 600; color: var(--muted); }
 tbody tr:last-child > * { border-bottom: 0; }
 .better { font-weight: 600; }
 details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.seg button { font: inherit; font-size: 0.85rem; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 </style>
 </head>
@@ -92,6 +95,23 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
     <h2>Etter hvor langt fram, siste 14 døgn</h2>
     <div class="scroll" id="leadTable"></div>
     <p class="muted">Prognosen lagres 0–24 timer før og gjøres opp mot WSPR når timen kommer. En sender som er hørt godt på båndet, men ikke på Europa- eller DX-avstand, teller som stengt der. Det samme gjelder nær-avstand når minst tre mottakere der lyttet på båndet uten å høre senderen. «Går når varslet åpent» er andelen der båndet faktisk gikk når prognosen sa svakt eller bedre. Det er dette sannsynlighetene i tabellen bygger på (<a href="modell.html#sikkerhet">slik regnes det</a>).</p>
+  </section>
+
+  <section class="panel" id="sikre">
+    <h2>Stemmer prosentene?</h2>
+    <p class="muted">Når prognosen sier 80 %, skal det slå til omtrent 8 av 10 ganger. Hver prognose som lagres, får prosentene nettsiden ville vist, med de samme WSPR-spottene, og gjøres opp når timen kommer. Prikkene viser hvor ofte det faktisk slo til for hvert trinn av prosenten (5 % brede). Ligger de på den stiplede linjen, stemmer prosentene.</p>
+    <div class="seg" id="kindSeg" role="group" aria-label="Hvilken prosent">
+      <button type="button" data-k="open" aria-pressed="true">Båndet går (p_open)</button>
+      <button type="button" data-k="exact" aria-pressed="false">Akkurat den ratingen (p)</button>
+      <button type="button" data-k="rel" aria-pressed="false">Sjanse for QSO (rel)</button>
+    </div>
+    <div class="tiles" id="relTiles"></div>
+    <div class="legend" id="relLegend"></div>
+    <div class="chart" id="relChart" style="max-width:400px"></div>
+    <div class="scroll" id="relTable"></div>
+    <p class="muted">Brier-score er snittet av (prosent − utfall)², der utfallet er 1 eller 0 (lavere er bedre). Brier skill score sammenligner med å alltid si den samme, gjennomsnittlige prosenten: over 0 betyr at prosentene skiller mellom gode og dårlige timer, 1 er perfekt. Avvik er snittavstanden i prosentpoeng mellom prosenten og hvor ofte det slo til. «Før justering» er prosentene fra tabellen over, før etterjusteringen som lærer av dette diagrammet (<a href="modell.html#prosentsjekk">slik virker den</a>).</p>
+    <details><summary>Vekten på historikken i sjansen for QSO</summary><div class="scroll" id="relWeights"></div>
+      <p class="muted">Sjansen for QSO blander hvor ofte båndet har gått (p_open) med et fysisk anslag fra SNR og MUF. Serveren prøver fem vekter på de samme prognosene og bruker den med lavest Brier-score.</p></details>
   </section>
 
   <section class="panel">
@@ -238,10 +258,101 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
       : '<p class="muted">Ingen data ennå.</p>';
   }
 
+  // ---------- Stemmer prosentene? (accuracy.json → reliability, lib/verify.php) ----------
+  var KIND_NAMES = { open: "båndet går", exact: "akkurat den ratingen", rel: "sjanse for QSO" };
+  function num(x, d) { return x == null ? "–" : x.toFixed(d).replace(".", ","); }
+
+  // Pålitelighetsdiagram: prosent ut (x) mot hvor ofte det slo til (y), med diagonalen der de stemmer.
+  function relChart(el, series) {
+    var H = 340, L = 44, T = 10, B = 34, S = H - T - B, W = L + S + 56;
+    var any = series.some(function (s) { return s.bins && s.bins.length; });
+    if (!any) { el.innerHTML = '<p class="muted">Ingen data ennå. Det tar et døgn før de første prognosene er gjort opp.</p>'; return; }
+    function x(v) { return L + S * v / 100; }
+    function y(v) { return T + S * (1 - v / 100); }
+    var s = '<svg viewBox="0 0 ' + W + " " + (S + T + B) + '" role="img" aria-label="Pålitelighetsdiagram">';
+    for (var g = 0; g <= 100; g += 20) {
+      s += '<line x1="' + L + '" x2="' + x(100) + '" y1="' + y(g) + '" y2="' + y(g) + '" stroke="var(--grid)" stroke-width="1"/>';
+      s += '<text x="' + (L - 6) + '" y="' + (y(g) + 4) + '" text-anchor="end">' + g + " %</text>";
+      s += '<text x="' + x(g) + '" y="' + (S + T + 16) + '" text-anchor="middle">' + g + " %</text>";
+    }
+    s += '<text x="' + x(50) + '" y="' + (S + T + 31) + '" text-anchor="middle">Prosent i prognosen</text>';
+    s += '<text x="' + (x(100) + 10) + '" y="' + (y(100) + 12) + '">Slo til</text>';
+    s += '<line x1="' + x(0) + '" y1="' + y(0) + '" x2="' + x(100) + '" y2="' + y(100) + '" stroke="var(--muted)" stroke-width="1" stroke-dasharray="4 4"/>';
+    var marks = [];
+    series.forEach(function (ser) {
+      var bins = (ser.bins || []).filter(function (b) { return b.n > 0; });
+      if (!bins.length) return;
+      var path = bins.map(function (b, i) { return (i ? "L" : "M") + x(b.p).toFixed(1) + " " + y(b.f).toFixed(1); }).join("");
+      s += '<path d="' + path + '" fill="none" stroke="' + ser.color + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
+      bins.forEach(function (b) {
+        var r = 4 + Math.min(4, Math.log10(b.n + 1) * 1.3);
+        s += '<circle cx="' + x(b.p) + '" cy="' + y(b.f) + '" r="' + r.toFixed(1) + '" fill="' + ser.color + '" stroke="var(--surface)" stroke-width="2"/>';
+        marks.push({ x: x(b.p), y: y(b.f), b: b, ser: ser });
+      });
+    });
+    s += '<rect x="0" y="0" width="' + W + '" height="' + (S + T + B) + '" fill="transparent"/></svg>';
+    el.innerHTML = s + '<div class="tip"></div>';
+    var svg = el.querySelector("svg"), tip = el.querySelector(".tip");
+    svg.addEventListener("pointermove", function (ev) {
+      var r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) * W / r.width, py = (ev.clientY - r.top) * W / r.width, best = null, bd = 1e9;
+      marks.forEach(function (m) { var d = (m.x - px) * (m.x - px) + (m.y - py) * (m.y - py); if (d < bd) { bd = d; best = m; } });
+      if (!best || bd > 40 * 40) { tip.style.display = "none"; return; }
+      tip.innerHTML = '<i style="background:' + best.ser.color + '"></i><b>' + esc(best.ser.name) + "</b><br>Prognosen sa " + num(best.b.p, 0) + " % · slo til " + num(best.b.f, 0) +
+        " %<br>" + best.b.n.toLocaleString("nb-NO") + " prognoser";
+      tip.style.display = "block";
+      var left = best.x / W * r.width + 12;
+      if (left + tip.offsetWidth > r.width) left = best.x / W * r.width - tip.offsetWidth - 12;
+      tip.style.left = left + "px"; tip.style.top = Math.max(0, best.y / W * r.width - 30) + "px";
+    });
+    svg.addEventListener("pointerleave", function () { tip.style.display = "none"; });
+  }
+
+  function renderReliability(rel, kind) {
+    var ks = (rel && rel.kinds) || {}, pub = ks[kind], raw = ks[kind + "_raw"];
+    var series = [];
+    if (raw) series.push({ name: "Før justering", color: "var(--s-raw)", bins: raw.all.bins });
+    if (pub) series.push({ name: "Slik den vises", color: "var(--s-cal)", bins: pub.all.bins });
+    $("relLegend").innerHTML = series.length > 1 ? series.map(function (x) { return '<span><i style="background:' + x.color + '"></i>' + esc(x.name) + "</span>"; }).join("") : "";
+    relChart($("relChart"), series);
+    var a = pub ? pub.all : null;
+    $("relTiles").innerHTML = a && a.n ?
+      tile("Prognoser gjort opp", a.n.toLocaleString("nb-NO"), "siste " + rel.days + " døgn, " + KIND_NAMES[kind]) +
+      tile("Snitt i prognosen", num(a.mean_p, 0) + " %", "slo til: " + num(a.observed, 0) + " %") +
+      tile("Avvik", num(a.cal_error, 1) + " poeng", raw && raw.all.n ? "før justering: " + num(raw.all.cal_error, 1) : "lavere er bedre") +
+      tile("Brier skill score", num(a.bss, 2), "Brier-score " + num(a.brier, 3) + (raw && raw.all.n ? " (før: " + num(raw.all.brier, 3) + ")" : "")) : "";
+    var rows = "";
+    function row(label, x, r) {
+      if (!x || !x.n) return "";
+      return "<tr><td>" + esc(label) + "</td><td>" + x.n.toLocaleString("nb-NO") + "</td><td>" + num(x.mean_p, 0) + " %</td><td>" + num(x.observed, 0) + " %</td><td>" +
+        num(x.cal_error, 1) + "</td><td>" + (r && r.n ? num(r.cal_error, 1) : "–") + "</td><td>" + num(x.brier, 3) + "</td><td>" + num(x.bss, 2) + "</td></tr>";
+    }
+    if (pub) {
+      Object.keys(NAMES).forEach(function (p) { rows += row(NAMES[p], pub.paths[p], raw && raw.paths[p]); });
+      (rel.lead_groups || []).forEach(function (g, i) { rows += row(g + " fram", pub.lead_groups[i], raw && raw.lead_groups[i]); });
+    }
+    $("relTable").innerHTML = rows ? "<table><thead><tr><th>Utvalg</th><th>Prognoser</th><th>Snitt prognose</th><th>Slo til</th><th>Avvik</th><th>Avvik før justering</th><th>Brier</th><th>Skill</th></tr></thead><tbody>" + rows + "</tbody></table>" : "";
+    var w = (rel && rel.rel_weights) || [];
+    $("relWeights").innerHTML = w.length ? "<table><thead><tr><th>Vekt på p_open</th><th>Prognoser</th><th>Brier</th><th>Skill</th></tr></thead><tbody>" +
+      w.map(function (x) { return "<tr><td>" + Math.round(x.weight * 100) + " %</td><td>" + (x.n || 0).toLocaleString("nb-NO") + "</td><td>" + num(x.brier, 4) + "</td><td>" + num(x.bss, 3) + "</td></tr>"; }).join("") +
+      "</tbody></table>" : '<p class="muted">Ingen data ennå.</p>';
+  }
+
+  function setupReliability(rel) {
+    var kind = "open";
+    Array.prototype.forEach.call(document.querySelectorAll("#kindSeg button"), function (btn) {
+      btn.addEventListener("click", function () {
+        kind = btn.getAttribute("data-k");
+        Array.prototype.forEach.call(document.querySelectorAll("#kindSeg button"), function (b) { b.setAttribute("aria-pressed", b === btn ? "true" : "false"); });
+        renderReliability(rel, kind);
+      });
+    });
+    renderReliability(rel, kind);
+  }
+
   fetch("data/calib/accuracy.json", { cache: "no-cache" }).then(function (r) {
     if (!r.ok) throw new Error("HTTP " + r.status);
     return r.json();
-  }).then(render).catch(function () {
+  }).then(function (a) { render(a); setupReliability(a.reliability); }).catch(function () {
     $("status").textContent = "Ingen data ennå. Loggingen starter når timesjobben på serveren er satt opp.";
   });
 })();

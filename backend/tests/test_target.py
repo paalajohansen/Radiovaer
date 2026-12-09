@@ -213,6 +213,8 @@ def _jobs():
     out.append({**next(j for j in out if j["name"] == "storm"), "name": "station_cw_beam",
                 "station": {"mode": "cw", "power": 400, "gain": 8}})
     out.append({**ny, "name": "station_ssb", "cal": cal, "station": {"mode": "ssb"}})
+    out.append({**ny, "name": "station_quiet", "station": {"mode": "cw", "power": 1000, "noise": "quiet"}})
+    out.append({**ny, "name": "station_city", "cal": cal, "station": {"noise": "city"}})
     next(j for j in out if j["name"] == "new_york")["cal"] = cal
     for j in out:
         j["lats"], j["lons"] = voacap.LATS, voacap.LONS
@@ -222,7 +224,7 @@ def _jobs():
 def python(job):
     start = datetime.fromisoformat(job["start"].replace("Z", "+00:00"))
     kp_at = lambda _t: job["kp"]  # noqa: E731
-    st = model.station_profile(job["station"].get("mode"), job["station"].get("power"), job["station"].get("gain")) if "station" in job else None
+    st = model.station_profile(job["station"].get("mode"), job["station"].get("power"), job["station"].get("gain"), job["station"].get("noise")) if "station" in job else None
     vc = model.voacap_at(job["lat"], job["lon"], job["rows"]) if "rows" in job else None
     fc = model.forecast(job["lat"], job["lon"], start, job["hours"], job["sfi"], kp_at, voacap=vc,
                         voacap_sfi=job.get("vsfi"), events=job.get("events"), step_minutes=job.get("step", 60), station=st)
@@ -243,7 +245,7 @@ def run_js(job):
 const m = require({json.dumps(str(MODEL_JS))});
 const job = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const kpAt = () => job.kp, start = Date.parse(job.start);
-const st = job.station ? m.stationProfile(job.station.mode, job.station.power, job.station.gain) : null;
+const st = job.station ? m.stationProfile(job.station.mode, job.station.power, job.station.gain, job.station.noise) : null;
 const vc = job.rows ? m.voacapAt(job.lat, job.lon, job.rows) : null;
 let fc = m.forecast(job.lat, job.lon, start, job.hours, job.sfi, kpAt, 1, vc, job.vsfi == null ? null : job.vsfi, job.events || null, [], job.step || 60, null, false, st);
 const path = m.targetPath(job.lat, job.lon, job.tlat, job.tlon);

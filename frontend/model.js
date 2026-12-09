@@ -311,28 +311,79 @@
 
   /* Din stasjon som justering, eller null for standardstasjonen. Forbindelsen er aldri bedre
      enn den svakeste retningen: mer enn 100 W hjelper motstasjonen, ikke deg. */
-  function stationProfile(mode, powerW, gainDbi) {
+  function stationProfile(mode, powerW, gainDbi, noise) {
     mode = mode ? String(mode).toLowerCase() : null;
     if (mode && !MODE_LEVELS[mode]) throw new Error("ukjent modus: " + mode);
-    if (!mode && powerW == null && gainDbi == null) return null;
+    noise = noiseValue(noise);
+    if (!mode && powerW == null && gainDbi == null && noise == null) return null;
     var p = powerW == null ? STATION_REF_W : clamp(+powerW, STATION_POWER[0], STATION_POWER[1]);
     var g = gainDbi == null ? STATION_REF_DBI : clamp(+gainDbi, STATION_GAIN[0], STATION_GAIN[1]);
     var tx = 10 * Math.log10(p / STATION_REF_W) + g - STATION_REF_DBI, rx = g - STATION_REF_DBI;
     return { mode: mode, power: round1(p), gain: round1(g), tx: round1(tx), rx: round1(rx), db: round1(Math.min(tx, rx)),
-      levels: (MODE_LEVELS[mode] || SNR_LEVELS).slice() };
+      levels: (MODE_LEVELS[mode] || SNR_LEVELS).slice(), noise: noise };
   }
-  function stationSteps(st) {
+  function stationSteps(st, db) {
     if (!st) return 0;
-    var m = st.db - (st.levels[1] - SNR_LEVELS[1]);
+    var m = (db == null ? st.db : db) - (st.levels[1] - SNR_LEVELS[1]);
     return clamp(roundAway(m / STATION_STEP_DB), -2, 2);
   }
+  function stationBandDb(st, band) {
+    if (!st) return 0;
+    return st.bands_db && st.bands_db[band] != null ? st.bands_db[band] : st.db;
+  }
   function applyStationSimple(pd, st) {
-    var s = stationSteps(st);
-    if (s) Object.keys(pd.bands).forEach(function (n) {
-      var b = pd.bands[n];
-      if (b.rating > 0) { var r = clamp(b.rating + s, 0, 3); pd.bands[n] = { rating: r, es: b.es && r > 0 }; }
+    if (!st) return pd;
+    Object.keys(pd.bands).forEach(function (n) {
+      var b = pd.bands[n], s = stationSteps(st, stationBandDb(st, n));
+      if (s && b.rating > 0) { var r = clamp(b.rating + s, 0, 3); pd.bands[n] = { rating: r, es: b.es && r > 0 }; }
     });
     return pd;
+  }
+
+  // ---------- Støy der du bor (ITU-R P.372, som i model.py) ----------
+  var NOISE_ENVS = { city: [76.8, 27.7], residential: [72.5, 27.7], rural: [67.2, 27.7], quiet: [53.6, 28.6] };
+  var NOISE_REF = "residential", NOISE_OFFSET = [-25, 25], GALACTIC = [52, 23];
+  var ATMOS_NIGHT = [95, 0.6, 6], ATMOS_DAY_DB = 28, ATMOS_SLOPE = [45, 30], NOISE_SUMMER_DAY = 171.5, YEAR_DAYS = 365.2422;
+  function noiseValue(noise) {
+    if (noise == null || noise === "") return null;
+    if (typeof noise === "string") {
+      var key = noise.trim().toLowerCase();
+      if (NOISE_ENVS[key]) return key;
+      var v = Number(key.replace(",", "."));
+      if (!isFinite(v)) throw new Error("ukjent støymiljø: " + noise);
+      noise = v;
+    }
+    return round1(clamp(+noise, NOISE_OFFSET[0], NOISE_OFFSET[1]));
+  }
+  function manmadeFa(noise, f) {
+    var cd = typeof noise === "string" ? NOISE_ENVS[noise] : [NOISE_ENVS[NOISE_REF][0] + (noise || 0), NOISE_ENVS[NOISE_REF][1]];
+    return cd[0] - cd[1] * Math.log10(f);
+  }
+  function atmosFa(lat, lon, t, f) {
+    var d = (t - J2000) / 864e5;
+    var summer = Math.cos(2 * Math.PI * (d - NOISE_SUMMER_DAY) / YEAR_DAYS) * (lat >= 0 ? 1 : -1), alat = Math.abs(lat);
+    var night = ATMOS_NIGHT[0] - ATMOS_NIGHT[1] * alat + ATMOS_NIGHT[2] * summer * Math.min(1, alat / 20);
+    var w = clamp((sunCos(lat, lon, t) + 0.1) / 0.3, 0, 1);
+    return night - ATMOS_DAY_DB * w - (ATMOS_SLOPE[0] + (ATMOS_SLOPE[1] - ATMOS_SLOPE[0]) * w) * Math.log10(f);
+  }
+  function noiseFa(noise, lat, lon, t, f) {
+    var parts = [manmadeFa(noise, f), atmosFa(lat, lon, t, f), GALACTIC[0] - GALACTIC[1] * Math.log10(f)];
+    return 10 * Math.log10(parts.reduce(function (a, x) { return a + Math.pow(10, x / 10); }, 0));
+  }
+  /* {bånd: dB} som mottaket blir bedre (+) eller dårligere (−) enn i boligstrøk. */
+  function noiseDelta(noise, lat, lon, t) {
+    var out = {};
+    BANDS.forEach(function (b) { out[b.name] = round1(noiseFa(NOISE_REF, lat, lon, t, b.mhz) - noiseFa(noise, lat, lon, t, b.mhz)); });
+    return out;
+  }
+  /* Stasjonen ved tidspunktet t, med støyen på mottakssiden per bånd (se station_at i model.py). */
+  function stationAt(st, lat, lon, t) {
+    if (!st || st.noise == null || st.noise === NOISE_REF) return st;
+    var nd = noiseDelta(st.noise, lat, lon, t), out = {}, bdb = {};
+    Object.keys(st).forEach(function (k) { out[k] = st[k]; });
+    Object.keys(nd).forEach(function (b) { bdb[b] = round1(Math.min(st.tx, st.rx + nd[b])); });
+    out.noise_db = nd; out.bands_db = bdb;
+    return out;
   }
 
   function mix(a, b, f) {
@@ -377,10 +428,10 @@
     var snr = order.map(function (k) { return vp.snr[hour][k]; });
     var peak = 0;
     snr.forEach(function (s, k) { if (s > snr[peak]) peak = k; });
-    var levels = station ? station.levels : SNR_LEVELS, gain = station ? station.db : 0;
+    var levels = station ? station.levels : SNR_LEVELS;
     var muf = vp.muf[hour] * ratio, good = levels[0], luf, bands = {};
     Object.keys(simple.bands).forEach(function (n) { bands[n] = simple.bands[n]; });
-    var cal = order.map(function (k) { var v = offsets && offsets[VOACAP_BANDS[k].name]; return (v == null ? 0 : v) + gain; });
+    var cal = order.map(function (k) { var v = offsets && offsets[VOACAP_BANDS[k].name]; return (v == null ? 0 : v) + stationBandDb(station, VOACAP_BANDS[k].name); });
     var raw = {};
     freqs.forEach(function (f, k) {
       var name = VOACAP_BANDS[order[k]].name;
@@ -553,7 +604,7 @@
       var t = start + i * step, ahead = i * step / 3600e3, kp = kpAt(t), raw = iono(lat, lon, t, sfi, kp), paths = {};
       var decay = Math.exp(-ahead / NOWCAST_TAU_H), sub = subsolarMlon(t), wOv = ovationWeight(ov, t);
       var decay = Math.exp(-ahead / NOWCAST_TAU_H), gl = grayline(lat, lon, t);
-      var offs = voacap ? calibrationOffsets(calibration, lat, lon, t, kp) : {};
+      var offs = voacap ? calibrationOffsets(calibration, lat, lon, t, kp) : {}, st = stationAt(station, lat, lon, t);
       PATHS.forEach(function (p) {
         var io = {}; Object.keys(raw).forEach(function (k) { io[k] = raw[k]; });
         io.fof2 = raw.fof2 * correctionAt(corr(p.id), ahead, t);
@@ -566,11 +617,11 @@
             if (!(p.id in anchor)) anchor[p.id] = clamp(fr.muf / (vp.muf[0] * ratio), ANCHOR_LIMITS[0], ANCHOR_LIMITS[1]);
             ratio *= Math.pow(anchor[p.id], decay);
           }
-          pd = voacapPath(vp, 0, ratio, pd, offs[p.id], trace, station);
+          pd = voacapPath(vp, 0, ratio, pd, offs[p.id], trace, st);
           if (p.id in anchor && decay >= ANCHOR_CLOSED_MIN) {
             BANDS.forEach(function (b) { if (b.mhz > pd.muf) pd.bands[b.name] = { rating: 0, es: false }; });
           }
-        } else pd = applyStationSimple(pd, station);
+        } else pd = applyStationSimple(pd, st);
         var ab = absorptionK(DLAYER_PASSES[p.id], geo[p.id], t, ahead, kp, ev, sub, wOv), kMed = median(ab.ks);
         if (gl && GRAYLINE_PATHS.indexOf(p.id) >= 0) pd = applyGrayline(pd, kMed >= ABSORB_REPORT_K);
         BANDS.forEach(function (b) {
@@ -590,10 +641,12 @@
         }
         paths[p.id] = pd;
       });
-      out.push({
+      var hour = {
         time: new Date(t).toISOString().replace(".000Z", "Z"),
         kp: kp, fof2: round2(raw.fof2 * correctionAt(corr("nvis"), ahead, t)), sun_cos: Math.round(raw.sunCos * 1000) / 1000, grayline: gl, paths: paths
-      });
+      };
+      if (st && st.noise_db) hour.noise_db = st.noise_db;
+      out.push(hour);
     }
     return out;
   }
@@ -851,6 +904,24 @@
     return out;
   }
   function pct(x) { return Math.floor(x * 100 + 0.5); }
+  /* Etterjustering av prosentene (som recal_pct i model.py): cal.recal.maps[slag][avstand][gruppe]
+     = [[prosent ut av modellen, prosent det faktisk ble], ...]. Gruppe 0 er de første 3 timene. */
+  var CONF_RECAL_NEAR_H = 3;
+  function recalPct(cal, kind, cls, ahead, x) {
+    var maps = cal && cal.recal && cal.recal.maps, g = maps && maps[kind] ? maps[kind][cls] : null;
+    var knots = g ? g[ahead <= CONF_RECAL_NEAR_H ? 0 : 1] : null, y, n;
+    if (!knots || !knots.length) return x;
+    n = knots.length;
+    if (x <= knots[0][0]) y = x + knots[0][1] - knots[0][0];
+    else if (x >= knots[n - 1][0]) y = x + knots[n - 1][1] - knots[n - 1][0];
+    else {
+      var i = 1;
+      while (knots[i][0] < x) i++;
+      var x0 = knots[i - 1][0], y0 = knots[i - 1][1], x1 = knots[i][0], y1 = knots[i][1];
+      y = x1 > x0 ? y0 + (y1 - y0) * (x - x0) / (x1 - x0) : y1;
+    }
+    return Math.floor(Math.min(99, Math.max(1, y)) + 0.5);
+  }
   /* Legger "p" (sannsynlighet i % for akkurat denne ratingen) og "p_open" (i % for at båndet går)
      på hvert bånd. obsMs er tiden for spottene i obs (wsprNowcast). Kjøres etter applyWspr. */
   function applyConfidence(hours, cal, obs, obsMs, targetClass) {
@@ -880,8 +951,11 @@
             var sd = peaked(o.obs != null ? o.obs : Math.max(1, r), CONF_SPOT_HIT);
             d = d.map(function (x, k) { return (1 - w) * x + w * sd[k]; });
           }
-          c.p = pct(d[r]);
-          c.p_open = pct(1 - d[0]);
+          // Til slutt etterjusteringen mot det som faktisk skjedde (tom tabell: uendret).
+          var open0 = pct(1 - d[0]), open = recalPct(cal, "open", cls, ahead, open0);
+          if (r === 0) c.p = open === open0 ? pct(d[0]) : 100 - open;
+          else c.p = Math.min(open, recalPct(cal, "exact", cls, ahead, pct(d[r])));
+          c.p_open = open;
         });
       });
     });
@@ -1025,12 +1099,13 @@
       var luf = p.lufBase + p.lufDay * absorption, bands = {};
       // Ekstra D-lagsdempning (nordlys, PCA, utbrudd) der strålen krysser D-laget.
       var ab = absorptionK(passes, dpts, t, ahead, kp, ev, subsolarMlon(t), ovationWeight(ov, t)), k = ab.ks[0];
+      var st = stationAt(station, lat, lon, t);
       BANDS.forEach(function (b) { bands[b.name] = { rating: rate(b.mhz, muf, luf), es: false }; });
       var pd = { muf: round2(muf), luf: round2(luf), bands: bands };
       if (vtarget) {
         var q = best[0], base = iono(q[0], q[1], t, voacapSfi == null ? sfi : voacapSfi, 0).fof2;
-        pd = voacapPath(voacapHour(vtarget, t), 0, best[1] / base, pd, calibrationOffsets(calibration, lat, lon, t, kp)[p.id], false, station);
-      } else pd = applyStationSimple(pd, station);
+        pd = voacapPath(voacapHour(vtarget, t), 0, best[1] / base, pd, calibrationOffsets(calibration, lat, lon, t, kp)[p.id], false, st);
+      } else pd = applyStationSimple(pd, st);
       var ends = targetGrayline(lat, lon, path.lat, path.lon, t);
       if (ends.length) { pd = applyGrayline(pd, k >= ABSORB_REPORT_K); pd.grayline_at = ends; }
       var mid = hopPts[0];
@@ -1125,12 +1200,12 @@
     AURORA_KP0: AURORA_KP0, OVATION_MIN: OVATION_MIN, OVATION_DB: OVATION_DB, ABSORB_REPORT_K: ABSORB_REPORT_K,
     sunElev: sunElev, grayline: grayline, GRAYLINE_MAX_MHZ: GRAYLINE_MAX_MHZ, GRAYLINE_PATHS: GRAYLINE_PATHS,
     calibrationCell: calibrationCell, calibrationOffsets: calibrationOffsets,
-    stationProfile: stationProfile, stationSteps: stationSteps, MODE_LEVELS: MODE_LEVELS, STATION_REF_W: STATION_REF_W, STATION_REF_DBI: STATION_REF_DBI,
+    stationProfile: stationProfile, stationSteps: stationSteps, stationAt: stationAt, noiseDelta: noiseDelta, noiseValue: noiseValue, NOISE_ENVS: NOISE_ENVS, MODE_LEVELS: MODE_LEVELS, STATION_REF_W: STATION_REF_W, STATION_REF_DBI: STATION_REF_DBI,
     wsprNowcast: wsprNowcast, spotsNowcast: wsprNowcast, mergeSpots: mergeSpots, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM,
     bearing: bearing, targetPath: targetPath, targetCorners: targetCorners, voacapTarget: voacapTarget,
     nowcastTarget: nowcastTarget, addTarget: addTarget, TARGET_NVIS_KM: TARGET_NVIS_KM,
     targetSpots: targetSpots, targetSpotRadius: targetSpotRadius,
-    CONF_LEADS: CONF_LEADS, confidencePrior: confidencePrior, confidenceDist: confidenceDist, applyConfidence: applyConfidence
+    CONF_LEADS: CONF_LEADS, confidencePrior: confidencePrior, confidenceDist: confidenceDist, applyConfidence: applyConfidence, recalPct: recalPct
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RadiovaerModel = api;

@@ -2,7 +2,7 @@
 /* Prognose for ett sted, regnet på serveren.
  *
  *   GET forecast.php?lat=59.91&lon=10.75[&steps=96&step=30][&to=FN31pr | &to=40.7,-74.0]
- *                   [&mode=ft8|cw|ssb][&power=W][&gain=dBi | &antenna=yagi3]
+ *                   [&mode=ft8|cw|ssb][&power=W][&gain=dBi | &antenna=yagi3][&noise=city|residential|rural|quiet|dB]
  *
  * step er minutter per steg (60 eller 30, standard 30) og steps antall steg (standard 48 timer).
  * to er et mål (lokator eller «lat,lon»); da får hvert steg også paths.target, prognosen
@@ -13,6 +13,9 @@
  * og svaret får station med justeringen (se station_profile i model.py). antenna kan brukes
  * i stedet for gain: dipole, endfed, indoor, mobile, short_vertical, vertical, hexbeam, yagi2,
  * yagi3, yagi5 (se ANTENNA_PRESETS i lib/forecast_run.php) eller et tall i dBi.
+ * noise er støymiljøet der du bor (ITU-R P.372): city, residential (standard), rural, quiet, eller
+ * menneskeskapt støy i dB over boligstrøk (−25–25). Da får hvert steg noise_db: hvor mange dB
+ * bedre (+) eller dårligere (−) mottaket er enn i boligstrøk per bånd, med atmosfærisk støy tatt med.
  *
  * Bruker de samme dataene som nettsiden (data/indices.json, ionosondes.json og
  * VOACAP-tabellene fra timesjobben), men faktiske spotter som er høyst 10 minutter

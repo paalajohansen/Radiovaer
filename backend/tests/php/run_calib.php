@@ -3,6 +3,7 @@
 declare(strict_types=1);
 require __DIR__ . '/../../../frontend/api/v1/lib/calib.php';
 use Radiovaer as M;
+putenv('RADIOVAER_NO_LIVE_WSPR=1'); // ingen nett i testene (verify_cells)
 
 $job = json_decode(stream_get_contents(STDIN), true);
 switch ($job['mode']) {
