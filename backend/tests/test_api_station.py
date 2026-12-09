@@ -1,0 +1,138 @@
+"""Din stasjon og motstasjonen i API-et: antenna/to_* i forecast.php og station/link i angle.php."""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+FX = Path(__file__).parent / "fixtures"
+
+pytestmark = pytest.mark.skipif(shutil.which("php") is None, reason="php er ikke installert")
+
+
+def _iso(t: datetime) -> str:
+    return t.isoformat().replace("+00:00", "Z")
+
+
+@pytest.fixture(scope="module")
+def base(tmp_path_factory):
+    site = tmp_path_factory.mktemp("site")
+    shutil.copytree(ROOT / "frontend" / "api", site / "api")
+    data = site / "data"
+    (data / "voacap").mkdir(parents=True)
+    for lat in (55, 60):
+        shutil.copy(FX / f"voacap_lat{lat}.json", data / "voacap" / f"lat{lat}.json")
+    (data / "voacap" / "meta.json").write_text(json.dumps({"lats": [55, 60], "ssn": 90, "generated_at": "x"}))
+    now = datetime.now(timezone.utc)
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    (data / "indices.json").write_text(json.dumps({
+        "sfi": 150.0, "kp_now": 2.33, "ssn": 120,
+        "kp_series": [{"time": _iso(hour + timedelta(hours=3 * k)), "kp": 2} for k in range(4)],
+        "xray": {"flux": 2e-6}, "protons": {"flux": 0.5}, "es": None}))
+    (data / "ionosondes.json").write_text(json.dumps({"stations": []}))
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    proc = subprocess.Popen(["php", "-S", f"127.0.0.1:{port}", "-t", str(site)],
+                            env={**os.environ, "RADIOVAER_NO_LIVE_WSPR": "1", "RADIOVAER_NO_CALIB_RUN": "1"},
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    url = f"http://127.0.0.1:{port}/api/v1/"
+    for _ in range(50):
+        try:
+            urllib.request.urlopen(url + "angle.php?km=500&mhz=7.1", timeout=10)
+            break
+        except OSError:
+            time.sleep(0.1)
+    yield url
+    proc.terminate()
+
+
+def get(base, q):
+    return json.loads(urllib.request.urlopen(base + q, timeout=30).read())
+
+
+def status(base, q):
+    try:
+        urllib.request.urlopen(base + q, timeout=30)
+        return 200
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+FC = "forecast.php?lat=59.91&lon=10.75&steps=4&step=30"
+
+
+def test_antenna_type_is_same_as_gain(base):
+    a = get(base, FC + "&mode=cw&power=10&antenna=yagi3")
+    b = get(base, FC + "&mode=cw&power=10&gain=7")
+    assert a["station"].pop("antenna") == "yagi3"
+    assert a["station"] == b["station"]
+    assert a["hours"] == b["hours"]
+    assert get(base, FC + "&antenna=5")["station"]["gain"] == 5.0
+
+
+def test_remote_default_changes_nothing(base):
+    a = get(base, FC + "&mode=ft8&power=10&gain=0")
+    b = get(base, FC + "&mode=ft8&power=10&gain=0&to_power=100&to_gain=2")
+    assert b["station"].pop("remote") == {"power": 100.0, "gain": 2.0}
+    assert a["station"] == b["station"] and a["hours"] == b["hours"]
+
+
+def test_remote_station_in_both_directions(base):
+    st = get(base, FC + "&power=10&gain=7&to_power=100&to_antenna=vertical")["station"]
+    # Du sender: 10 W (−10 dB) + 5 + (−2); du lytter: 100 W (0) + (−2) + 5.
+    assert (st["tx"], st["rx"], st["db"]) == (-7.0, 3.0, -7.0)
+    assert st["remote"] == {"power": 100.0, "gain": 0.0, "antenna": "vertical"}
+    # Bare motstasjonen oppgitt: din stasjon er standard.
+    st = get(base, FC + "&to_power=5")["station"]
+    assert st["power"] == 100.0 and st["rx"] == -13.0 and st["db"] == -13.0
+
+
+@pytest.mark.parametrize("bad", ["antenna=yagi3&gain=7", "antenna=rombe", "to_power=0", "to_gain=40",
+                                 "to_antenna=yagi3&to_gain=1", "mode=rtty"])
+def test_invalid_station_params(base, bad):
+    assert status(base, FC + "&" + bad) == 400
+    assert status(base, "angle.php?km=500&mhz=7.1&" + bad) == 400
+
+
+def test_angle_unchanged_without_station(base):
+    out = get(base, "angle.php?locator=JO59jw&to=JO49hx&mhz=3.65")
+    assert "link" not in out and "station" not in out and out["best"] is not None
+
+
+def test_angle_link_matches_forecast(base):
+    q = "&mode=ssb&power=10&antenna=dipole&to_power=100&to_antenna=yagi3"
+    out = get(base, "angle.php?locator=JO59jw&to=JO49hx&mhz=3.65" + q)
+    assert out["station"]["mode"] == "ssb" and out["station"]["remote"]["antenna"] == "yagi3"
+    link = out["link"]
+    assert link["band"] == "80m" and link["path"] in ("target",) and link["rating"] in (0, 1, 2, 3)
+    assert 0 <= link["p"] <= 100 and 0 <= link["p_open"] <= 100
+    lat, lon = out["from"]["lat"], out["from"]["lon"]
+    fc = get(base, f"forecast.php?lat={lat}&lon={lon}&steps=1&step=30&to=JO49hx" + q)
+    assert fc["hours"][0]["time"] == link["time"]
+    assert fc["hours"][0]["paths"]["target"]["bands"]["80m"]["rating"] == link["rating"]
+    assert fc["hours"][0]["paths"]["target"]["muf"] == link["muf"]
+
+
+def test_angle_link_later_time_and_distance_only(base):
+    t = (datetime.now(timezone.utc) + timedelta(hours=10)).strftime("%Y-%m-%dT%H:%MZ")
+    link = get(base, f"angle.php?km=800&mhz=7.1&link=1&time={t}")["link"]
+    assert link["band"] == "40m" and link["path"] == "eu"
+    lt = datetime.fromisoformat(link["time"].replace("Z", "+00:00"))
+    assert timedelta(0) <= datetime.fromisoformat(t.replace("Z", ":00+00:00")) - lt < timedelta(minutes=30)
+
+
+def test_angle_link_outside_bands_and_past(base):
+    assert get(base, "angle.php?km=800&mhz=12&link=1")["link"]["band"] is None
+    t = (datetime.now(timezone.utc) - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%MZ")
+    link = get(base, f"angle.php?km=800&mhz=7.1&mode=cw&time={t}")["link"]
+    assert link["band"] == "40m" and "rating" not in link and link["reason"]
