@@ -554,7 +554,7 @@ STATION_STEP_DB = 12.0
 
 
 def station_profile(mode: str | None = None, power_w: float | None = None,
-                    gain_dbi: float | None = None) -> dict | None:
+                    gain_dbi: float | None = None, noise: str | float | None = None) -> dict | None:
     """Din stasjon som justering av prognosen, eller None for standardstasjonen.
 
     Motstasjonen antas å være som i VOACAP-tabellene (100 W, 2 dBi), og en
@@ -562,37 +562,137 @@ def station_profile(mode: str | None = None, power_w: float | None = None,
     hjelper motstasjonen å høre deg, men du hører ikke dem bedre. Mindre effekt
     trekker ned. Antennegevinsten teller begge veier. Svarer med "tx" og "rx"
     (dB i hver retning), "db" (den svakeste) og "levels" for modusen.
+    `noise` er støymiljøet der du bor (se `noise_value`); det står i "noise" og
+    brukes time for time av `station_at`.
     """
     mode = (mode or "").lower() or None
     if mode is not None and mode not in MODE_LEVELS:
         raise ValueError(f"ukjent modus: {mode}")
-    if mode is None and power_w is None and gain_dbi is None:
+    noise = noise_value(noise)
+    if mode is None and power_w is None and gain_dbi is None and noise is None:
         return None
     p = STATION_REF_W if power_w is None else _clamp(float(power_w), *STATION_POWER)
     g = STATION_REF_DBI if gain_dbi is None else _clamp(float(gain_dbi), *STATION_GAIN)
     tx = 10 * math.log10(p / STATION_REF_W) + g - STATION_REF_DBI
     rx = g - STATION_REF_DBI
     return {"mode": mode, "power": round(p, 1), "gain": round(g, 1), "tx": round(tx, 1), "rx": round(rx, 1),
-            "db": round(min(tx, rx), 1), "levels": list(MODE_LEVELS.get(mode, SNR_LEVELS))}
+            "db": round(min(tx, rx), 1), "levels": list(MODE_LEVELS.get(mode, SNR_LEVELS)), "noise": noise}
 
 
-def station_steps(station: dict | None) -> int:
-    """Hvor mange trinn stasjonen flytter ratingen i den enkle modellen (−2 til 2)."""
+def station_steps(station: dict | None, db: float | None = None) -> int:
+    """Hvor mange trinn stasjonen flytter ratingen i den enkle modellen (−2 til 2).
+    `db` erstatter station["db"] (for ett bånd med støyen tatt med, se `station_at`)."""
     if not station:
         return 0
-    margin = station["db"] - (station["levels"][1] - SNR_LEVELS[1])
+    margin = (station["db"] if db is None else db) - (station["levels"][1] - SNR_LEVELS[1])
     return int(_clamp(_round_away(margin / STATION_STEP_DB), -2, 2))
+
+
+def station_band_db(station: dict | None, band: str) -> float:
+    """Stasjonsjusteringen i dB for ett bånd: med støyen hvis `station_at` har regnet den."""
+    if not station:
+        return 0.0
+    return station.get("bands_db", {}).get(band, station["db"])
 
 
 def apply_station_simple(pd: dict, station: dict | None) -> dict:
     """Flytter båndene som går i den enkle modellen med `station_steps`."""
-    s = station_steps(station)
-    if s:
-        for name, b in pd["bands"].items():
-            if b["rating"] > 0:
-                r = int(_clamp(b["rating"] + s, 0, 3))
-                pd["bands"][name] = {"rating": r, "es": b["es"] and r > 0}
+    if not station:
+        return pd
+    for name, b in pd["bands"].items():
+        s = station_steps(station, station_band_db(station, name))
+        if s and b["rating"] > 0:
+            r = int(_clamp(b["rating"] + s, 0, 3))
+            pd["bands"][name] = {"rating": r, "es": b["es"] and r > 0}
     return pd
+
+
+# ---------- Støy der du bor (ITU-R P.372) ----------
+
+# Støyen på mottakersiden er summen (i effekt) av menneskeskapt støy, atmosfærisk
+# støy fra tordenvær og galaktisk støy, som støyfaktor Fa i dB over kTb (−204 dBW/Hz).
+# VOACAP-tabellene er regnet for boligstrøk (−145 dBW/Hz ved 3 MHz) pluss VOACAPs
+# egen atmosfæriske og galaktiske støy. Et annet miljø flytter SNR-en med forskjellen
+# i total støy mot boligstrøk, regnet med en forenklet atmosfærisk støy (`atmos_fa`).
+# Der tordenværstøyen dominerer (tropene om natta, sommernetter på 160 og 80 m),
+# betyr det lite om du bor i by eller på landet.
+# Menneskeskapt støy, ITU-R P.372 tabell 1: Fa = c − d·log10(f MHz).
+NOISE_ENVS = {
+    "city": (76.8, 27.7),         # by, næringsområde
+    "residential": (72.5, 27.7),  # boligstrøk (som VOACAP-tabellene)
+    "rural": (67.2, 27.7),        # landlig
+    "quiet": (53.6, 28.6),        # stille landlig
+}
+NOISE_REF = "residential"
+NOISE_OFFSET = (-25.0, 25.0)  # eget nivå i dB over boligstrøk
+GALACTIC = (52.0, 23.0)
+# Atmosfærisk støy ved 1 MHz om natta: 95 dB ved ekvator, 0,6 dB lavere per breddegrad,
+# opptil 6 dB mer om sommeren og mindre om vinteren utenfor tropene; om dagen demper
+# D-laget den med 28 dB. Fra 1 MHz faller den med 45 dB per dekade om natta og 30 om dagen.
+# Grovt tilpasset kartene i ITU-R P.372 (Fam ved 1 MHz per årstid og 4-timersblokk).
+ATMOS_NIGHT = (95.0, 0.6, 6.0)
+ATMOS_DAY_DB = 28.0
+ATMOS_SLOPE = (45.0, 30.0)  # natt, dag
+NOISE_SUMMER_DAY = 171.5  # dager etter 1.1.2000 kl. 12 til sommersolverv
+YEAR_DAYS = 365.2422
+
+
+def noise_value(noise: str | float | None) -> str | float | None:
+    """Støymiljøet: en nøkkel i NOISE_ENVS, eller et tall (menneskeskapt støy i dB over
+    boligstrøk, −25 til 25). None er boligstrøk uten at noe er valgt."""
+    if noise is None or noise == "":
+        return None
+    if isinstance(noise, str):
+        key = noise.strip().lower()
+        if key in NOISE_ENVS:
+            return key
+        try:
+            noise = float(key.replace(",", "."))
+        except ValueError:
+            raise ValueError(f"ukjent støymiljø: {noise}") from None
+    return round(_clamp(float(noise), *NOISE_OFFSET), 1)
+
+
+def manmade_fa(noise: str | float | None, f: float) -> float:
+    if isinstance(noise, str):
+        c, d = NOISE_ENVS[noise]
+    else:
+        c, d = NOISE_ENVS[NOISE_REF][0] + (noise or 0.0), NOISE_ENVS[NOISE_REF][1]
+    return c - d * math.log10(f)
+
+
+def atmos_fa(lat: float, lon: float, t: datetime, f: float) -> float:
+    """Forenklet atmosfærisk støy (Fa i dB) ved frekvensen f MHz, sted og tid."""
+    d = (t - _J2000).total_seconds() / 86400
+    summer = math.cos(2 * math.pi * (d - NOISE_SUMMER_DAY) / YEAR_DAYS) * (1 if lat >= 0 else -1)
+    alat = abs(lat)
+    night = ATMOS_NIGHT[0] - ATMOS_NIGHT[1] * alat + ATMOS_NIGHT[2] * summer * min(1.0, alat / 20)
+    w = _clamp((sun_cos(lat, lon, t) + 0.1) / 0.3, 0, 1)
+    return night - ATMOS_DAY_DB * w - (ATMOS_SLOPE[0] + (ATMOS_SLOPE[1] - ATMOS_SLOPE[0]) * w) * math.log10(f)
+
+
+def noise_fa(noise: str | float | None, lat: float, lon: float, t: datetime, f: float) -> float:
+    """Total støy (Fa i dB over kTb) for støymiljøet."""
+    parts = (manmade_fa(noise, f), atmos_fa(lat, lon, t, f), GALACTIC[0] - GALACTIC[1] * math.log10(f))
+    return 10 * math.log10(sum(10 ** (x / 10) for x in parts))
+
+
+def noise_delta(noise: str | float | None, lat: float, lon: float, t: datetime) -> dict:
+    """{bånd: dB} som mottaket blir bedre (+) eller dårligere (−) enn i boligstrøk."""
+    out = {}
+    for b in BANDS:
+        out[b.name] = round(noise_fa(NOISE_REF, lat, lon, t, b.mhz) - noise_fa(noise, lat, lon, t, b.mhz), 1)
+    return out
+
+
+def station_at(station: dict | None, lat: float, lon: float, t: datetime) -> dict | None:
+    """Stasjonen ved tidspunktet `t`: med støymiljø får den "noise_db" ({bånd: dB} mot
+    boligstrøk) og "bands_db" ({bånd: den svakeste retningen med støyen på mottakssiden})."""
+    if not station or station.get("noise") in (None, NOISE_REF):
+        return station
+    nd = noise_delta(station["noise"], lat, lon, t)
+    return {**station, "noise_db": nd,
+            "bands_db": {b: round(min(station["tx"], station["rx"] + x), 1) for b, x in nd.items()}}
 
 
 def voacap_at(lat: float, lon: float, rows: list[dict]) -> dict:
@@ -671,9 +771,8 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
     muf = vp["muf"][hour] * ratio
     bands = dict(simple["bands"])
     offsets = offsets or {}
-    gain = station["db"] if station else 0.0
     levels = station["levels"] if station else SNR_LEVELS
-    cal = [offsets.get(VOACAP_BANDS[k].name, 0.0) + gain for k in order]
+    cal = [offsets.get(VOACAP_BANDS[k].name, 0.0) + station_band_db(station, VOACAP_BANDS[k].name) for k in order]
     raw = {}
     for k, f in enumerate(freqs):
         s = _snr_at(freqs, snr, max(freqs[peak], f / ratio)) if k > peak else snr[k]
@@ -908,7 +1007,8 @@ def forecast(
     "grayline" med fase og solhøyde, og avstandene listen over bånd som ble hevet.
     `calibration` er kalibreringen mot WSPR over tid (se `calibration_offsets`).
     Med `trace` får hver avstand også "snr": VOACAP-SNR per bånd før kalibreringen.
-    `station` er din stasjon fra `station_profile` (None er standardstasjonen).
+    `station` er din stasjon fra `station_profile` (None er standardstasjonen). Med
+    støymiljø regnes støyen for hvert steg (`station_at`), og steget får "noise_db".
     """
     start = start.astimezone(timezone.utc).replace(second=0, microsecond=0)
     start = start.replace(minute=start.minute - start.minute % step_minutes if step_minutes < 60 else 0)
@@ -927,6 +1027,7 @@ def forecast(
         decay = math.exp(-ahead / NOWCAST_TAU_H)
         gl = grayline(lat, lon, t)
         offs = calibration_offsets(calibration, lat, lon, t, kp) if voacap else {}
+        st = station_at(station, lat, lon, t)
         paths = {}
         for p in PATHS:
             c = correction[p.id] if isinstance(correction, dict) and p.id in correction else correction
@@ -945,13 +1046,13 @@ def forecast(
                         a = muf / (vp["muf"][0] * ratio)
                         anchor[p.id] = _clamp(a, *ANCHOR_LIMITS)
                     ratio *= anchor[p.id] ** decay
-                pd = voacap_path(vp, 0, ratio, pd, offs.get(p.id), trace, station)
+                pd = voacap_path(vp, 0, ratio, pd, offs.get(p.id), trace, st)
                 if p.id in anchor and decay >= ANCHOR_CLOSED_MIN:
                     for b in BANDS:
                         if b.mhz > pd["muf"]:
                             pd["bands"][b.name] = {"rating": 0, "es": False}
             else:
-                pd = apply_station_simple(pd, station)
+                pd = apply_station_simple(pd, st)
             # Ekstra D-lagsdempning langs banen; merkbar dempning tar også bort gråsoneløftet.
             ks, parts = absorption_k(DLAYER_PASSES[p.id], geo[p.id], t, ahead, kp, ev, sub, w_ov)
             k = _median(ks)
@@ -971,7 +1072,7 @@ def forecast(
                 pd["absorb"] = {"k": [round(x) for x in ks],
                                 "cause": [c for c in ABSORB_CAUSES if parts[c] >= 0.3 * peak]}
             paths[p.id] = pd
-        out.append({
+        hour = {
             "time": t.isoformat().replace("+00:00", "Z"),
             "kp": kp,
             "fof2": round(raw.fof2 * correction_at(correction["nvis"] if isinstance(correction, dict) and "nvis" in correction
@@ -979,7 +1080,10 @@ def forecast(
             "sun_cos": round(raw.sun_cos, 3),
             "grayline": gl,
             "paths": paths,
-        })
+        }
+        if st and "noise_db" in st:
+            hour["noise_db"] = st["noise_db"]
+        out.append(hour)
     return out
 
 
@@ -1535,15 +1639,16 @@ def add_target(
         # Ekstra D-lagsdempning (nordlys, PCA, utbrudd) der strålen krysser D-laget.
         ks, parts = absorption_k(passes, dpts, t, ahead, kp, ev, subsolar_mlon(t), ovation_weight(ov, t))
         k = ks[0]
+        st = station_at(station, lat, lon, t)
         bands = {b.name: {"rating": rate(b.mhz, muf, luf), "es": False} for b in BANDS}
         pd = {"muf": round(muf, 2), "luf": round(luf, 2), "bands": bands}
         if vtarget:
             q = best[0]
             base = iono(q[0], q[1], t, sfi if voacap_sfi is None else voacap_sfi, 0).fof2
             offs = calibration_offsets(calibration, lat, lon, t, kp).get(p.id)
-            pd = voacap_path(voacap_hour(vtarget, t), 0, best[1] / base, pd, offs, station=station)
+            pd = voacap_path(voacap_hour(vtarget, t), 0, best[1] / base, pd, offs, station=st)
         else:
-            pd = apply_station_simple(pd, station)
+            pd = apply_station_simple(pd, st)
         ends = target_grayline(lat, lon, path["lat"], path["lon"], t)
         if ends:
             pd = apply_grayline(pd, k >= ABSORB_REPORT_K)

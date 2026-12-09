@@ -38,7 +38,7 @@ def python(job: dict) -> dict:
         nc = model.nowcast_paths(job["lat"], job["lon"], start, job["stations"], job["sfi"], kp_at, tec)
         corr = nc if job.get("full") else {k: v["factor"] for k, v in nc.items()}
         out["nc"] = nc
-    st = model.station_profile(job["station"].get("mode"), job["station"].get("power"), job["station"].get("gain")) if "station" in job else None
+    st = model.station_profile(job["station"].get("mode"), job["station"].get("power"), job["station"].get("gain"), job["station"].get("noise")) if "station" in job else None
     vc = model.voacap_at(job["lat"], job["lon"], job["rows"]) if "rows" in job else None
     fc = model.forecast(job["lat"], job["lon"], start, job["hours"], job["sfi"], kp_at, correction=corr,
                         voacap=vc, voacap_sfi=job.get("vsfi"), events=job.get("events"),

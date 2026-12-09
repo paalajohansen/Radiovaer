@@ -96,7 +96,8 @@ def test_spot_obs_uses_station():
 
 
 STATIONS = [{"mode": "ft8", "power": 5, "gain": -6}, {"mode": "cw", "power": 400, "gain": 8},
-            {"mode": "ssb", "power": 100, "gain": 2}, {"power": 50}]
+            {"mode": "ssb", "power": 100, "gain": 2}, {"power": 50},
+            {"mode": "cw", "power": 1000, "gain": 5, "noise": "quiet"}, {"noise": "city"}, {"power": 400, "noise": -8}]
 
 
 @pytest.mark.skipif(shutil.which("php") is None, reason="php er ikke installert")
@@ -115,7 +116,7 @@ def test_js_matches_python(station):
     script = f"""
 const m = require({json.dumps(str(MODEL_JS))});
 const job = JSON.parse(require("fs").readFileSync(0, "utf8"));
-const st = m.stationProfile(job.station.mode, job.station.power, job.station.gain);
+const st = m.stationProfile(job.station.mode, job.station.power, job.station.gain, job.station.noise);
 const vc = m.voacapAt(job.lat, job.lon, job.rows);
 const out = {{ st: st, simple: m.forecast(job.lat, job.lon, Date.parse(job.start), job.hours, job.sfi, () => job.kp,
   1, null, null, null, [], 30, null, false, st) }};
@@ -127,7 +128,7 @@ process.stdout.write(JSON.stringify(out));
     js = json.loads(subprocess.run(["node", "-e", script], input=json.dumps(job), capture_output=True, text=True,
                                    check=True).stdout)
     s = job["station"]
-    st = model.station_profile(s.get("mode"), s.get("power"), s.get("gain"))
+    st = model.station_profile(s.get("mode"), s.get("power"), s.get("gain"), s.get("noise"))
     assert js["st"] == json.loads(json.dumps(st))
     start = datetime.fromisoformat(job["start"].replace("Z", "+00:00"))
     simple = model.forecast(job["lat"], job["lon"], start, 12, 150, lambda _t: 2, step_minutes=30, station=st)
@@ -142,3 +143,62 @@ process.stdout.write(JSON.stringify(out));
             for pid in a["paths"]:
                 assert a["paths"][pid]["bands"] == b["paths"][pid]["bands"], (a["time"], pid)
                 assert abs(a["paths"][pid]["luf"] - b["paths"][pid]["luf"]) < 0.02
+
+
+# ---------- Støymiljø (ITU-R P.372) ----------
+
+WINTER_NIGHT = datetime(2026, 1, 15, 23, tzinfo=timezone.utc)
+SUMMER_NIGHT = datetime(2026, 7, 15, 23, tzinfo=timezone.utc)
+
+
+def test_noise_value():
+    assert model.noise_value(None) is None and model.noise_value("") is None
+    assert model.noise_value("City") == "city" and model.noise_value("-6,5") == -6.5
+    assert model.noise_value(99) == 25.0
+    with pytest.raises(ValueError):
+        model.noise_value("storby")
+
+
+def test_noise_delta_against_residential():
+    assert all(x == 0 for x in model.noise_delta("residential", 60, 10, WINTER_NIGHT).values())
+    city = model.noise_delta("city", 60, 10, WINTER_NIGHT)
+    assert all(-4.4 <= x <= -4.0 for x in city.values())
+    # Som tallet: +6 dB over boligstrøk er 6 dB dårligere når menneskeskapt støy dominerer.
+    assert -6.1 <= model.noise_delta(6, 60, 10, WINTER_NIGHT)["20m"] <= -5.5
+    quiet = model.noise_delta("quiet", 60, 10, WINTER_NIGHT)
+    assert quiet["80m"] > 13
+
+
+def test_atmospheric_noise_limits_quiet_qth():
+    # Sommernatt gir mer tordenværstøy enn vinternatt, mest på de lave båndene.
+    w, s = (model.noise_delta("quiet", 60, 10, t) for t in (WINTER_NIGHT, SUMMER_NIGHT))
+    assert s["160m"] < w["160m"] - 2
+    assert s["160m"] < s["40m"]
+    # I tropene om natta dominerer den atmosfæriske støyen: by eller land betyr lite på 80 m.
+    trop = datetime(2026, 1, 15, 3, tzinfo=timezone.utc)
+    assert abs(model.noise_delta("city", -10, -50, trop)["80m"]) < 1.5
+    assert model.noise_delta("quiet", -10, -50, trop)["80m"] < 2
+
+
+def test_station_at_takes_weakest_direction():
+    st = model.station_profile(None, None, None, "quiet")
+    assert st["noise"] == "quiet" and st["db"] == 0.0
+    at = model.station_at(st, 60, 10, WINTER_NIGHT)
+    # 100 W: du hører bedre, men motstasjonen hører deg ikke bedre.
+    assert all(x == 0.0 for x in at["bands_db"].values())
+    big = model.station_at(model.station_profile(None, 1000, None, "quiet"), 60, 10, WINTER_NIGHT)
+    assert big["bands_db"]["80m"] == 10.0
+    city = model.station_at(model.station_profile(None, None, None, "city"), 60, 10, WINTER_NIGHT)
+    assert city["bands_db"]["80m"] == city["noise_db"]["80m"] < -4
+    assert model.station_at(model.station_profile("ft8", None, None, "residential"), 60, 10, WINTER_NIGHT).get("bands_db") is None
+
+
+def test_noisy_qth_lowers_forecast():
+    vc = model.voacap_at(*OSLO, rows())
+    def fc(st):
+        return ratings(model.forecast(*OSLO, START, 12, 150, lambda _t: 2, voacap=vc, voacap_sfi=140, station=st))
+    ref, noisy = fc(None), fc(model.station_profile(None, None, None, 15))
+    assert noisy <= ref and noisy < ref
+    hours = model.forecast(*OSLO, START, 2, 150, lambda _t: 2, voacap=vc, voacap_sfi=140,
+                           station=model.station_profile(None, None, None, "city"))
+    assert "noise_db" in hours[0] and "noise_db" not in model.forecast(*OSLO, START, 1, 150, lambda _t: 2)[0]

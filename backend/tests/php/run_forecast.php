@@ -19,7 +19,7 @@ if (isset($job['stations'])) {
 }
 $st = isset($job['station']) ? M\station_profile($job['station']['mode'] ?? null,
     isset($job['station']['power']) ? (float)$job['station']['power'] : null,
-    isset($job['station']['gain']) ? (float)$job['station']['gain'] : null) : null;
+    isset($job['station']['gain']) ? (float)$job['station']['gain'] : null, $job['station']['noise'] ?? null) : null;
 $vc = isset($job['rows']) ? M\voacap_at($job['lat'], $job['lon'], $job['rows']) : null;
 $fc = M\forecast($job['lat'], $job['lon'], $start, (int)$job['hours'], (float)$job['sfi'], $kpAt, $corr, $vc,
     isset($job['vsfi']) ? (float)$job['vsfi'] : null, $job['events'] ?? null, $measured, (int)($job['step'] ?? 60),
