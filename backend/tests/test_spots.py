@@ -38,6 +38,14 @@ def all_cells() -> dict:
     }
 
 
+def all_links() -> dict:
+    return {
+        "pskr": spots.build_links(spots.pskr_reports(xml()), "pskr"),
+        "rbn": spots.build_links(spots.rbn_reports(rbn()), "rbn"),
+        "dxc": spots.build_links(spots.dxc_reports(dxc(), NOW - timedelta(hours=1)), "dxc"),
+    }
+
+
 def test_locator_and_band():
     assert spots.locator_latlon("JO59") == (59.5, 11.0)
     lat, lon = spots.locator_latlon("jo59jw")
@@ -105,7 +113,11 @@ def test_merge_spots():
     b = {"time": "2026-12-08T20:05:00Z", "cells": [2, 3]}
     old = {"time": "2026-12-08T17:00:00Z", "cells": [9]}
     m = model.merge_spots([a, None, b, old])
-    assert m == {"time": "2026-12-08T20:00:00Z", "cells": [1, 2, 3]}
+    assert m == {"time": "2026-12-08T20:00:00Z", "cells": [1, 2, 3], "links": [], "link_srcs": []}
+    a["links"], a["link_srcs"] = [{"n": 1}], ["rbn"]
+    b["links"], b["link_srcs"] = [], ["wspr", "rbn"]
+    m = model.merge_spots([a, b])
+    assert m["links"] == [{"n": 1}] and m["link_srcs"] == ["rbn", "wspr"]
     assert model.merge_spots([None]) is None
 
 
@@ -139,6 +151,7 @@ def test_php_matches_python():
     php = json.loads(res.stdout)
     for k in ("pskr", "rbn", "dxc"):
         assert php[k] == c[k], k
+    assert php["links"] == all_links(), "links"
     assert php["square"] == "JO59"
     assert php["url"] == spots.pskr_url("JO59")
     merged = model.merge_spots(sets)
@@ -254,10 +267,14 @@ J, true);
 $x = file_get_contents('backend/tests/fixtures/pskr_jo59.xml');
 $r = json_decode(file_get_contents('backend/tests/fixtures/hamqth_rbn.json'), true);
 echo json_encode(['pskr' => M\\build_cells(M\\pskr_reports($x), 'pskr', $st),
-  'rbn' => M\\build_cells(M\\rbn_reports($r), 'rbn', $st)], JSON_PRESERVE_ZERO_FRACTION);
+  'rbn' => M\\build_cells(M\\rbn_reports($r), 'rbn', $st),
+  'links' => M\\build_links(M\\normalize_reports(M\\rbn_reports($r), 'rbn', $st), 'rbn')], JSON_PRESERVE_ZERO_FRACTION);
 """
     root = Path(__file__).resolve().parents[2]
     res = subprocess.run(["php"], input=code % json.dumps(st), capture_output=True, text=True, check=True, cwd=root)
     out = json.loads(res.stdout)
     assert out["pskr"] == spots.build_cells(spots.pskr_reports(xml()), "pskr", st)
     assert out["rbn"] == spots.build_cells(spots.rbn_reports(rbn()), "rbn", st)
+    reps = spots.rbn_reports(rbn())
+    links = spots.build_links(spots.normalize_reports(reps, "rbn", st), "rbn")
+    assert out["links"] == links and links != spots.build_links(reps, "rbn")

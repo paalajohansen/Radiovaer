@@ -105,7 +105,8 @@ class Inputs:
         self.cal = cal if cal and cal.get("snr") else None
         ix = self.indices
         self.sfi = ix["sfi"]
-        self.kp_at = kp_function(ix)
+        # Solvinden ved L1 hever Kp de nærmeste timene når en storm er på vei.
+        self.kp_at = model.kp_with_solarwind(kp_function(ix), ix.get("solar_wind"), now)
         self.events = {"xray": (ix.get("xray") or {}).get("flux"), "protons": (ix.get("protons") or {}).get("flux")}
         if (ix.get("es") or {}).get("cells"):
             self.events["es"] = ix["es"]["cells"]
@@ -224,6 +225,7 @@ def spaceweather_doc(inp: Inputs) -> dict:
         "ovation": {"time": inp.ovation["time"], "observed": inp.ovation.get("observed"),
                     "north_max": max(max(r) for r in inp.ovation["north"]),
                     "south_max": max(max(r) for r in inp.ovation["south"])} if inp.ovation else None,
+        "solar_wind": ix.get("solar_wind"),
     }
 
 

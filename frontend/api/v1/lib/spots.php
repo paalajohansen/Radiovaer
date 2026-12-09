@@ -89,6 +89,17 @@ function normalize_snr(?array $stations, string $src, string $band, string $tx, 
     return [rnd($snr - ($ot ?? 0.0) - ($or ?? 0.0), 1), $ot !== null || $or !== null];
 }
 
+/** Rapportene med normalisert SNR (som normalize_reports i spots.py), til build_links. */
+function normalize_reports(array $reports, string $src, ?array $stations): array
+{
+    if ($stations === null) return $reports;
+    foreach ($reports as &$r) {
+        if ($r[7] !== null) $r[7] = normalize_snr($stations, $src, $r[0], $r[3], $r[6], (float)$r[7])[0];
+    }
+    unset($r);
+    return $reports;
+}
+
 /** Som build_cells i spots.py. Rapport: [bånd, lat1, lon1, kall1, lat2, lon2, kall2, dB-Hz eller null].
  * Med $stations (stations.json) normaliseres SNR, og cellen får "nrm": rapporter der minst én stasjon var kjent. */
 function build_cells(array $reports, string $src, ?array $stations = null): array
@@ -124,6 +135,38 @@ function build_cells(array $reports, string $src, ?array $stations = null): arra
         $out[] = $cell;
     }
     usort($out, fn($a, $b) => [$a['band'], -$a['act'], $a['lat'], $a['lon']] <=> [$b['band'], -$b['act'], $b['lat'], $b['lon']]);
+    return $out;
+}
+
+const LINK_MIN_KM = 400.0;
+
+/** Som build_links i spots.py: spotpar mellom to celler, til prognosen mot et valgt mål. */
+function build_links(array $reports, string $src): array
+{
+    $acc = [];
+    foreach ($reports as [$band, $la1, $lo1, $k1, $la2, $lo2, $k2, $snr]) {
+        if (distance_km($la1, $lo1, $la2, $lo2) < LINK_MIN_KM) continue;
+        $e1 = [[(int)floor($la1 / SPOTS_CELL_DEG[0]), (int)floor($lo1 / SPOTS_CELL_DEG[1])], $la1, $lo1, $k1];
+        $e2 = [[(int)floor($la2 / SPOTS_CELL_DEG[0]), (int)floor($lo2 / SPOTS_CELL_DEG[1])], $la2, $lo2, $k2];
+        if ($e2[0] < $e1[0]) [$e1, $e2] = [$e2, $e1];
+        $key = $band . '|' . implode(',', $e1[0]) . '|' . implode(',', $e2[0]);
+        $x = $acc[$key] ?? ['band' => $band, 'a' => [0.0, 0.0], 'b' => [0.0, 0.0], 'm' => 0, 'pairs' => [], 'snr' => []];
+        $x['a'][0] += $e1[1]; $x['a'][1] += $e1[2];
+        $x['b'][0] += $e2[1]; $x['b'][1] += $e2[2];
+        $x['m']++;
+        $x['pairs'][$e1[3] . "\0" . $e2[3]] = true;
+        if ($snr !== null) $x['snr'][] = $snr;
+        $acc[$key] = $x;
+    }
+    $out = [];
+    foreach ($acc as $x) {
+        $s = $x['snr']; sort($s);
+        $out[] = ['src' => $src, 'band' => $x['band'],
+            'a' => [rnd($x['a'][0] / $x['m'], 2), rnd($x['a'][1] / $x['m'], 2)],
+            'b' => [rnd($x['b'][0] / $x['m'], 2), rnd($x['b'][1] / $x['m'], 2)],
+            'n' => count($x['pairs']), 'snr' => $s ? (float)$s[intdiv(count($s), 2)] : null];
+    }
+    usort($out, fn($p, $q) => [$p['band'], -$p['n'], $p['a'], $p['b']] <=> [$q['band'], -$q['n'], $q['a'], $q['b']]);
     return $out;
 }
 
@@ -235,29 +278,32 @@ function pskr_fetch(string $square, int $now, ?array $stations = null): ?array
 {
     $xml = http_get(pskr_url($square), 25);
     if ($xml === null || strpos($xml, '<receptionReports') === false) return null;
+    $reps = pskr_reports($xml);
     return ['time' => iso($now), 'square' => $square, 'window_min' => PSKR_WINDOW_S / 60,
-        'cells' => build_cells(pskr_reports($xml), 'pskr', $stations)];
+        'cells' => build_cells($reps, 'pskr', $stations), 'links' => build_links(normalize_reports($reps, 'pskr', $stations), 'pskr')];
 }
 
 function rbn_fetch(int $now, ?array $stations = null): ?array
 {
     $d = json_get(RBN_URL . '?maxAge=' . RBN_WINDOW_S . '&modes=CW&include=locations');
     if (!$d || !isset($d['spots'])) return null;
-    return ['time' => iso($now), 'window_min' => RBN_WINDOW_S / 60,
-        'cells' => build_cells(rbn_reports($d), 'rbn', $stations)];
+    $reps = rbn_reports($d);
+    return ['time' => iso($now), 'window_min' => RBN_WINDOW_S / 60, 'cells' => build_cells($reps, 'rbn', $stations),
+        'links' => build_links(normalize_reports($reps, 'rbn', $stations), 'rbn')];
 }
 
 function dxc_fetch(int $now): ?array
 {
     $d = json_get(DXC_URL . '?limit=200&include=locations');
     if (!$d || !isset($d['spots'])) return null;
+    $reps = dxc_reports($d, $now - DXC_WINDOW_S);
     return ['time' => iso($now), 'window_min' => DXC_WINDOW_S / 60,
-        'cells' => build_cells(dxc_reports($d, $now - DXC_WINDOW_S), 'dxc')];
+        'cells' => build_cells($reps, 'dxc'), 'links' => build_links($reps, 'dxc')];
 }
 
 /**
  * Ferske spotdata for et sted fra alle kildene utenom WSPR.
- * Svarer med [liste med sett (time, cells), kilder: navn => [time, from, cells]].
+ * Svarer med [liste med sett (time, cells, links, link_srcs), kilder: navn => [time, from, cells, links]].
  */
 function spots_latest(string $dataDir, float $lat, float $lon, ?int $now = null): array
 {
@@ -268,9 +314,13 @@ function spots_latest(string $dataDir, float $lat, float $lon, ?int $now = null)
     $sets = []; $sources = [];
     $add = function (string $name, ?array $d, string $from) use (&$sets, &$sources) {
         if (!$d) return;
-        $sets[] = ['time' => $d['time'], 'cells' => $d['cells']];
+        $set = ['time' => $d['time'], 'cells' => $d['cells']];
+        // Spotpar til prognosen mot et mål (mellomlagre og timesfiler fra før de fantes, har dem ikke).
+        if (isset($d['links'])) $set += ['links' => $d['links'], 'link_srcs' => [$name]];
+        $sets[] = $set;
         $nrm = array_sum(array_map(fn($c) => $c['nrm'] ?? 0, $d['cells']));
         $sources[$name] = ['time' => $d['time'], 'from' => $from, 'cells' => count($d['cells'])]
+            + (isset($d['links']) ? ['links' => count($d['links'])] : [])
             + (isset($d['square']) ? ['square' => $d['square']] : [])
             + ($nrm > 0 ? ['normalized' => $nrm] : []);
     };
@@ -284,7 +334,11 @@ function spots_latest(string $dataDir, float $lat, float $lon, ?int $now = null)
         // Timesjobbens fil: bare cellene fra denne kilden.
         if ($hourly && isset($hourly['sources'][$name])) {
             $cells = array_values(array_filter($hourly['cells'] ?? [], fn($c) => ($c['src'] ?? '') === $name));
-            $add($name, ['time' => $hourly['sources'][$name]['time'], 'cells' => $cells], 'hourly');
+            $d = ['time' => $hourly['sources'][$name]['time'], 'cells' => $cells];
+            if (isset($hourly['links'])) {
+                $d['links'] = array_values(array_filter($hourly['links'], fn($x) => ($x['src'] ?? '') === $name));
+            }
+            $add($name, $d, 'hourly');
         }
     }
     return [$sets, $sources];

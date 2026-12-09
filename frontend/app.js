@@ -90,14 +90,15 @@
   // ---------- Data ----------
   function compute() {
     var live = state.live || FALLBACK, sfi = live.sfi, kpNow = live.kp_now;
-    var kpAt = M.kpWithEstimate(M.kpFromSeries(live.kp_series, live.kp_now), live.kp_estimate);
+    var p = state.place, now = Date.now();
+    // Solvinden ved L1 hever Kp de nærmeste timene når en storm er på vei (30–60 min forvarsel).
+    var kpAt = M.kpWithSolarwind(M.kpWithEstimate(M.kpFromSeries(live.kp_series, live.kp_now), live.kp_estimate), live.solar_wind, now);
     // Røntgenutbrudd og protonhendelser målt nå gir ekstra dempning som klinger av.
     var events = { xray: live.xray ? live.xray.flux : null, protons: live.protons ? live.protons.flux : null };
     // Sporadisk E sett i WSPR-spotter siste time åpner 12–6 m for Europa-avstanden.
     if (live.es && live.es.cells) events.es = live.es.cells;
     // NOAAs nordlysvarsel (OVATION) gir nordlysovalen de nærmeste timene; ellers regnes den fra Kp.
     if (state.ovation) events.ovation = state.ovation;
-    var p = state.place, now = Date.now();
     // Modellen justeres mot målte ionosonder i nærheten.
     // Én justering per avstand, regnet der signalet reflekteres (midtveis på hvert hopp).
     // Timene framover går justeringen over mot døgnprofilen: hvor mye modellen har bommet
@@ -123,10 +124,18 @@
       tg = { path: tp, nowcast: tnc, voacap: !!vt, vt: vt };
     }
     if (wn) M.applyWspr(hours, wn, Date.parse(ws.time));
+    // Stien mot målet flyttes mot det spotparene mellom stedet og målet viser (RBN og DX-cluster
+    // fra timesjobben; serveren legger til WSPR og PSKReporter).
+    if (tg && ws) {
+      var tobs = M.targetSpots(p.lat, p.lon, tg.path, ws);
+      M.applyWspr(hours, tobs, Date.parse(ws.time));
+      tg.spots = { time: ws.time, radius_km: Math.round(M.targetSpotRadius(tg.path.km)), obs: tobs.target || {} };
+    }
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
       locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc, voacap: !!vc,
       hours: hours, wspr: wn, wsprTime: ws ? ws.time : null, spotSources: localSources(), server: false, target: tg,
+      solarWind: live.solar_wind || null,
       raw: { now: now, kpAt: kpAt, events: events, vc: vc, vsfi: vsfi }
     };
     render();
@@ -148,8 +157,9 @@
       if (state.place !== place || state.data !== local || !f.hours || f.hours.length !== local.hours.length) return;
       if (state.target !== target || (target && !f.target)) return;
       local.hours = f.hours;
-      if (target) { local.target.nowcast = f.target.nowcast; local.target.voacap = f.target.voacap; }
+      if (target) { local.target.nowcast = f.target.nowcast; local.target.voacap = f.target.voacap; local.target.spots = f.target.spots || null; }
       local.nowcast = f.nowcast;
+      if (f.solar_wind) local.solarWind = f.solar_wind;
       local.wspr = f.wspr ? f.wspr.obs : null;
       local.wsprTime = f.wspr ? f.wspr.time : null;
       if (f.spots) { local.wspr = f.spots.obs; local.wsprTime = f.spots.time; local.spotSources = f.spots.sources; }
@@ -362,6 +372,14 @@
         out.push("<b>Protonhendelse S" + sScale(l.protons.flux) + "</b> · " + Math.round(l.protons.flux) +
           " pfu over 10 MeV. Stier gjennom polområdet (PCA) er dempet, mest om dagen og på de lave båndene.");
       }
+      var sw = state.data && state.data.solarWind;
+      if (sw && sw.kp_pred != null && Date.now() - Date.parse(sw.time) <= M.SW_MAX_AGE_H * 3600e3 &&
+          (sw.g >= 1 || (sw.kp_pred >= 4 && sw.kp_pred - l.kp_now >= 1)) && sw.kp_pred > l.kp_now) {
+        var eta = Math.max(0, Math.round((Date.parse(sw.time) + (sw.lead_min + M.SW_RESPONSE_H * 60) * 60e3 - Date.now()) / 60e3));
+        out.push("<b>" + (sw.g >= 1 ? "Stormvarsel G" + sw.g : "Økende uro") + " fra solvinden</b> · Kp ventes rundt " + sw.kp_pred.toFixed(1) +
+          (eta > 0 ? " om ca. " + eta + " min" : " nå") + " (målt ved L1: " + Math.round(sw.speed) + " km/s, Bz " + num(sw.bz, 1) + " nT). " +
+          "MUF kan falle og nordlige stier bli dempet. Prognosen for de nærmeste timene regner med det.");
+      }
       var ab = absorbAlert();
       if (ab) out.push(ab);
       if (l.kp_now >= 5) out.push("<b>Geomagnetisk storm G" + Math.min(5, Math.floor(l.kp_now) - 4) + "</b> · Kp " + l.kp_now.toFixed(1) + ". Lavere MUF og nordlysabsorpsjon langt nord.");
@@ -454,6 +472,16 @@
       esc(spotSourceList()) + "</small>";
   }
 
+  // Solvinden ved L1 og Kp den ventes å gi (se kpWithSolarwind i model.js).
+  function swText(sw) {
+    if (!sw) return "ingen data";
+    var ahead = (Date.now() - Date.parse(sw.time)) / 60e3;
+    return Math.round(sw.speed) + " km/s · " + (sw.density == null ? "tetthet –" : num(sw.density, 1) + " cm⁻³") +
+      " · Bt " + num(sw.bt, 1) + " nT · Bz " + num(sw.bz, 1) + " nT (laveste " + num(sw.bz_min, 1) + ", sør " + sw.south_min + " av " + sw.samples + " min)" +
+      " · Kp fra solvinden " + num(sw.kp_pred, 1) + " · når jorda om ca. " + sw.lead_min + " min" +
+      " <small>" + esc(sw.source) + ", målt " + esc(sw.time.slice(11, 16)) + " UTC (" + Math.round(ahead) + " min siden), snitt siste " + sw.window_min + " min</small>";
+  }
+
   function spotSourceList() {
     var s = state.data.spotSources || {};
     return Object.keys(s).filter(function (k) { return s[k].cells > 0; }).map(function (k) { return SPOT_NAMES[k] || k; }).join(", ") || "ingen kilder";
@@ -483,6 +511,7 @@
       ["Solfluks F10.7", num(d.sfi, 1) + " sfu" + (l.sfi_time ? " · målt " + esc(l.sfi_time) : "")],
       ["Solflekktall", num(d.ssn, 0) + " (fra SFI)" + (m ? " · VOACAP-tabeller for " + m.ssn : "")],
       ["Kp brukt", num(kp, 2) + " · " + kpSrc],
+      ["Solvind ved L1", swText(d.solarWind)],
       ["Røntgen 0,1–0,8 nm", l.xray ? sci(l.xray.flux) + " W/m² (" + flareClass(l.xray.flux) + "), topp siste time " + flareClass(l.xray.peak_1h || l.xray.flux) : "–"],
       ["Protoner ≥ 10 MeV", l.protons ? num(l.protons.flux, 2) + " pfu" : "–"],
       ["Polkalottgrense", num(M.pcaCutoff(kp), 1) + "° geomagnetisk"],
@@ -654,7 +683,24 @@
         tp.hops + " hopp. MUF styres der signalet reflekteres " + pts + ". " +
         (nc.stations.length ? "Ionosonder langs stien: " + nc.stations.slice(0, 3).map(function (x) { return x.name.split(",")[0]; }).join(", ") +
           " (" + ((nc.factor - 1) * 100 > 0 ? "+" : "") + Math.round((nc.factor - 1) * 100) + " % på foF2). " : "Ingen ionosonder med ferske målinger langs stien. ") +
-        (tg.voacap ? "VOACAP for denne retningen og avstanden." : "VOACAP-tabellene per retning er ikke lastet, så målet bruker den enkle modellen."))) + more;
+        (tg.voacap ? "VOACAP for denne retningen og avstanden." : "VOACAP-tabellene per retning er ikke lastet, så målet bruker den enkle modellen.") +
+        " " + targetSpotText(tg))) + more;
+  }
+  // Det spotparene mellom stedet og målet sier: bånd som går (med SNR) og bånd som er stille.
+  function targetSpotText(tg) {
+    var sp = tg.spots;
+    if (!sp) return "";
+    var open = [], quiet = [];
+    M.BANDS.forEach(function (b) {
+      var o = sp.obs[b.name];
+      if (!o) return;
+      if (o.obs > 0) open.push(bandLabel(b.name) + " (" + Math.round(o.snr) + " dB-Hz)");
+      else if (o.obs == null && o.open) open.push(bandLabel(b.name));
+      else if (o.obs === 0) quiet.push(bandLabel(b.name));
+    });
+    if (!open.length && !quiet.length) return "Ingen spotter mellom området ditt og målet siste time.";
+    return "Spotter mellom området ditt og målet siste time: " + (open.length ? open.join(", ") + " går" : "ingen bånd går") +
+      (quiet.length ? ", stille på " + quiet.join(", ") : "") + ". Prognosen de nærmeste timene følger det (endrede bånd er merket ↑ ↓).";
   }
   function renderTabs() {
     var ps = shownPaths();
