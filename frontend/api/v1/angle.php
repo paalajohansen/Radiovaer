@@ -5,7 +5,7 @@
  *   GET angle.php?locator=JO59jw&to=JO49hx&mhz=1.853   (avstand og retning regnes ut fra lokatorene)
  *   GET angle.php?locator=JO59jw&to=JO49hx&mhz=3.65&mode=ssb&power=100&antenna=dipole[&to_power=10&to_antenna=vertical]
  *
- * Med mode, power, gain/antenna (din stasjon), to_power, to_gain/to_antenna (motstasjonen) eller
+ * Med mode, power, gain/antenna, noise (din stasjon), to_power, to_gain/to_antenna (motstasjonen) eller
  * link=1 får svaret også station og link: ratingen og sjansen for QSO (reliability, 0–100 %) for
  * båndet frekvensen ligger i, på stien mot motstasjonen, på det tidspunktet, regnet med hele
  * prognosemodellen (som forecast.php med to=, se lib/reliability.php).

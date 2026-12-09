@@ -101,7 +101,7 @@ def test_remote_station_in_both_directions(base):
 
 
 @pytest.mark.parametrize("bad", ["antenna=yagi3&gain=7", "antenna=rombe", "to_power=0", "to_gain=40",
-                                 "to_antenna=yagi3&to_gain=1", "mode=rtty"])
+                                 "to_antenna=yagi3&to_gain=1", "mode=rtty", "noise=storby"])
 def test_invalid_station_params(base, bad):
     assert status(base, FC + "&" + bad) == 400
     assert status(base, "angle.php?km=500&mhz=7.1&" + bad) == 400
@@ -201,3 +201,18 @@ def test_angle_link_reliability(base):
     fc = get(base, f"forecast.php?lat={lat}&lon={lon}&steps=1&step=30&to=JO49hx" + q)
     assert fc["hours"][0]["paths"]["target"]["bands"]["80m"]["rel"] == link["reliability"]
     assert 1 <= get(base, "angle.php?km=800&mhz=7.1&link=1")["link"]["reliability"] <= 99
+
+
+def test_noise_environment(base):
+    city = get(base, FC + "&noise=city")
+    assert city["station"]["noise"] == "city" and city["station"]["db"] == 0.0
+    nd = city["hours"][0]["noise_db"]
+    assert set(nd) >= {"160m", "80m", "20m"} and all(-4.5 <= x <= 0 for x in nd.values())
+    # Boligstrøk er det tabellene er regnet for: ingen endring, og ingen noise_db.
+    ref, res = get(base, FC), get(base, FC + "&noise=residential")
+    assert "noise_db" not in res["hours"][0] and res["hours"] == ref["hours"]
+    assert get(base, FC + "&noise=-6,5")["station"]["noise"] == -6.5
+    # Mye effekt og stille QTH: mottaket blir bedre, men aldri bedre enn sendesiden.
+    st = get(base, FC + "&power=1000&noise=quiet")
+    h = st["hours"][0]
+    assert all(h["noise_db"][b] > 5 for b in ("40m", "20m"))

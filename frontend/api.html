@@ -188,6 +188,16 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
   "p": { "eu": { "20m": [ [ [[0.71,0.2,0.06,0.03], [0.18,0.52,0.24,0.06], ...], [...] ], ... ], ... }, ... }
 }</code></pre>
     <p><code>p[avstand][bånd][ledetid][kp][rating]</code> er sannsynligheten for at det faktisk ble stengt, svakt, godt og meget godt. Ledetid er indeksen i <code>leads</code> (timer fram), kp er 1 når Kp er minst <code>kp_split</code>, og <code>n</code> er hvor mange utfall som ligger bak per ledetid. I prognosen (de statiske filene og <code>forecast.php</code>) er tabellen interpolert mellom ledetidene og justert etter spottene nå og sporadisk E, og står som <code>confidence</code> og <code>p_open</code> per avstand (filene) eller <code>p</code> og <code>p_open</code> per bånd (<code>forecast.php</code>). Treffsikkerheten etter ledetid står i <code>accuracy.json</code> under <code>by_lead</code>, og tellingene bak kan hentes med <code>history.php?type=confidence</code>.</p>
+    <h3 id="prosentsjekk">Stemmer prosentene?</h3>
+    <p>Prosentene i <code>p</code>, <code>p_open</code> og <code>rel</code> sjekkes mot hva som skjedde, og etterjusteres så de stemmer (<a href="modell.html#prosentsjekk">slik virker det</a>). Etterjusteringen står i <code>calibration.json</code> under <code>recal</code>:</p>
+<pre><code>"recal": {
+  "generated_at": "2026-12-10T03:20:04Z", "near_h": 3, "lead_groups": ["0–3 t", "6–24 t"],
+  "n": { "open": [5210, 9930], "exact": [5210, 9930], "rel": [5210, 9930] },
+  "rel_weight": 0.25, "rel_brier": { "0": 0.2011, "25": 0.1874, ... },
+  "maps": { "open": { "eu": [ [[7.5, 4.1], [22.3, 18.0], ..., [92.4, 81.7]], [...] ], ... }, "exact": {...}, "rel": {...} }
+}</code></pre>
+    <p><code>maps[slag][avstand][ledetidsgruppe]</code> er punkter [prosent fra modellen, prosent det faktisk ble], og prosenten mellom dem interpoleres lineært. Gruppe 0 gjelder de første <code>near_h</code> timene, gruppe 1 resten. En tom liste betyr ingen justering. <code>rel_weight</code> er vekten på <code>p_open</code> i <code>rel</code>, valgt etter lavest Brier-score (<code>rel_brier</code>). Prosentene i prognosen er alltid justert, i de statiske filene, i <code>forecast.php</code> og i <code>angle.php</code>.</p>
+    <p>Resultatet av sjekken, de siste 14 døgnene, står i <code>accuracy.json</code> under <code>reliability</code>: <code>kinds.open</code>, <code>kinds.exact</code> og <code>kinds.rel</code> (prosentene slik de vises) og <code>kinds.open_raw</code> og <code>kinds.exact_raw</code> (før etterjusteringen), hver med <code>all</code>, <code>paths</code> og <code>lead_groups</code>. Hvert utvalg har <code>n</code>, <code>mean_p</code> (snittprosent), <code>observed</code> (hvor ofte det slo til, i %), <code>brier</code>, <code>brier_ref</code> (Brier-score for å alltid si snittet), <code>bss</code> (Brier skill score), <code>cal_error</code> (snittavvik i prosentpoeng) og <code>bins</code>: [{<code>bin</code>, <code>n</code>, <code>p</code>, <code>f</code>}] per 5 %-trinn, der <code>p</code> er snittprosenten og <code>f</code> hvor ofte det slo til. <code>rel_weights</code> har Brier-scoren for hver vekt. Tellingene bak kan hentes med <code>history.php?type=reliability</code>.</p>
   </section>
 
   <section id="historikk">
@@ -200,6 +210,7 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
         <tr><td><code>history.php?type=daily</code></td><td>Treffsikkerhet per døgn med og uten kalibrering (standard siste 30 døgn, høyst 400). Samme filtre som over, unntatt <code>loc</code>.</td></tr>
         <tr><td><code>history.php?type=hours</code></td><td>Timene som er logget, per kilde, med antall grupper.</td></tr>
         <tr><td><code>history.php?type=confidence</code></td><td>Prognoser gjort opp mot WSPR, talt opp per døgn: <code>path</code>, <code>band</code>, <code>lead_h</code> (timer fram: 0, 1, 3, 6, 12 eller 24), <code>kpc</code>, <code>r_pred</code> varslet og <code>r_meas</code> målt rating, og <code>n</code> antall. Filtre: <code>band</code>, <code>path</code> og <code>lead</code>. Standard siste 30 døgn, høyst 400.</td></tr>
+        <tr><td><code>history.php?type=reliability</code></td><td>Stemmer prosentene? Prognoser gjort opp, talt per døgn, <code>path</code>, <code>lead_group</code> (0: 0–3 t, 1: 6–24 t) og 5 %-trinn (<code>bin</code>), med <code>n</code>, <code>hits</code> (slo til) og <code>mean_p</code> (snittprosent). Velg prosent med <code>kind</code>: <code>open</code> (standard), <code>exact</code>, <code>rel</code>, <code>open_raw</code>, <code>exact_raw</code> eller <code>relw0</code>–<code>relw100</code> (sjansen for QSO med 0–100 % vekt på historikken). <code>summary</code> har pålitelighetsdiagrammet og Brier-scoren for utvalget (som i <a href="#prosentsjekk">accuracy.json</a>). Filtre: <code>path</code> og <code>lead_group</code>. Standard siste 14 døgn, høyst 400.</td></tr>
         <tr><td><code>history.php?type=calibration</code></td><td>Listen over utregnede kalibreringer. Med <code>&amp;at=2026-12-05</code>: hele kalibreringen som gjaldt da, i samme format som <code>calibration.json</code>.</td></tr>
       </tbody>
     </table></div>
@@ -329,6 +340,7 @@ for step in d["forecast"][:12]:
         <tr><td><code>power</code></td><td>Effekt i watt, 0,1–1500. Standard 100.</td></tr>
         <tr><td><code>gain</code></td><td>Antennegevinst i dBi, −20–20. Standard 2 (dipol).</td></tr>
         <tr><td><code>antenna</code></td><td>Antennetype i stedet for <code>gain</code> (oppgi bare én av dem), samme valg som skjemaet «Din stasjon»: <code>dipole</code> og <code>endfed</code> (2 dBi), <code>indoor</code> og <code>mobile</code> (−10), <code>short_vertical</code> (−4), <code>vertical</code> (0, med radialer), <code>hexbeam</code> og <code>yagi2</code> (5), <code>yagi3</code> (7) og <code>yagi5</code> (10, 5 elementer eller mer). Et tall regnes som dBi.</td></tr>
+        <tr><td><code>noise</code></td><td>Støymiljøet der du bor (ITU-R P.372): <code>city</code> (by, sentrum, næringsområde), <code>residential</code> (boligstrøk, standard), <code>rural</code> (landlig) eller <code>quiet</code> (stille landlig). Et tall er menneskeskapt støy i dB over boligstrøk, −25–25 (for eksempel <code>10</code> hvis du har 10 dB mer støy enn vanlig). Gjelder bare mottaket ditt; atmosfærisk støy fra tordenvær regnes med per sted, årstid og tid på døgnet, så miljøet betyr minst der den dominerer (se <a href="modell.html#stoy">modellsiden</a>).</td></tr>
         <tr><td><code>to_power</code></td><td>Motstasjonens effekt i watt, 0,1–1500. Standard 100.</td></tr>
         <tr><td><code>to_gain</code>, <code>to_antenna</code></td><td>Motstasjonens antenne, som <code>gain</code> og <code>antenna</code>. Standard 2 dBi.</td></tr>
       </tbody>
@@ -336,12 +348,16 @@ for step in d["forecast"][:12]:
     <p>Referansen er 100 W og 2 dBi i begge ender. Uten <code>to_power</code> og <code>to_gain</code>/<code>to_antenna</code> antas motstasjonen å være slik, og bare din stasjon teller. Med dem regnes begge retningene: når du sender teller din effekt og begge antennene, når du lytter teller motstasjonens effekt og begge antennene, og den svakeste retningen avgjør. <code>mode</code> gjelder begge ender. Motstasjonen gjør mest nytte sammen med <code>to</code> (se <a href="#maal">over</a>) eller i <a href="#vinkel">angle.php</a>.</p>
 <pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;step=60&amp;mode=ft8&amp;power=10&amp;gain=0" \
   | jq '.station, .hours[0].paths.dx.bands["20m"]'</code></pre>
+<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;step=60&amp;power=400&amp;noise=quiet" \
+  | jq '.station.noise, .hours[0].noise_db["80m"], .hours[0].paths.eu.bands["80m"]'</code></pre>
 <pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;to=JO49hx&amp;mode=ssb&amp;power=10&amp;antenna=vertical&amp;to_power=400&amp;to_antenna=yagi3" \
   | jq '.station, .hours[0].paths.target.bands["80m"]'</code></pre>
     <div class="scroll"><table>
       <thead><tr><th>Felt</th><th>Betydning</th></tr></thead>
       <tbody>
         <tr><th>station</th><td><code>null</code> for standardstasjonen. Ellers <code>mode</code> (eller <code>null</code>), <code>power</code> og <code>gain</code> slik de ble brukt, <code>tx</code> og <code>rx</code> (dB mot standardstasjonen når du sender og lytter), <code>db</code> (den svakeste av dem, som legges til signal/støy) og <code>levels</code> (grensene for svakt, godt og meget godt i dB-Hz). <code>antenna</code> er med når antennen ble oppgitt som type, og <code>remote</code> (<code>power</code>, <code>gain</code> og eventuelt <code>antenna</code>) når motstasjonen ble oppgitt.</td></tr>
+        <tr><th>station.noise</th><td>Støymiljøet (<code>city</code>, <code>residential</code>, <code>rural</code>, <code>quiet</code> eller tallet), eller <code>null</code> når det ikke ble oppgitt.</td></tr>
+        <tr><th>hours[].noise_db</th><td>Bare med et annet støymiljø enn boligstrøk: per bånd hvor mange dB bedre (+) eller dårligere (−) mottaket ditt er enn i boligstrøk dette steget, med atmosfærisk og galaktisk støy tatt med. Det som legges til signal/støy for et bånd, er den svakeste av <code>tx</code> og <code>rx + noise_db</code>.</td></tr>
       </tbody>
     </table></div>
     <p><code>spots.obs[…].snr</code> er fortsatt dB-Hz ved 100 W, uansett stasjon. De statiske JSON-filene gjelder alltid standardstasjonen. Ugyldige verdier gir HTTP 400 med <code>{"error": "…"}</code>.</p>
@@ -360,7 +376,7 @@ for step in d["forecast"][:12]:
         <tr><td><code>to</code></td><td>Motstasjonens lokator. Da regnes avstand og asimut ut langs storsirkelen, så <code>km</code> og <code>az</code> kan sløyfes (oppgitte verdier vinner).</td></tr>
         <tr><td><code>az</code></td><td>Asimut mot motstasjonen i grader fra nord. Valgfritt; da brukes midtpunktet på stien som refleksjonspunkt, ellers stedet ditt.</td></tr>
         <tr><td><code>time</code></td><td>Tidspunkt i ISO-format (for eksempel <code>2026-12-01T20:00Z</code>), innen ±72 timer. Valgfritt, standard nå.</td></tr>
-        <tr><td><code>mode</code>, <code>power</code>, <code>gain</code>/<code>antenna</code>, <code>to_power</code>, <code>to_gain</code>/<code>to_antenna</code></td><td>Din stasjon og motstasjonen, som i <a href="#stasjon">Din stasjon</a>. Valgfritt; med minst én av dem får svaret også <code>station</code> og <code>link</code> (under). Vinkelen og MUF for hoppene endres ikke av stasjonen.</td></tr>
+        <tr><td><code>mode</code>, <code>power</code>, <code>gain</code>/<code>antenna</code>, <code>noise</code>, <code>to_power</code>, <code>to_gain</code>/<code>to_antenna</code></td><td>Din stasjon og motstasjonen, som i <a href="#stasjon">Din stasjon</a>. Valgfritt; med minst én av dem får svaret også <code>station</code> og <code>link</code> (under). Vinkelen og MUF for hoppene endres ikke av stasjonen.</td></tr>
         <tr><td><code>link</code></td><td><code>1</code> gir <code>link</code> for standardstasjonen, uten å oppgi stasjon.</td></tr>
       </tbody>
     </table></div>
@@ -399,7 +415,7 @@ curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>angle.php?l
     <p>Med en motstasjon (<code>to</code>) får hvert bånd i <code>paths.target</code> i <code>forecast.php</code> feltet <code>rel</code>, og <code>link</code> i <code>angle.php</code> feltet <code>reliability</code>: sjansen i prosent for at du får gjennomført en QSO med motstasjonen på det båndet, i det tidsrommet. Den regnes for <code>mode</code>, <code>power</code> og antennen (<code>gain</code>/<code>antenna</code>) i begge ender, og bygger på alt modellen bruker: VOACAP for retningen og avstanden, MUF justert mot ionosonder og TEC, kalibreringen mot WSPR, nordlys og PCA, grålinje, sporadisk E, spottene nå og historikken for hvor ofte prognosen traff.</p>
     <pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>angle.php?locator=JO59jw&amp;to=JP53ek&amp;mhz=3.65&amp;mode=ssb&amp;power=100&amp;antenna=dipole&amp;to_power=10&amp;to_antenna=vertical" \
   | jq '.link | {band, reliability, snr, snr_required, p_open}'</code></pre>
-    <p>Prosenten er snittet av to anslag:</p>
+    <p>Prosenten blander to anslag:</p>
     <div class="scroll"><table>
       <thead><tr><th>Anslag</th><th>Slik regnes det</th></tr></thead>
       <tbody>
@@ -407,6 +423,7 @@ curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>angle.php?l
         <tr><th>Historisk</th><td><code>p_open</code>: hvor ofte båndet faktisk gikk (minst «svakt») når prognosen hadde denne ratingen, for avstanden, båndet, ledetiden og Kp, og dratt mot det spottene mellom dere viser nå (se <a href="#sikkerhet">hvor sikker prognosen er</a>).</td></tr>
       </tbody>
     </table></div>
+    <p>Fra start veies de to likt. Når det er nok data, velger serveren vekten som har truffet best, og prosenten etterjusteres så den stemmer med hvor ofte det faktisk gikk (<a href="#prosentsjekk">stemmer prosentene?</a>).</p>
     <p>Bånd som bare går via sporadisk E, bruker sjansen for Es (<code>es_p</code>, se <a href="#es">sporadisk E</a>). Bånd uten SNR fra VOACAP (160 m og 6 m, eller når tabellene for retningen mangler) bruker det historiske ganget med MUF-leddet. Prosenten er aldri under 1 eller over 99. Uten <code>to</code> (bare <code>km</code> i <code>angle.php</code>) brukes avstandsklassen, og <code>reliability</code> er <code>p_open</code> ganget med MUF-leddet.</p>
   </section>
 

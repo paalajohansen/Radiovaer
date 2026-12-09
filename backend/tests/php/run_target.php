@@ -10,7 +10,7 @@ $kpAt = fn(float $t): float => $kp;
 $start = M\parse_time($job['start']);
 $st = isset($job['station']) ? M\station_profile($job['station']['mode'] ?? null,
     isset($job['station']['power']) ? (float)$job['station']['power'] : null,
-    isset($job['station']['gain']) ? (float)$job['station']['gain'] : null) : null;
+    isset($job['station']['gain']) ? (float)$job['station']['gain'] : null, $job['station']['noise'] ?? null) : null;
 $vc = isset($job['rows']) ? M\voacap_at($job['lat'], $job['lon'], $job['rows']) : null;
 $vsfi = isset($job['vsfi']) ? (float)$job['vsfi'] : null;
 $fc = M\forecast($job['lat'], $job['lon'], $start, (int)$job['hours'], (float)$job['sfi'], $kpAt, 1.0, $vc, $vsfi,
