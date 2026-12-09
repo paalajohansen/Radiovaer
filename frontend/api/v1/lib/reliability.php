@@ -26,7 +26,7 @@ require_once __DIR__ . '/model.php';
 
 const REL_SNR_SIGMA_DB = 8.0;    // SNR fra dag til dag (VOACAP-desilene ligger rundt ±10 dB)
 const REL_MUF_SIGMA = 0.12;       // ln(MUF) fra dag til dag (desilene rundt ±15 %)
-const REL_HISTORY_WEIGHT = 0.5;   // vekten på p_open mot det fysiske anslaget
+const REL_HISTORY_WEIGHT = 0.5;   // vekten på p_open mot det fysiske anslaget (til lib/verify.php har lært en)
 const REL_MIN = 0.01, REL_MAX = 0.99;   // aldri helt sikkert
 
 function norm_cdf(float $x): float
@@ -44,18 +44,50 @@ function rel_muf(float $muf, float $mhz): float
     return $muf > 0 ? norm_cdf(log($muf / $mhz) / REL_MUF_SIGMA) : 0.0;
 }
 
+/** Vekten på p_open (historikken) mot det fysiske anslaget: valgt av lib/verify.php ut fra hvilken
+ * vekt som har truffet best (lavest Brier-score), ellers REL_HISTORY_WEIGHT. */
+function rel_weight(?array $cal): float
+{
+    $w = $cal['recal']['rel_weight'] ?? null;
+    return is_numeric($w) ? clamp((float)$w, 0.0, 1.0) : REL_HISTORY_WEIGHT;
+}
+
+/** Det fysiske anslaget for ett bånd (null for Es og bånd uten SNR fra VOACAP, der bare
+ * historikken brukes), og historikken (p_open). $snr er median SNR med kalibrering og stasjon,
+ * $r0 ratingen rett etter VOACAP, $r ratingen til slutt. */
+function rel_parts(array $c, ?float $snr, int $r0, float $muf, array $levels): array
+{
+    $r = (int)$c['rating'];
+    $hist = ($c['p_open'] ?? ($r > 0 ? 60 : 10)) / 100;
+    if ($c['es']) return [$hist, null];
+    if ($snr === null) return [$hist * $muf, null];
+    $gap = ($levels[2] - $levels[0]) / 2;
+    $eff = $snr + ($r - $r0) * $gap;
+    return [$hist, norm_cdf(($eff - $levels[0]) / REL_SNR_SIGMA_DB) * $muf];
+}
+
+/** Sjansen (0–1, før etterjusteringen) fra delene over med vekten $w på historikken. */
+function rel_mix(array $parts, float $w): float
+{
+    [$hist, $phys] = $parts;
+    return clamp($phys === null ? $hist : $w * $hist + (1 - $w) * $phys, REL_MIN, REL_MAX);
+}
+
 /**
  * Legger "rel" (0–100 %) på hvert bånd i paths.target, og "snr" (median SNR i dB-Hz for din
  * stasjon, per bånd med VOACAP-tall) og "snr_required" på stien. Fjerner sporingsdataene fra
- * add_target(..., trace: true).
+ * add_target(..., trace: true). Med $cal brukes vekten og etterjusteringen som er lært av
+ * hvor ofte prosentene har slått til (lib/verify.php); $cls er avstandsklassen for målet.
  */
-function apply_reliability(array $hours, ?array $station): array
+function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?string $cls = null): array
 {
     $levels = $station['levels'] ?? SNR_LEVELS;
     $db = $station ? (float)$station['db'] : 0.0;
-    $gap = ($levels[2] - $levels[0]) / 2;
+    $w = rel_weight($cal);
+    $t0 = $hours ? parse_time($hours[0]['time']) : 0.0;
     foreach ($hours as $i => $h) {
         if (!isset($h['paths']['target'])) continue;
+        $ahead = (parse_time($h['time']) - $t0) / 3600;
         $pd = $h['paths']['target'];
         $tr = $pd['trace'] ?? null;
         unset($pd['trace']);
@@ -64,24 +96,15 @@ function apply_reliability(array $hours, ?array $station): array
             $name = $b['name'];
             $c = $pd['bands'][$name];
             $r = (int)$c['rating'];
-            $hist = ($c['p_open'] ?? ($r > 0 ? 60 : 10)) / 100;
-            $muf = rel_muf((float)$pd['muf'], $b['mhz']);
             if ($tr !== null && isset($tr['snr'][$name])) {
                 $snr = (float)$tr['snr'][$name] + (float)($tr['offs'][$name] ?? 0.0) + (float)($tr['db'][$name] ?? $db);
                 $snrOut[$name] = round($snr, 1);
             } else {
                 $snr = null;
             }
-            if ($c['es']) {
-                $rel = $hist;
-            } elseif ($snr === null) {
-                $rel = $hist * $muf;
-            } else {
-                $eff = $snr + ($r - (int)($tr['r0'][$name] ?? $r)) * $gap;
-                $phys = norm_cdf(($eff - $levels[0]) / REL_SNR_SIGMA_DB) * $muf;
-                $rel = REL_HISTORY_WEIGHT * $hist + (1 - REL_HISTORY_WEIGHT) * $phys;
-            }
-            $c['rel'] = (int)round(100 * clamp($rel, REL_MIN, REL_MAX));
+            $parts = rel_parts($c, $snr, (int)($tr['r0'][$name] ?? $r), rel_muf((float)$pd['muf'], $b['mhz']), $levels);
+            $rel = (int)round(100 * rel_mix($parts, $w));
+            $c['rel'] = $cls === null ? $rel : recal_pct($cal, 'rel', $cls, $ahead, $rel);
             $pd['bands'][$name] = $c;
         }
         if ($snrOut) $pd['snr'] = $snrOut;

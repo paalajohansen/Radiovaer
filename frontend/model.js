@@ -904,6 +904,24 @@
     return out;
   }
   function pct(x) { return Math.floor(x * 100 + 0.5); }
+  /* Etterjustering av prosentene (som recal_pct i model.py): cal.recal.maps[slag][avstand][gruppe]
+     = [[prosent ut av modellen, prosent det faktisk ble], ...]. Gruppe 0 er de første 3 timene. */
+  var CONF_RECAL_NEAR_H = 3;
+  function recalPct(cal, kind, cls, ahead, x) {
+    var maps = cal && cal.recal && cal.recal.maps, g = maps && maps[kind] ? maps[kind][cls] : null;
+    var knots = g ? g[ahead <= CONF_RECAL_NEAR_H ? 0 : 1] : null, y, n;
+    if (!knots || !knots.length) return x;
+    n = knots.length;
+    if (x <= knots[0][0]) y = x + knots[0][1] - knots[0][0];
+    else if (x >= knots[n - 1][0]) y = x + knots[n - 1][1] - knots[n - 1][0];
+    else {
+      var i = 1;
+      while (knots[i][0] < x) i++;
+      var x0 = knots[i - 1][0], y0 = knots[i - 1][1], x1 = knots[i][0], y1 = knots[i][1];
+      y = x1 > x0 ? y0 + (y1 - y0) * (x - x0) / (x1 - x0) : y1;
+    }
+    return Math.floor(Math.min(99, Math.max(1, y)) + 0.5);
+  }
   /* Legger "p" (sannsynlighet i % for akkurat denne ratingen) og "p_open" (i % for at båndet går)
      på hvert bånd. obsMs er tiden for spottene i obs (wsprNowcast). Kjøres etter applyWspr. */
   function applyConfidence(hours, cal, obs, obsMs, targetClass) {
@@ -933,8 +951,11 @@
             var sd = peaked(o.obs != null ? o.obs : Math.max(1, r), CONF_SPOT_HIT);
             d = d.map(function (x, k) { return (1 - w) * x + w * sd[k]; });
           }
-          c.p = pct(d[r]);
-          c.p_open = pct(1 - d[0]);
+          // Til slutt etterjusteringen mot det som faktisk skjedde (tom tabell: uendret).
+          var open0 = pct(1 - d[0]), open = recalPct(cal, "open", cls, ahead, open0);
+          if (r === 0) c.p = open === open0 ? pct(d[0]) : 100 - open;
+          else c.p = Math.min(open, recalPct(cal, "exact", cls, ahead, pct(d[r])));
+          c.p_open = open;
         });
       });
     });
@@ -1184,7 +1205,7 @@
     bearing: bearing, targetPath: targetPath, targetCorners: targetCorners, voacapTarget: voacapTarget,
     nowcastTarget: nowcastTarget, addTarget: addTarget, TARGET_NVIS_KM: TARGET_NVIS_KM,
     targetSpots: targetSpots, targetSpotRadius: targetSpotRadius,
-    CONF_LEADS: CONF_LEADS, confidencePrior: confidencePrior, confidenceDist: confidenceDist, applyConfidence: applyConfidence
+    CONF_LEADS: CONF_LEADS, confidencePrior: confidencePrior, confidenceDist: confidenceDist, applyConfidence: applyConfidence, recalPct: recalPct
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RadiovaerModel = api;
