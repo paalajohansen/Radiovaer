@@ -1,5 +1,7 @@
 """Sjekken mot WSPR-spotter: spørring, sammenligning og historikk."""
 
+from __future__ import annotations
+
 import json
 import shutil
 from datetime import datetime, timedelta, timezone

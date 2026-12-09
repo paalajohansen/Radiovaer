@@ -1,0 +1,123 @@
+name: voacap
+# VOACAP-tabellene (data/voacap/) når serveren henter dataene selv (repo-variabel DATA_ON_SERVER=true).
+# voacapl er Fortran og kan ikke bygges på serveren, så den regnes ut her og lastes opp til
+# data/voacap/. Timesjobben på serveren (backend/radiovaer/serverjobb.py) starter denne med
+# solflekktallet når måneden eller solflekktallet (rundet til 5) ikke stemmer med meta.json.
+# Kjører også når VOACAP-koden endres på main. Uten DATA_ON_SERVER gjør deploy.yml dette selv.
+on:
+  workflow_dispatch:
+    inputs:
+      ssn:
+        description: "Solflekktall (rundet til 5). Tomt: regnes ut fra solfluksen hos NOAA nå."
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths:
+      - backend/radiovaer/voacap.py
+      - scripts/build-voacapl.sh
+
+concurrency:
+  group: voacap
+  cancel-in-progress: false
+
+jobs:
+  voacap:
+    if: vars.DATA_ON_SERVER == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      HOST: ${{ secrets.DEPLOY_HOST || vars.DEPLOY_HOST }}
+      LOGIN: ${{ secrets.DEPLOY_USER || vars.DEPLOY_USER }}
+      DIR: ${{ secrets.DEPLOY_DIR || vars.DEPLOY_DIR }}
+      METHOD: ${{ secrets.DEPLOY_METHOD || vars.DEPLOY_METHOD || 'ftp' }}
+    steps:
+      - name: Sjekk oppsettet
+        run: |
+          if [ -z "$HOST" ]; then echo "DEPLOY_HOST er ikke satt."; exit 1; fi
+          case "$DIR" in
+            *radiovaer|*radiovaer/) ;;
+            *) echo "DEPLOY_DIR må være en egen undermappe som slutter på 'radiovaer' (er: '$DIR')"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Finn måned og solflekktall
+        id: vkey
+        working-directory: backend
+        env:
+          SSN_INPUT: ${{ github.event.inputs.ssn }}
+        run: |
+          if [ -n "$SSN_INPUT" ]; then
+            SSN=$(python3 -c "import sys; print(int(5 * round(float(sys.argv[1]) / 5)))" "$SSN_INPUT")
+          else
+            pip install -q -r requirements.txt
+            SSN=$(python3 -c "
+          from radiovaer import model
+          from radiovaer.swpc import SwpcClient
+          idx = SwpcClient().fetch()
+          assert idx.source != 'reserve', 'NOAA svarte ikke'
+          print(int(5 * round(model.ssn_from_sfi(idx.sfi) / 5)))")
+          fi
+          echo "VOACAP for $(date -u +%Y-%m), SSN $SSN"
+          echo "ssn=$SSN" >> "$GITHUB_OUTPUT"
+          echo "key=voacap-tables-v1-$(date -u +%Y-%m)-ssn$SSN-${{ hashFiles('backend/radiovaer/voacap.py', 'scripts/build-voacapl.sh') }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v4
+        id: vcache
+        with:
+          path: frontend/data/voacap
+          key: ${{ steps.vkey.outputs.key }}
+
+      - uses: ./.github/actions/voacapl
+        if: steps.vcache.outputs.cache-hit != 'true'
+
+      - name: Regn ut VOACAP-tabeller
+        if: steps.vcache.outputs.cache-hit != 'true'
+        working-directory: backend
+        run: python -m radiovaer.voacap "$HOME/itshfbc" ../frontend/data/voacap ${{ steps.vkey.outputs.ssn }}
+
+      - uses: actions/cache/save@v4
+        if: steps.vcache.outputs.cache-hit != 'true'
+        with:
+          path: frontend/data/voacap
+          key: ${{ steps.vkey.outputs.key }}
+
+      - name: Sjekk tabellene
+        run: test -f frontend/data/voacap/meta.json && test -f frontend/data/voacap/lat60.json
+
+      - name: Last opp med FTP
+        if: env.METHOD == 'ftp'
+        env:
+          LFTP_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
+          FTP_PORT: ${{ secrets.DEPLOY_PORT || vars.DEPLOY_PORT || '21' }}
+          VERIFY: ${{ secrets.DEPLOY_FTP_VERIFY_CERT || vars.DEPLOY_FTP_VERIFY_CERT || 'yes' }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq lftp > /dev/null
+          # meta.json lastes opp sist, så serveren ikke tror tabellene er nye før alle radene er på plass.
+          lftp -c "
+            set ftp:ssl-allow yes
+            set ssl:verify-certificate $VERIFY
+            set net:max-retries 3
+            open --env-password -u \"$LOGIN\" -p $FTP_PORT \"$HOST\"
+            mkdir -p -f \"$DIR/data/voacap\"
+            mirror --reverse --delete --parallel=8 --exclude ^meta.json$ frontend/data/voacap/ \"$DIR/data/voacap\"
+            put frontend/data/voacap/meta.json -o \"$DIR/data/voacap/meta.json\"
+          "
+
+      - name: Last opp med SSH
+        if: env.METHOD == 'ssh'
+        env:
+          SSH_PORT: ${{ secrets.DEPLOY_PORT || vars.DEPLOY_PORT || '22' }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "$SSH_PORT" -H "$HOST" >> ~/.ssh/known_hosts
+          SSH="ssh -i $HOME/.ssh/id_deploy -p $SSH_PORT"
+          $SSH "$LOGIN@$HOST" "mkdir -p \"$DIR/data/voacap\""
+          rsync -rltz --delete --exclude meta.json -e "$SSH" frontend/data/voacap/ "$LOGIN@$HOST:$DIR/data/voacap/"
+          rsync -lt -e "$SSH" frontend/data/voacap/meta.json "$LOGIN@$HOST:$DIR/data/voacap/meta.json"

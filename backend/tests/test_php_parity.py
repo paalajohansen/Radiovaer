@@ -1,5 +1,7 @@
 """Sjekker at modellen i PHP (frontend/api/v1/lib/model.php) regner likt som Python-modellen."""
 
+from __future__ import annotations
+
 import json
 import math
 import shutil

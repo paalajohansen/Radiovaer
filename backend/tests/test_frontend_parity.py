@@ -1,5 +1,7 @@
 """Sjekker at modellen i nettleseren (frontend/model.js) regner likt som Python-modellen."""
 
+from __future__ import annotations
+
 import json
 import subprocess
 from datetime import datetime, timezone

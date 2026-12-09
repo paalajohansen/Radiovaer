@@ -1,5 +1,7 @@
 """Din stasjon og motstasjonen i API-et: antenna/to_* i forecast.php og station/link i angle.php."""
 
+from __future__ import annotations
+
 import json
 import os
 import shutil

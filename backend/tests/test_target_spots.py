@@ -1,5 +1,7 @@
 """Spotpar mellom stedet og målet: lenker, virkning på prognosen mot målet og samme svar i Python, JS og PHP."""
 
+from __future__ import annotations
+
 import json
 import shutil
 import subprocess
@@ -140,7 +142,8 @@ def python(job):
 
 def _compare(py, other, name):
     assert other["obs"] == json.loads(json.dumps(py["obs"])), name
-    for a, b in zip(py["hours"], other["hours"], strict=True):
+    assert len(py["hours"]) == len(other["hours"])
+    for a, b in zip(py["hours"], other["hours"]):
         assert a["paths"]["target"]["bands"] == b["paths"]["target"]["bands"], (name, a["time"])
 
 

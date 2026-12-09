@@ -1,5 +1,7 @@
 """TEC-kart fra GNSS (tec.py) og hvordan modellen bruker dem (model.tec_*)."""
 
+from __future__ import annotations
+
 import json
 import math
 import subprocess

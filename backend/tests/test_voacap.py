@@ -1,5 +1,7 @@
 """VOACAP-tabellene: inndatafil, lesing av utdata, sammenslåing og bruk i prognosen."""
 
+from __future__ import annotations
+
 import json
 import math
 import shutil

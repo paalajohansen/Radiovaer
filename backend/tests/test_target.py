@@ -1,5 +1,7 @@
 """Prognose mot et valgt mål: geometri, VOACAP per retning og samme svar i Python, JS og PHP."""
 
+from __future__ import annotations
+
 import json
 import math
 import shutil
@@ -288,7 +290,8 @@ def _compare(py, other, name):
     assert py["corners"] == other["corners"], name
     if py["nc"]:
         assert other["nc"]["factor"] == pytest.approx(py["nc"]["factor"], abs=0.0015)
-    for a, b in zip(py["fc"], other["fc"], strict=True):
+    assert len(py["fc"]) == len(other["fc"])
+    for a, b in zip(py["fc"], other["fc"]):
         pa, pb = a["paths"]["target"], b["paths"]["target"]
         assert pa["muf"] == pytest.approx(pb["muf"], abs=0.02) and pa["luf"] == pytest.approx(pb["luf"], abs=0.02), (name, a["time"])
         assert pa["bands"] == pb["bands"], (name, a["time"])

@@ -1,6 +1,8 @@
 """Hvor sikker prognosen er: apply_confidence i model.py, model.js og model.php, og
 historikken på serveren (frontend/api/v1/lib/confidence.php)."""
 
+from __future__ import annotations
+
 import copy
 import json
 import shutil

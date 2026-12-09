@@ -67,7 +67,7 @@ som `.github/workflows/deploy.yml` henter fra NOAA og publiserer hver time og
 hver gang `main` endres. VOACAP-tabellene regnes ut i samme jobb når måned eller
 solflekktall (rundet til nærmeste 5) endres, og hentes ellers fra GitHubs cache.
 voacapl bygges fra kildekode med `scripts/build-voacapl.sh`. Serveren trenger bare å kunne servere filer og ta imot
-opplasting med FTP eller SSH, så Docker eller Python er ikke nødvendig der.
+opplasting med FTP eller SSH, men kan også overta timesjobben (se under).
 
 Engangsoppsett i GitHub under Settings → Secrets and variables → Actions. Alle
 verdiene kan legges inn som secrets, eller som variabler for det som ikke er hemmelig:
@@ -85,6 +85,31 @@ verdiene kan legges inn som secrets, eller som variabler for det som ikke er hem
 
 FTP bruker kryptert forbindelse (FTPS) når serveren støtter det. Kjør
 «deploy» fra Actions-fanen, eller flett noe inn i `main`.
+
+### Timesjobben på serveren
+
+Dataene kan hentes av serveren selv i stedet for av GitHub hver time
+(`backend/radiovaer/serverjobb.py`, startet av `server/timesjobb.sh`). Den gjør det
+samme som datastegene i `deploy.yml`: henter romvær, ionosonder og spotter, sjekker
+forrige time mot WSPR og bygger lese-API-et med flere prosesser, rett inn i nettmappen.
+VOACAP krever Fortran og regnes fortsatt ut på GitHub (`voacap.yml`): timesjobben ber om
+nye tabeller når måned eller solflekktall ikke stemmer med `data/voacap/meta.json`, med
+nøkkelen i `~/.radiovaer-token` (fine-grained, Actions: read and write).
+
+Publiseringen legger koden i `<nettmappe>/_jobb/` (stengt med `.htaccess`). Oppsett én gang
+i skallet på serveren (Python 3.8 eller nyere):
+
+```bash
+python3 -m pip install --user httpx
+sh ~/www/radiovaer/_jobb/timesjobb.sh          # prøvekjøring, tar et par minutter
+crontab -e                                      # legg inn linjen under, og fjern den gamle
+                                                # som startet deploy.yml hver time
+7 * * * * sh $HOME/www/radiovaer/_jobb/timesjobb.sh >> $HOME/radiovaer-timesjobb.log 2>&1
+```
+
+Sett så repo-variabelen `DATA_ON_SERVER` til `true`. Da legger `deploy.yml` bare ut koden
+når `main` endres, og rører ikke `data/` eller lese-API-filene. Fjernes variabelen, gjør
+GitHub alt som før.
 
 FastAPI-backenden i `backend/` brukes til utvikling lokalt og kan senere
 kjøre tyngre modeller (VOACAP) på en server som støtter det.

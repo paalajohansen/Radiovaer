@@ -1,5 +1,7 @@
 """Stille bånd i kalibreringen: sendere som var aktive, men ikke ble hørt på en avstand (lib/calib.php)."""
 
+from __future__ import annotations
+
 import json
 import random
 import shutil

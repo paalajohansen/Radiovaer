@@ -4,6 +4,21 @@ on:
     branches: [main]
   pull_request:
 jobs:
+  # Timesjobben kjører på serveren med Python 3.8 (Ubuntu 20.04), så koden må tåle den.
+  # fastapi-delen (api.py) brukes ikke der og testes bare i jobben under.
+  python38:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: |
+          uv venv -p 3.8 .venv38
+          uv pip install -p .venv38/bin/python httpx pytest
+      - run: .venv38/bin/python -m pytest -q --ignore=tests/test_swpc_api.py --deselect tests/test_events.py::test_static_build_includes_events
+
   pytest:
     runs-on: ubuntu-latest
     defaults:

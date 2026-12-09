@@ -1,5 +1,7 @@
 """Justering mot WSPR-spotter siste time: celler, observert rating og virkning i prognosen."""
 
+from __future__ import annotations
+
 import json
 import subprocess
 from datetime import datetime, timedelta, timezone

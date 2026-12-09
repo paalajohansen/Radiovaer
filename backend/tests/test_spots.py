@@ -1,5 +1,7 @@
 """Spotter fra PSKReporter, RBN og DX-cluster: celler, sammenslåing og virkning i prognosen."""
 
+from __future__ import annotations
+
 import json
 import shutil
 import subprocess

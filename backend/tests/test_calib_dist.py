@@ -1,5 +1,7 @@
 """Kalibrering per strekning (frontend/api/v1/lib/calib_dist.php) og bruken i prognosen mot et mål."""
 
+from __future__ import annotations
+
 import json
 import math
 import shutil
