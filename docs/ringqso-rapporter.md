@@ -109,6 +109,8 @@ Avstand under 50 km brukes ikke (bakkebølge). Avstandsklassen er nvis under 450
 - Båndet får `"rqso"` (flyttet i trinn) og svaret får `reports` med `time` (nyeste rapport) og
   `obs[sti][bånd]` = `n`, `w`, `snr`, `bound`, `obs` (ratingen rapportene viser), `time`. Ingen
   lokatorer eller kallesignaler i svaret.
+- Nettsiden (prognosetabellen) merker ruter som er flyttet med **Q↑** / **Q↓**, med tidspunktet for
+  siste rapport i verktøytipset. Merket står i stedet for Es og spot-pilene i den ruta.
 
 ## Database
 

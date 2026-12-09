@@ -172,6 +172,7 @@
       local.wspr = f.wspr ? f.wspr.obs : null;
       local.wsprTime = f.wspr ? f.wspr.time : null;
       if (f.spots) { local.wspr = f.spots.obs; local.wsprTime = f.spots.time; local.spotSources = f.spots.sources; }
+      local.reports = f.reports || null;
       local.server = true;
       render();
       try { document.dispatchEvent(new Event("radiovaer:data")); } catch (e) {}
@@ -655,6 +656,12 @@
   }
 
 
+  // Når siste rapport fra ringqso.no for båndet på avstanden som vises ble skrevet, som « kl. 19:05».
+  function rqsoTime(band) {
+    var o = state.data.reports && state.data.reports.obs[state.path], r = o && o[band];
+    return r && r.time ? " kl. " + timeOf(r.time) : "";
+  }
+
   function renderWsprNote() {
     var wn = state.data.wspr, el = $("wsprnote"), n = 0, up = 0, down = 0;
     if (!el) return;
@@ -795,7 +802,9 @@
         var lc = c.p != null && c.p < LOW_CONF;
         out += '<td' + cls(h, i, "r" + c.rating + (gl ? " gl" : "") + (lc ? " lc" : "")) + ' title="' + bandLabel(b.name) + " kl. " + timeOf(h.time) + ": " + RLABEL[c.rating] + confText(c) + (c.es ? " (sporadisk E)" : "") +
           (gl ? " (gråsone-forsterkning)" : "") +
-          (c.wspr ? " (" + (c.wspr > 0 ? "hevet" : "senket") + " etter faktiske spotter)" : "") + '">' + (c.es ? "Es" : c.wspr ? (c.wspr > 0 ? "↑" : "↓") : "") + '</td>';
+          (c.wspr ? " (" + (c.wspr > 0 ? "hevet" : "senket") + " etter faktiske spotter)" : "") +
+          (c.rqso ? " (" + (c.rqso > 0 ? "hevet" : "senket") + " etter QSO-rapporter fra ringqso.no" + rqsoTime(b.name) + ")" : "") + '">' +
+          (c.rqso ? '<span class="rq">Q' + (c.rqso > 0 ? "↑" : "↓") + '</span>' : c.es ? "Es" : c.wspr ? (c.wspr > 0 ? "↑" : "↓") : "") + '</td>';
       });
       out += '</tr>';
     });
