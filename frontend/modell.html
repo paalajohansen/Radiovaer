@@ -103,6 +103,7 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
         <tr><td><a href="https://pskreporter.info/">PSKReporter</a></td><td>FT8-spotter for lokatorruten stedet ligger i: korreksjon nå og sporadisk E</td><td>På serveren, høyst hvert tiende minutt per rute</td></tr>
         <tr><td><a href="https://www.reversebeacon.net/">Reverse Beacon Network</a> via <a href="https://www.hamqth.com/">HamQTH.com</a></td><td>CW-spotter fra skimmere over hele verden: korreksjon nå og sporadisk E</td><td>Hver time, og på serveren høyst hvert femte minutt</td></tr>
         <tr><td>DX-cluster via <a href="https://www.hamqth.com/">HamQTH.com</a></td><td>Spotter lagt inn av radioamatører: korreksjon nå og sporadisk E</td><td>Hver time, og på serveren høyst hvert femte minutt</td></tr>
+        <tr><td><a href="https://ringqso.no/">ringqso.no</a></td><td>QSO-rapporter fra deltakerne i ringene: hvor sterkt de faktisk hørte hverandre. <a href="#ringqso">Korreksjon akkurat nå</a></td><td>Straks en rapport er skrevet inn</td></tr>
         <tr><td><a href="https://open-meteo.com/">Open-Meteo</a></td><td>Stedsnavn i søket</td><td>Når du søker</td></tr>
       </tbody>
     </table></div>
@@ -248,6 +249,20 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
     </ul>
     <p>SNR fra kildene som har det, slås sammen vektet etter antall stasjoner og avstand. Har bare DX-cluster sett et bånd, flyttes et stengt bånd til svakt, men et bånd som allerede går, beholdes. Stillhet teller fra alle kildene med aktivitet: er mange stasjoner aktive på et bånd rundt deg, men ingen er hørt på Europa- eller DX-avstand, vises den avstanden høyst som svak.</p>
     <p>Timesjobben henter RBN og DX-cluster for hele verden, så også de statiske API-filene og nettleseren bruker dem. PSKReporter hentes bare av serveren for stedet du ser på. Hvilke kilder som er med for ditt sted, står under «Rådata for denne timen».</p>
+  </section>
+
+  <section class="topic" id="ringqso">
+    <h2>QSO-rapporter fra ringqso.no</h2>
+    <p>Deltakerne i ringene på <a href="https://ringqso.no/">ringqso.no</a> skriver inn rapportene de gir hverandre, og hver rapport sendes hit med en gang. Den har lokatoren og støygulvet (på S-meteret) til den som lyttet, lokatoren til motstasjonen, S-rapporten og båndet, og gjerne modus, antenner og effekt. Dette er ekte forbindelser med vanlige stasjoner, så rapportene sier mer om hvordan et bånd er akkurat nå enn spotter fra fyrlykter og skimmere.</p>
+    <p>S-rapporten regnes om til signalstyrke (S9 = −73 dBm, 6 dB per S-enhet). Støygulvet trekkes fra, siden S-meteret viser signal og støy sammen. Så regnes signalet om til standardstasjonen (100 W og enkel antenne i begge ender, med støy som i boligstrøk), slik at det kan sammenlignes med spottene og regnes om til ratingen for <a href="#stasjon">din stasjon</a>. Er motstasjonen uleselig eller ikke hørt, vet vi bare at signalet var for svakt for modusen. Det kan bare senke prognosen. Hos en som har S9 i støy, sier det lite. Hos en som har S2, sier det mye.</p>
+    <p>Om kvelden kan et bånd gå fra 59+20 til uleselig på 5–10 minutter. Derfor teller rapportene bare kort:</p>
+    <ul>
+      <li>Vekten faller med en tidskonstant på 10 minutter. Etter 30 minutter teller ikke rapporten lenger. Rapporter fra stasjoner inntil 500 km unna teller med, mer jo nærmere de er.</li>
+      <li>En god rapport hever bare <b>halvtimen vi er i nå</b>, aldri tiden framover.</li>
+      <li>En dårlig eller uleselig rapport kan også senke neste halvtime når den er helt fersk.</li>
+      <li>Flere rapporter på samme bånd og avstand slås sammen. Er det valgt et mål, brukes rapporter med én ende nær deg og den andre nær målet til prognosen mot målet.</li>
+    </ul>
+    <p>Ruter i prognosetabellen som er flyttet på denne måten, er merket <b>Q↑</b> eller <b>Q↓</b>. Holder du pekeren over ruta, ser du når den siste rapporten ble skrevet. Kortere enn 50 km er bakkebølge og brukes ikke. Kallesignaler og lokatorer fra rapportene vises ikke.</p>
   </section>
 
   <section class="topic" id="retning">
