@@ -94,7 +94,7 @@ switch ($type) {
             $args[] = "$loc%";
         }
         $cols = ['ts', 'src', 'band', 'path', 'loc', 'lat', 'lon', 'km', 'n', 'tx', 'rx', 'pwr', 'snr_meas', 'snr_model',
-            'snr_off', 'muf', 'kp', 'nc', 'blk', 'zone', 'kpc', 'r_meas', 'r_model', 'r_cal', 'snr_norm', 'n_norm'];
+            'snr_off', 'muf', 'kp', 'nc', 'blk', 'zone', 'kpc', 'r_meas', 'r_model', 'r_cal', 'snr_norm', 'n_norm', 'silent'];
         $limit = 20000;
         $st = $db->prepare('SELECT ' . implode(',', $cols) . ' FROM calib_obs WHERE ts >= ? AND ts < ? AND '
             . implode(' AND ', $where) . " ORDER BY ts, src, band, path, loc LIMIT " . ($limit + 1));
@@ -103,6 +103,7 @@ switch ($type) {
         while ($r = $st->fetch(PDO::FETCH_ASSOC)) {
             foreach (['ts', 'n', 'tx', 'rx', 'blk', 'zone', 'kpc', 'r_meas', 'r_model', 'r_cal'] as $c) $r[$c] = (int)$r[$c];
             $r['n_norm'] = $r['n_norm'] === null ? null : (int)$r['n_norm'];
+            $r['silent'] = (int)($r['silent'] ?? 0); // 1: senderen var aktiv, men ikke hørt på avstanden
             foreach (['lat', 'lon', 'km', 'pwr', 'snr_meas', 'snr_model', 'snr_off', 'muf', 'kp', 'nc', 'snr_norm'] as $c) {
                 $r[$c] = $r[$c] === null ? null : round((float)$r[$c], in_array($c, ['lat', 'lon'], true) ? 2 : 2);
             }
@@ -119,7 +120,7 @@ switch ($type) {
         $from = htime($_GET['from'] ?? null, $to - 30 * 86400);
         if ($to - $from > 400 * 86400) hfail(400, 'Høyst 400 døgn per kall.');
         $floor = M\CALIB_FLOOR_DB + 84 + M\CALIB_CENSOR_MARGIN;
-        $use = "snr_model IS NOT NULL AND ((pwr IS NOT NULL AND snr_model + snr_off >= $floor - pwr) OR snr_norm IS NOT NULL)";
+        $use = "snr_model IS NOT NULL AND COALESCE(silent, 0) = 0 AND ((pwr IS NOT NULL AND snr_model + snr_off >= $floor - pwr) OR snr_norm IS NOT NULL)";
         $meas = 'COALESCE(snr_norm, snr_meas)';
         $st = $db->prepare("SELECT ts - (ts % 86400) AS d, COUNT(*) AS groups, SUM(n) AS spots,
             AVG(CASE WHEN r_model = r_meas THEN 1.0 ELSE 0.0 END) AS hit_raw,

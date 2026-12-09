@@ -73,7 +73,7 @@ jobs:
       - name: Hent en time med WSPR-grupper fra PHP (kalibreringen)
         working-directory: frontend/api/v1
         run: |
-          php -r 'require "lib/calib.php"; $h = intdiv(time(), 3600) * 3600 - 7200; $g = Radiovaer\calib_fetch($h); if (!$g) { fwrite(STDERR, "ingen grupper\n"); exit(1); } echo count($g), " grupper, f.eks. ", json_encode($g[0]), "\n";'
+          php -r 'require "lib/calib.php"; $h = intdiv(time(), 3600) * 3600 - 7200; $g = Radiovaer\calib_fetch($h); if (!$g) { fwrite(STDERR, "ingen grupper\n"); exit(1); } $s = array_values(array_filter($g, fn($x) => !empty($x["silent"]))); echo count($g), " grupper, ", count($s), " stille, f.eks. ", json_encode($g[0]), " ", json_encode($s[0] ?? null), "\n"; if (!$s) { fwrite(STDERR, "ingen stille grupper\n"); exit(1); }'
       # De andre spotkildene: RBN og DX-cluster via HamQTH (timesjobben) og PSKReporter for én rute (serveren).
       - name: Hent spotter fra RBN, DX-cluster og PSKReporter
         run: |

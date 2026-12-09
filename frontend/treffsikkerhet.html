@@ -91,7 +91,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
   <section class="panel">
     <h2>Etter hvor langt fram, siste 14 døgn</h2>
     <div class="scroll" id="leadTable"></div>
-    <p class="muted">Prognosen lagres 0–24 timer før og gjøres opp mot WSPR når timen kommer. En sender som er hørt godt på båndet, men ikke på Europa- eller DX-avstand, teller som stengt der. «Går når varslet åpent» er andelen der båndet faktisk gikk når prognosen sa svakt eller bedre. Det er dette sannsynlighetene i tabellen bygger på (<a href="modell.html#sikkerhet">slik regnes det</a>).</p>
+    <p class="muted">Prognosen lagres 0–24 timer før og gjøres opp mot WSPR når timen kommer. En sender som er hørt godt på båndet, men ikke på Europa- eller DX-avstand, teller som stengt der. Det samme gjelder nær-avstand når minst tre mottakere der lyttet på båndet uten å høre senderen. «Går når varslet åpent» er andelen der båndet faktisk gikk når prognosen sa svakt eller bedre. Det er dette sannsynlighetene i tabellen bygger på (<a href="modell.html#sikkerhet">slik regnes det</a>).</p>
   </section>
 
   <section class="panel">
@@ -193,7 +193,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
     var since = a.first_hour ? new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "long", year: "numeric" }).format(new Date(a.first_hour)) : "–";
     $("status").textContent = "Logget siden " + since + " · " + a.hours + " timer · oppdatert " +
       new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(a.generated_at)) +
-      (cal ? " · kalibrering fra " + new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(cal.generated_at)) + " bygger på " + cal.groups.toLocaleString("nb-NO") + " grupper" : "");
+      (cal ? " · kalibrering fra " + new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(cal.generated_at)) + " bygger på " + cal.groups.toLocaleString("nb-NO") + " grupper" + (cal.groups_silent ? " og " + cal.groups_silent.toLocaleString("nb-NO") + " stille" : "") : "");
     if (!t.groups) { $("tiles").innerHTML = ""; }
     else $("tiles").innerHTML =
       tile("SNR-avvik, modellen alene", db(t.mae_raw), "siste 14 døgn, " + t.snr_groups + " grupper") +
@@ -215,7 +215,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
         if (!s || !s.groups) return;
         var corr = cal && cal.summary && cal.summary[p] && cal.summary[p][b] ? cal.summary[p][b].mean : null;
         var better = s.mae_cal != null && s.mae_raw != null && s.mae_cal < s.mae_raw;
-        rows += "<tr><td>" + NAMES[p] + " " + b.replace("m", " m") + "</td><td>" + s.groups.toLocaleString("nb-NO") + "</td><td>" + pct(s.hit_raw) + "</td><td>" + pct(s.hit_cal) +
+        rows += "<tr><td>" + NAMES[p] + " " + b.replace("m", " m") + "</td><td>" + s.groups.toLocaleString("nb-NO") + (s.silent ? ' <span class="muted">(' + s.silent.toLocaleString("nb-NO") + " stille)</span>" : "") + "</td><td>" + pct(s.hit_raw) + "</td><td>" + pct(s.hit_cal) +
           "</td><td>" + db(s.mae_raw) + '</td><td class="' + (better ? "better" : "") + '">' + db(s.mae_cal) + "</td><td>" + db(s.snr_err_raw, true) + "</td><td>" + (corr == null ? "–" : db(corr, true)) + "</td></tr>";
       });
     });

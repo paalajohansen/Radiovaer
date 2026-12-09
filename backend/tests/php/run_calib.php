@@ -9,6 +9,14 @@ switch ($job['mode']) {
     case 'query':
         echo json_encode(['query' => M\calib_query($job['start'], $job['end']), 'groups' => M\calib_parse($job['raw'])]);
         break;
+    case 'silent':
+        echo json_encode(['active' => M\calib_active_query($job['start'], $job['end']),
+            'listen' => M\calib_listen_query($job['start'], $job['end']),
+            'groups' => M\calib_silent($job['active'], $job['listen'])], JSON_PRESERVE_ZERO_FRACTION);
+        break;
+    case 'resid':
+        echo json_encode(M\calib_silent_resid($job['model'], $job['off'], $job['floor']));
+        break;
     case 'compute':
         echo json_encode(M\calib_compute($job['obs'], $job['prev'] ?? null, $job['now']), JSON_PRESERVE_ZERO_FRACTION);
         break;

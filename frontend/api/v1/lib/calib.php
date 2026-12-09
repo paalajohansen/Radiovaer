@@ -24,6 +24,16 @@
  * korreksjonen: der ville de svake signalene som ikke ble hørt, mangle, og
  * snittet bli for høyt.
  *
+ * Stille bånd teller også. En WSPR-sender som er hørt godt på båndet (minst CALIB_SILENT_MIN_N spotter),
+ * men ikke av noen av minst CALIB_SILENT_MIN_RX mottakere som lyttet på båndet på en avstand, logges som en
+ * «stille» gruppe der (silent = 1, r_meas = 0, ingen SNR). Uten dem ser kalibreringen bare timene da båndet
+ * gikk, og blir for optimistisk på bånd som ofte er stengt. En stille gruppe sier at signalet var under det
+ * WSPR kan høre. Den teller i korreksjonen med det signalet ventes å ha vært, gitt at det ikke ble hørt
+ * (sensurert normalfordeling rundt dagens kalibrerte modell, CALIB_SILENT_SIGMA). Den brukes bare der
+ * modellen venter et signal godt over grensen, akkurat som de hørte gruppene, så utvalget ikke avhenger av
+ * utfallet. Er modellen riktig, veier hørte og stille grupper hverandre opp; er den for optimistisk, blir det
+ * flere stille grupper enn ventet, og korreksjonen går ned.
+ *
  * Spotter fra PSKReporter og RBN har ukjent effekt. De brukes til SNR-korreksjonen etter at
  * hver stasjons typiske nivå er lært og trukket fra (lib/stations.php), med halv vekt.
  */
@@ -35,6 +45,7 @@ require_once __DIR__ . '/model.php';
 require_once __DIR__ . '/wspr.php';
 require_once __DIR__ . '/confidence.php';
 require_once __DIR__ . '/stations.php';
+require_once __DIR__ . '/reliability.php'; // norm_cdf
 
 const CALIB_VERSION = 1;
 const CALIB_MIN_SPOTS = 3;
@@ -54,6 +65,10 @@ const CALIB_CENSOR_MARGIN = 8.0; // modellen må vente minst så mye over grense
 const CALIB_EVERY_S = 20 * 3600; // ny korreksjon når den forrige er eldre enn dette
 const CALIB_KEEP_D = 400;        // rådata eldre enn dette slettes (litt over ett år, for årstidene)
 const CALIB_ACCURACY_D = 60;
+const CALIB_SILENT_MIN_N = 6;    // senderen må være hørt så mange ganger på båndet (på andre avstander)
+const CALIB_SILENT_MIN_RX = 3;   // ... og så mange mottakere må ha lyttet på båndet på avstanden
+const CALIB_SILENT_SIGMA = 8.0;  // spredning i dB rundt modellen for det som ikke ble hørt
+const CALIB_SILENT_WEIGHT = 1.0; // vekt per stille gruppe, som en hørt WSPR-gruppe
 
 // ---------- Database ----------
 
@@ -93,7 +108,7 @@ function calib_schema(\PDO $db): void
         lat REAL, lon REAL, km REAL, n INTEGER, tx INTEGER, rx INTEGER, pwr REAL, snr_meas REAL,
         kp REAL, nc REAL, blk INTEGER, zone INTEGER, kpc INTEGER,
         snr_model REAL NULL, snr_off REAL, muf REAL, r_meas INTEGER, r_model INTEGER, r_cal INTEGER,
-        snr_norm REAL NULL, n_norm INTEGER NULL,
+        snr_norm REAL NULL, n_norm INTEGER NULL, silent INTEGER NULL,
         PRIMARY KEY (ts, src, band, path, loc))');
     // Tabeller fra før stasjonsnivåene: legg til kolonnene for normalisert SNR.
     try {
@@ -101,6 +116,12 @@ function calib_schema(\PDO $db): void
     } catch (\PDOException $e) {
         $db->exec('ALTER TABLE calib_obs ADD COLUMN snr_norm REAL NULL');
         $db->exec('ALTER TABLE calib_obs ADD COLUMN n_norm INTEGER NULL');
+    }
+    // ... og fra før stille grupper.
+    try {
+        $db->query('SELECT silent FROM calib_obs LIMIT 1');
+    } catch (\PDOException $e) {
+        $db->exec('ALTER TABLE calib_obs ADD COLUMN silent INTEGER NULL');
     }
     stations_schema($db);
     $db->exec('CREATE TABLE IF NOT EXISTS calib_hours (ts INTEGER NOT NULL, src VARCHAR(8) NOT NULL,
@@ -139,11 +160,83 @@ function calib_parse(array $data): array
     return $out;
 }
 
+/** Senderlokatorer som er hørt minst CALIB_SILENT_MIN_N ganger på et bånd, med antall spotter per avstand.
+ * Bare de som mangler spotter på minst én avstand, trengs. */
+function calib_active_query(int $start, int $end): string
+{
+    $fmt = 'Y-m-d H:i:s';
+    $per = implode(', ', array_map(fn($p, $r) => "countIf(distance BETWEEN {$r[0]} AND {$r[1]}) AS n_$p",
+        array_keys(WSPR_PATH_KM), WSPR_PATH_KM));
+    $none = implode(' OR ', array_map(fn($p) => "n_$p = 0", array_keys(WSPR_PATH_KM)));
+    $bands = implode(',', array_keys(WSPR_BAND_CODES));
+    return 'SELECT band, substring(tx_loc, 1, 4) AS loc, avg(tx_lat) AS lat, avg(tx_lon) AS lon, '
+        . "count() AS n, uniqExact(tx_sign) AS tx, quantileExact(0.5)(power) AS pwr, $per "
+        . "FROM wspr.rx WHERE time >= '" . gmdate($fmt, $start) . "' AND time < '" . gmdate($fmt, $end) . "' "
+        . "AND band IN ($bands) AND power BETWEEN 20 AND 50 "
+        . 'GROUP BY band, loc HAVING n >= ' . CALIB_SILENT_MIN_N . " AND ($none) FORMAT JSON";
+}
+
+/** Mottakerne som lyttet: alle som hørte minst én sender på båndet i timen, per 4-tegns lokator. */
+function calib_listen_query(int $start, int $end): string
+{
+    $fmt = 'Y-m-d H:i:s';
+    $bands = implode(',', array_keys(WSPR_BAND_CODES));
+    return 'SELECT band, substring(rx_loc, 1, 4) AS loc, avg(rx_lat) AS lat, avg(rx_lon) AS lon, uniqExact(rx_sign) AS rx '
+        . "FROM wspr.rx WHERE time >= '" . gmdate($fmt, $start) . "' AND time < '" . gmdate($fmt, $end) . "' "
+        . "AND band IN ($bands) GROUP BY band, loc FORMAT JSON";
+}
+
+/** Stille grupper: senderlokatorer som var aktive på båndet, men ikke ble hørt på en avstand der minst
+ * CALIB_SILENT_MIN_RX mottakere lyttet. Samme form som calib_parse, med snr null, n 0, rx = antall
+ * mottakere som lyttet, km = deres snittavstand og silent true. */
+function calib_silent(array $active, array $listen): array
+{
+    $ears = [];
+    foreach ($listen['data'] ?? [] as $r) {
+        $band = WSPR_BAND_CODES[(int)$r['band']] ?? null;
+        if ($band === null || !preg_match('/^[A-R]{2}[0-9]{2}$/', (string)$r['loc'])) continue;
+        $ears[$band][] = [(float)$r['lat'], (float)$r['lon'], (int)$r['rx']];
+    }
+    $out = [];
+    foreach ($active['data'] ?? [] as $a) {
+        $band = WSPR_BAND_CODES[(int)$a['band']] ?? null;
+        if ($band === null || !preg_match('/^[A-R]{2}[0-9]{2}$/', (string)$a['loc'])) continue;
+        if ((int)$a['n'] < CALIB_SILENT_MIN_N) continue;
+        $lat = (float)$a['lat']; $lon = (float)$a['lon'];
+        foreach (WSPR_PATH_KM as $path => [$lo, $hi]) {
+            if ((int)($a["n_$path"] ?? 1) > 0) continue;
+            $rx = 0; $km = 0.0;
+            foreach ($ears[$band] ?? [] as [$elat, $elon, $n]) {
+                $d = distance_km($lat, $lon, $elat, $elon);
+                if ($d < $lo || $d > $hi) continue;
+                $rx += $n;
+                $km += $n * $d;
+            }
+            if ($rx < CALIB_SILENT_MIN_RX) continue;
+            $out[] = ['band' => $band, 'loc' => $a['loc'], 'lat' => $lat, 'lon' => $lon, 'path' => $path,
+                'n' => 0, 'tx' => (int)$a['tx'], 'rx' => $rx, 'snr' => null, 'pwr' => (float)$a['pwr'],
+                'km' => round($km / $rx, 1), 'silent' => true];
+        }
+    }
+    return $out;
+}
+
+function calib_wspr_json(string $query): ?array
+{
+    $body = http_get(WSPR_URL . '?query=' . rawurlencode($query), 60);
+    $data = $body === null ? null : json_decode($body, true);
+    return is_array($data) && isset($data['data']) ? $data : null;
+}
+
+/** WSPR-gruppene for én time: de hørte (calib_parse) og de stille (calib_silent). */
 function calib_fetch(int $hour): ?array
 {
-    $body = http_get(WSPR_URL . '?query=' . rawurlencode(calib_query($hour, $hour + 3600)), 60);
-    $data = $body === null ? null : json_decode($body, true);
-    return is_array($data) && isset($data['data']) ? calib_parse($data) : null;
+    $data = calib_wspr_json(calib_query($hour, $hour + 3600));
+    if ($data === null) return null;
+    $active = calib_wspr_json(calib_active_query($hour, $hour + 3600));
+    $listen = $active === null ? null : calib_wspr_json(calib_listen_query($hour, $hour + 3600));
+    if ($listen === null) return null; // prøves igjen neste time, så de stille timene ikke mangler
+    return array_merge(calib_parse($data), calib_silent($active, $listen));
 }
 
 /** Kildene som logges. Hver kilde er en funksjon som får starten på en hel time (Unix-sekunder)
@@ -225,8 +318,11 @@ function calib_compare(array $groups, int $hour, array &$in, ?array $cal): array
     $out = [];
     foreach ($groups as $g) {
         // Uten SNR (f.eks. DX-cluster) kan ratingen ikke sammenlignes; slike grupper logges ikke ennå.
-        if (!isset($g['snr']) || !is_numeric($g['snr'])) continue;
-        $g['snr'] = (float)$g['snr'];
+        // Unntaket er stille grupper: der er svaret «stengt».
+        $silent = !empty($g['silent']);
+        if (!$silent && (!isset($g['snr']) || !is_numeric($g['snr']))) continue;
+        $g['snr'] = $silent ? null : (float)$g['snr'];
+        unset($g['silent']);
         $key = $g['loc'];
         if (!isset($cache[$key])) {
             $rows = calib_voacap($in, $g['lat']);
@@ -249,7 +345,8 @@ function calib_compare(array $groups, int $hour, array &$in, ?array $cal): array
             'ts' => $hour, 'kp' => $kp, 'nc' => $c['nc'][$g['path']],
             'blk' => $c['cell'][0], 'zone' => $c['cell'][1], 'kpc' => $c['cell'][2],
             'snr_model' => $snrModel, 'snr_off' => (float)($c['offs'][$g['path']][$g['band']] ?? 0.0),
-            'muf' => $pr['muf'], 'r_meas' => snr_rate($g['snr']), 'pwr' => $g['pwr'] ?? null,
+            'muf' => $pr['muf'], 'r_meas' => $silent ? 0 : snr_rate($g['snr']), 'pwr' => $g['pwr'] ?? null,
+            'silent' => $silent ? 1 : null,
             'r_model' => $pr['bands'][$g['band']]['rating'],
             'r_cal' => $c['cal']['paths'][$g['path']]['bands'][$g['band']]['rating'],
         ];
@@ -260,7 +357,7 @@ function calib_compare(array $groups, int $hour, array &$in, ?array $cal): array
 function calib_store(\PDO $db, int $hour, string $src, array $rows): void
 {
     $cols = ['ts', 'src', 'band', 'path', 'loc', 'lat', 'lon', 'km', 'n', 'tx', 'rx', 'pwr', 'snr_meas', 'kp', 'nc',
-        'blk', 'zone', 'kpc', 'snr_model', 'snr_off', 'muf', 'r_meas', 'r_model', 'r_cal', 'snr_norm', 'n_norm'];
+        'blk', 'zone', 'kpc', 'snr_model', 'snr_off', 'muf', 'r_meas', 'r_model', 'r_cal', 'snr_norm', 'n_norm', 'silent'];
     $db->beginTransaction();
     $st = $db->prepare('REPLACE INTO calib_obs (' . implode(',', $cols) . ') VALUES (' . implode(',', array_fill(0, count($cols), '?')) . ')');
     foreach ($rows as $r) {
@@ -268,6 +365,7 @@ function calib_store(\PDO $db, int $hour, string $src, array $rows): void
         $r['src'] = $src;
         $r['snr_norm'] = $r['snr_norm'] ?? null;
         $r['n_norm'] = $r['n_norm'] ?? null;
+        $r['silent'] = $r['silent'] ?? null;
         $st->execute(array_map(fn($c) => $r[$c], $cols));
     }
     $db->prepare('REPLACE INTO calib_hours (ts, src, groups, done_at) VALUES (?, ?, ?, ?)')
@@ -333,14 +431,28 @@ function calib_step(float $w): float
     return CALIB_MAX_STEP + (CALIB_FAST_STEP - CALIB_MAX_STEP) * $w / ($w + CALIB_FAST_W);
 }
 
+/** Hva en stille gruppe sier om avviket (målt − modell) i dB: forventet signal gitt at det var under
+ * grensen $floor, når det ventes normalfordelt rundt $mu (modell + dagens korreksjon $off). */
+function calib_silent_resid(float $model, float $off, float $floor): float
+{
+    $s = CALIB_SILENT_SIGMA;
+    $a = ($floor - ($model + $off)) / $s;
+    $phi = exp(-0.5 * $a * $a) / sqrt(2 * M_PI);
+    $cdf = max(norm_cdf($a), 1e-12);
+    return $off - $s * $phi / $cdf;
+}
+
 /** Ny kalibrering fra observasjonene. $obs gir rader med ts, path, band, blk, zone, kpc, pwr,
- * snr_meas, snr_model og eventuelt snr_norm. Rader med kjent effekt (WSPR) brukes med full
+ * snr_meas, snr_model og eventuelt snr_norm og silent. Rader med kjent effekt (WSPR) brukes med full
  * vekt; rader uten effekt, men med normalisert SNR (PSKReporter og RBN, se lib/stations.php),
- * med vekt CALIB_SPOT_WEIGHT. Der er de svake signalene alt sjekket per stasjonspar. */
+ * med vekt CALIB_SPOT_WEIGHT. Der er de svake signalene alt sjekket per stasjonspar. Stille
+ * WSPR-grupper (silent) teller med det signalet ventes å ha vært når det ikke ble hørt
+ * (calib_silent_resid), og bare der modellen venter et signal godt over grensen, som de hørte. */
 function calib_compute(iterable $obs, ?array $prev, int $now): array
 {
     $acc = []; // nivå => nøkkel => [vekt, vektet sum]
-    $used = 0; $skipped = 0; $usedSpots = 0;
+    $used = 0; $skipped = 0; $usedSpots = 0; $usedSilent = 0; $skippedSilent = 0;
+    $silentW = []; // avstand|bånd => vektet antall stille grupper som ble brukt
     foreach ($obs as $o) {
         if ($o['snr_model'] === null) continue;
         $norm = $o['snr_norm'] ?? null;
@@ -348,14 +460,22 @@ function calib_compute(iterable $obs, ?array $prev, int $now): array
         $path = (string)$o['path']; $band = (string)$o['band'];
         $blk = (int)$o['blk']; $zone = (int)$o['zone']; $kpc = (int)$o['kpc'];
         $model = (float)$o['snr_model'];
+        $silent = !empty($o['silent']);
         if ($o['pwr'] !== null) {
-            if (!calib_usable($model, calib_prev_offset($prev, $path, $band, $blk, $zone, $kpc), (float)$o['pwr'])) {
-                $skipped++;
+            $off = calib_prev_offset($prev, $path, $band, $blk, $zone, $kpc);
+            if (!calib_usable($model, $off, (float)$o['pwr'])) {
+                if ($silent) $skippedSilent++; else $skipped++;
                 continue;
             }
-            $meas = (float)$o['snr_meas'];
-            $w = 1.0;
-            $used++;
+            if ($silent) {
+                $meas = $model + calib_silent_resid($model, $off, CALIB_FLOOR_DB + 84 - (float)$o['pwr']);
+                $w = CALIB_SILENT_WEIGHT;
+                $usedSilent++;
+            } else {
+                $meas = (float)$o['snr_meas'];
+                $w = 1.0;
+                $used++;
+            }
         } else {
             $meas = (float)$norm;
             $w = CALIB_SPOT_WEIGHT;
@@ -363,6 +483,7 @@ function calib_compute(iterable $obs, ?array $prev, int $now): array
         }
         $w *= exp(-max(0, $now - (int)$o['ts']) / 86400 / CALIB_TAU_D);
         $r = clamp($meas - $model, -CALIB_RESID_MAX, CALIB_RESID_MAX);
+        if ($silent) $silentW["$path|$band"] = ($silentW["$path|$band"] ?? 0.0) + $w;
         $keys = ["$path|$band", "$path|$band|$blk", "$path|$band|$blk|$zone", "$path|$band|$blk|$zone|$kpc"];
         foreach ($keys as $lvl => $k) {
             $acc[$lvl][$k][0] = ($acc[$lvl][$k][0] ?? 0.0) + $w;
@@ -399,7 +520,8 @@ function calib_compute(iterable $obs, ?array $prev, int $now): array
             }
             $snr[$path][$band] = $cells;
             $a0 = $acc[0]["$path|$band"] ?? [0.0, 0.0];
-            $summary[$path][$band] = ['weight' => round($a0[0], 1), 'target' => round($e0, 1),
+            $summary[$path][$band] = ['weight' => round($a0[0], 1), 'silent' => round($silentW["$path|$band"] ?? 0.0, 1),
+                'target' => round($e0, 1),
                 'mean' => round($sum / ($nb * (count(CALIB_ZONES) + 1) * 2), 1)];
         }
     }
@@ -407,8 +529,10 @@ function calib_compute(iterable $obs, ?array $prev, int $now): array
         'version' => CALIB_VERSION,
         'generated_at' => iso($now),
         'source' => 'Spotter med kjent effekt (WSPR fra wspr.live), og PSKReporter og RBN normalisert med '
-            . 'stasjonenes typiske nivå (halv vekt), siste ' . CALIB_WINDOW_D . ' døgn',
+            . 'stasjonenes typiske nivå (halv vekt), siste ' . CALIB_WINDOW_D . ' døgn. Stille WSPR-grupper '
+            . '(sender aktiv, men ikke hørt på avstanden) teller som signal under grensen',
         'groups' => $used, 'groups_spots' => $usedSpots, 'spot_weight' => CALIB_SPOT_WEIGHT, 'skipped_weak' => $skipped,
+        'groups_silent' => $usedSilent, 'skipped_silent' => $skippedSilent, 'silent_sigma_db' => CALIB_SILENT_SIGMA,
         'block_hours' => CALIB_BLOCK_H, 'zones' => CALIB_ZONES, 'kp_split' => CALIB_KP_SPLIT,
         'max_step_db' => CALIB_MAX_STEP, 'fast_step_db' => CALIB_FAST_STEP, 'fast_weight' => CALIB_FAST_W,
         'max_db' => CALIB_MAX_DB,
@@ -420,7 +544,7 @@ function calib_compute(iterable $obs, ?array $prev, int $now): array
 
 function calib_rows(\PDO $db, int $since): \Generator
 {
-    $st = $db->prepare('SELECT ts, path, band, blk, zone, kpc, pwr, snr_meas, snr_model, snr_norm FROM calib_obs
+    $st = $db->prepare('SELECT ts, path, band, blk, zone, kpc, pwr, snr_meas, snr_model, snr_norm, silent FROM calib_obs
         WHERE ts >= ? AND snr_model IS NOT NULL AND (pwr IS NOT NULL OR snr_norm IS NOT NULL)');
     $st->execute([$since]);
     while ($r = $st->fetch(\PDO::FETCH_ASSOC)) yield $r;
@@ -433,9 +557,10 @@ function calib_accuracy(\PDO $db, int $now, ?array $cal): array
     $floor = CALIB_FLOOR_DB + 84 + CALIB_CENSOR_MARGIN;
     // Samme utvalg for begge SNR-avvikene: grupper der det kalibrerte signalet ventes godt over grensen
     // (WSPR), og grupper med normalisert SNR (PSKReporter og RBN, der det er sjekket per stasjonspar).
-    $use = "snr_model IS NOT NULL AND ((pwr IS NOT NULL AND snr_model + snr_off >= $floor - pwr) OR snr_norm IS NOT NULL)";
+    // Stille grupper har ingen SNR og teller bare i ratingtallene.
+    $use = "snr_model IS NOT NULL AND COALESCE(silent, 0) = 0 AND ((pwr IS NOT NULL AND snr_model + snr_off >= $floor - pwr) OR snr_norm IS NOT NULL)";
     $meas = 'COALESCE(snr_norm, snr_meas)';
-    $sel = "COUNT(*) AS groups, SUM(n) AS spots,
+    $sel = "COUNT(*) AS groups, SUM(n) AS spots, SUM(COALESCE(silent, 0)) AS silent,
         SUM(CASE WHEN r_model = r_meas THEN 1 ELSE 0 END) AS hit_raw,
         SUM(CASE WHEN r_cal = r_meas THEN 1 ELSE 0 END) AS hit_cal,
         SUM(CASE WHEN ABS(r_model - r_meas) <= 1 THEN 1 ELSE 0 END) AS w1_raw,
@@ -451,7 +576,7 @@ function calib_accuracy(\PDO $db, int $now, ?array $cal): array
         $m = (int)$r['snr_n'];
         $q = fn($k) => $n ? round((float)$r[$k] / $n, 3) : null;
         $s = fn($k) => $m ? round((float)$r[$k] / $m, 1) : null;
-        return ['groups' => $n, 'spots' => (int)$r['spots'],
+        return ['groups' => $n, 'spots' => (int)$r['spots'], 'silent' => (int)$r['silent'],
             'hit_raw' => $q('hit_raw'), 'hit_cal' => $q('hit_cal'),
             'within1_raw' => $q('w1_raw'), 'within1_cal' => $q('w1_cal'),
             'bias_raw' => $q('bias_raw'), 'bias_cal' => $q('bias_cal'),
@@ -484,7 +609,7 @@ function calib_accuracy(\PDO $db, int $now, ?array $cal): array
         'days' => $days,
         'last14' => ['all' => $total, 'paths' => $bands, 'sources' => $sources],
         'calibration' => $cal ? ['generated_at' => $cal['generated_at'], 'groups' => $cal['groups'],
-            'groups_spots' => $cal['groups_spots'] ?? 0, 'summary' => $cal['summary'] ?? null] : null,
+            'groups_spots' => $cal['groups_spots'] ?? 0, 'groups_silent' => $cal['groups_silent'] ?? 0, 'summary' => $cal['summary'] ?? null] : null,
         'stations' => calib_station_counts($db, $now),
     ];
 }
@@ -560,8 +685,8 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
         $db->prepare('DELETE FROM calib_hours WHERE ts < ?')->execute([$now - CALIB_KEEP_D * 86400]);
         stations_prune($db, $now);
         $cal = $new;
-        $msg .= "; ny kalibrering fra {$new['groups']} grupper ({$new['skipped_weak']} for svake)"
-            . " og {$new['groups_spots']} normaliserte spottgrupper";
+        $msg .= "; ny kalibrering fra {$new['groups']} grupper ({$new['skipped_weak']} for svake),"
+            . " {$new['groups_silent']} stille grupper og {$new['groups_spots']} normaliserte spottgrupper";
     }
     $stations = stations_export($db, $now);
     calib_write("$dataDir/calib/stations.json", $stations);
