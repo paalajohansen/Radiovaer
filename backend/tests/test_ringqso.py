@@ -1,5 +1,7 @@
 """Rapporter fra ringqso.no: skrive-API-et (report.php) og korreksjonen i øyeblikket (lib/ringqso.php)."""
 
+from __future__ import annotations
+
 import json
 import os
 import shutil

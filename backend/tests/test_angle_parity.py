@@ -1,6 +1,8 @@
 """Sjekker vinkelkalkulatoren: frontend/angle.js og API-et frontend/api/v1/angle.php skal svare likt,
 og svarene skal være fysisk rimelige."""
 
+from __future__ import annotations
+
 import json
 import shutil
 import subprocess

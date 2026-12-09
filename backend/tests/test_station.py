@@ -3,6 +3,8 @@
 Paritet mot PHP (lib/model.php) og nettleseren (model.js) sjekkes også her.
 """
 
+from __future__ import annotations
+
 import json
 import shutil
 import subprocess

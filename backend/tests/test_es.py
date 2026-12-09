@@ -1,5 +1,7 @@
 """Sporadisk E fra ferske spotter: midtpunkter, celler og virkning i prognosen."""
 
+from __future__ import annotations
+
 import json
 import os
 import shutil

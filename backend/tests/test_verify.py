@@ -1,6 +1,8 @@
 """Stemmer prosentene? Etterjusteringen (recal_pct i model.py, model.js og model.php) og
 sjekken på serveren (frontend/api/v1/lib/verify.php)."""
 
+from __future__ import annotations
+
 import copy
 import json
 import subprocess

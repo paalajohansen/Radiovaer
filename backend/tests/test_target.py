@@ -1,5 +1,7 @@
 """Prognose mot et valgt mål: geometri, VOACAP per retning og samme svar i Python, JS og PHP."""
 
+from __future__ import annotations
+
 import json
 import math
 import shutil

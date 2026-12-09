@@ -1,5 +1,7 @@
 """Lese-API-et: filene som skrives, formatet og at tallene er de samme som siden viser."""
 
+from __future__ import annotations
+
 import json
 import shutil
 from datetime import datetime, timezone

@@ -1,5 +1,7 @@
 """Nordlys- og polkalottdempning langs banen, og OVATION-varselet."""
 
+from __future__ import annotations
+
 import json
 import math
 import subprocess

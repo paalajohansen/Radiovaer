@@ -1,5 +1,7 @@
 """Tidlig stormvarsel: solvinden ved L1 (solarwind.py) og hvordan den hever Kp (model.kp_with_solarwind)."""
 
+from __future__ import annotations
+
 import json
 import math
 import shutil

@@ -1,5 +1,7 @@
 """Spotpar mellom stedet og målet: lenker, virkning på prognosen mot målet og samme svar i Python, JS og PHP."""
 
+from __future__ import annotations
+
 import json
 import shutil
 import subprocess

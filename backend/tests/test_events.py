@@ -1,5 +1,7 @@
 """Røntgenutbrudd, protonhendelser og estimert Kp: lesing og virkning i prognosen."""
 
+from __future__ import annotations
+
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path

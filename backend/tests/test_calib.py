@@ -1,5 +1,7 @@
 """Kalibreringen mot WSPR over tid på serveren (frontend/api/v1/lib/calib.php)."""
 
+from __future__ import annotations
+
 import json
 import shutil
 import subprocess

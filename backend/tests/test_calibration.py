@@ -1,5 +1,7 @@
 """Kalibreringen mot WSPR over tid: oppslag og bruk i modellen, likt i Python, JS og PHP."""
 
+from __future__ import annotations
+
 import json
 import shutil
 import subprocess
