@@ -186,16 +186,23 @@ def test_reliability_grows_with_power_and_easier_mode(base, band, to):
 
 
 def test_reliability_moves_within_rating_step(base):
-    """50 W mot 100 W endrer ofte ikke ratingen, men skal kunne endre sjansen."""
-    a, fa = _rel(base, "&mode=ssb&power=100", "40m")
-    b, fb = _rel(base, "&mode=ssb&power=50", "40m")
-    ra = [h["paths"]["target"]["bands"]["40m"]["rating"] for h in fa["hours"]]
-    rb = [h["paths"]["target"]["bands"]["40m"]["rating"] for h in fb["hours"]]
-    same = [i for i in range(len(a)) if ra[i] == rb[i]]
-    assert same and any(b[i] < a[i] for i in same)
-    sa = fa["hours"][0]["paths"]["target"]["snr"]["40m"]
-    sb = fb["hours"][0]["paths"]["target"]["snr"]["40m"]
-    assert sa - sb == pytest.approx(3.0, abs=0.15)
+    """Halv effekt (−3 dB) endrer ofte ikke ratingen, men skal kunne endre sjansen.
+
+    Om SNR ligger rett over en grense hele kvelden, krysser −3 dB den i alle steg. Derfor prøves
+    tre effektpar 10 dB fra hverandre (over 100 W endrer ingenting, se station_profile): grensene
+    for SSB ligger 8 dB fra hverandre, så minst ett av parene har steg der ratingen er den samme."""
+    found = False
+    for hi, lo in [(100, 50), (10, 5), (1, 0.5)]:
+        a, fa = _rel(base, f"&mode=ssb&power={hi}", "40m")
+        b, fb = _rel(base, f"&mode=ssb&power={lo}", "40m")
+        ra = [h["paths"]["target"]["bands"]["40m"]["rating"] for h in fa["hours"]]
+        rb = [h["paths"]["target"]["bands"]["40m"]["rating"] for h in fb["hours"]]
+        same = [i for i in range(len(a)) if ra[i] == rb[i]]
+        found = found or any(b[i] < a[i] for i in same)
+        sa = fa["hours"][0]["paths"]["target"]["snr"]["40m"]
+        sb = fb["hours"][0]["paths"]["target"]["snr"]["40m"]
+        assert sa - sb == pytest.approx(3.0, abs=0.15)
+    assert found
 
 
 def test_angle_link_reliability(base):
