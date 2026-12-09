@@ -34,7 +34,8 @@ def python(job: dict) -> dict:
     out = {}
     corr = job.get("corr", 1.0)
     if "stations" in job:
-        nc = model.nowcast_paths(job["lat"], job["lon"], start, job["stations"], job["sfi"], kp_at)
+        tec = model.tec_field(job.get("tec"), job["stations"])
+        nc = model.nowcast_paths(job["lat"], job["lon"], start, job["stations"], job["sfi"], kp_at, tec)
         corr = nc if job.get("full") else {k: v["factor"] for k, v in nc.items()}
         out["nc"] = nc
     vc = model.voacap_at(job["lat"], job["lon"], job["rows"]) if "rows" in job else None
@@ -56,6 +57,10 @@ def compare(job: dict) -> None:
         for pid in py["nc"]:
             assert abs(php["nc"][pid]["factor"] - py["nc"][pid]["factor"]) < 0.0015, pid
             assert [s["code"] for s in php["nc"][pid]["stations"]] == [s["code"] for s in py["nc"][pid]["stations"]]
+            tp, tq = py["nc"][pid].get("tec"), php["nc"][pid].get("tec")
+            assert (tp is None) == (tq is None), pid
+            if tp:
+                assert tp["points"] == tq["points"] and abs(tp["factor"] - tq["factor"]) < 0.0015, pid
             pp, pq = py["nc"][pid]["profile"], php["nc"][pid]["profile"]
             assert (pp is None) == (pq is None), pid
             if pp:
@@ -223,6 +228,20 @@ def test_wspr_query_and_cells_match_python():
     assert php["cells"] == wsprnow.cells(RAW)
 
 
+@pytest.mark.parametrize("lat,lon", [(59.91, 10.75), (69.65, 18.96), (78.2, 15.6), (52.52, 13.4)])
+def test_tec_nowcast(lat, lon):
+    """TEC-kartet fra GNSS kalibrert mot ionosondene, med og uten ionosonder i nærheten."""
+    from tests.test_tec import make_grid
+    now = datetime(2026, 10, 11, 5, 10, tzinfo=timezone.utc)
+    st = profiled_stations(now)
+    compare({"lat": lat, "lon": lon, "start": _iso(now), "hours": 24, "sfi": 145, "kp": 2, "full": True,
+             "stations": st, "tec": make_grid("2026-10-11T04:55:00Z"), "rows": rows(), "vsfi": 140,
+             "measured": ["nvis"], "step": 30})
+    # Uten Tromsø: nordområdene må klare seg med TEC-kartet.
+    compare({"lat": lat, "lon": lon, "start": _iso(now), "hours": 6, "sfi": 145, "kp": 2, "full": True,
+             "stations": [s for s in st if s["code"] != "TR169"], "tec": make_grid("2026-10-11T04:55:00Z")})
+
+
 def test_forecast_endpoint_matches_python(tmp_path):
     """Hele forecast.php mot samme regnestykke i Python, med testdata i en kopi av nettstedet."""
     import os
@@ -251,6 +270,9 @@ def test_forecast_endpoint_matches_python(tmp_path):
                  "time": _iso(now - timedelta(minutes=20)), "fof2": 4.1, "mufd": 13.0,
                  "profile": {"f": [round(0.2 * math.sin(k / 8), 3) for k in range(48)], "u": None}}]
     (data / "ionosondes.json").write_text(json.dumps({"stations": stations}))
+    from tests.test_tec import make_grid
+    grid = make_grid(_iso(now - timedelta(minutes=25)))
+    (data / "tec.json").write_text(json.dumps(grid))
     wspr = {"time": _iso(now - timedelta(minutes=10)), "window_min": 60, "cells": wspr_cells()}
     (data / "wspr.json").write_text(json.dumps(wspr))
     from tests.test_spots import all_cells
@@ -290,11 +312,11 @@ def test_forecast_endpoint_matches_python(tmp_path):
 
     lat, lon = 59.91, 10.75
     kp_at = validate.kp_function(indices)
-    nc = model.nowcast_paths(lat, lon, now, stations, 150.0, kp_at)
+    nc = model.nowcast_paths(lat, lon, now, stations, 150.0, kp_at, model.tec_field(grid, stations))
     rows_ = [json.loads((FX / f"voacap_lat{x}.json").read_text()) for x in (55, 60)]
     fc = model.forecast(lat, lon, now, 48, 150.0, kp_at, nc,
                         voacap=model.voacap_at(lat, lon, rows_), voacap_sfi=model.sfi_from_ssn(90),
-                        events={"xray": 2e-6, "protons": 0.5}, measured=[p for p, c in nc.items() if c["stations"]], step_minutes=30,
+                        events={"xray": 2e-6, "protons": 0.5}, measured=[p for p, c in nc.items() if c["stations"] or c["tec"]], step_minutes=30,
                         calibration=cal)
     merged = model.merge_spots([wspr, {"time": spots_file["time"], "cells": sc["rbn"]},
                                 {"time": spots_file["time"], "cells": sc["dxc"]}])
@@ -312,6 +334,8 @@ def test_forecast_endpoint_matches_python(tmp_path):
     assert php_to["target"]["spots"]["obs"]["20m"]["open"]
     assert php_to["spots"]["sources"]["rbn"]["links"] == len(sl["rbn"])
     assert abs(php["nowcast"]["nvis"]["factor"] - nc["nvis"]["factor"]) < 0.002
+    assert php["tec"] == {"time": grid["time"], "source": "hourly", "calibration_stations": 1}
+    assert all(abs(php["nowcast"][p]["tec"]["factor"] - nc[p]["tec"]["factor"]) < 0.002 for p in nc)
     assert len(php["hours"]) == 48 and php["step_minutes"] == 30
     assert php["calibration"] == {"generated_at": cal["generated_at"], "groups": cal["groups"]}
     for a, b in zip(fc, php["hours"]):

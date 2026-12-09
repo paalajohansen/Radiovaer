@@ -7,8 +7,9 @@ Kjøres av GitHub Actions hver time før filene publiseres:
 Skriver `indices.json` (NOAA SWPC, med solvinden ved L1), `ionosondes.json` (målt foF2 med døgnprofil),
 `ionosonde_history.json` (målingene de siste døgnene, se ionosondes.py),
 `wspr.json` (hvilke bånd som gikk siste time, fra WSPR-spotter),
-`spots.json` (det samme fra Reverse Beacon Network og DX-cluster) og
-`ovation.json` (NOAAs nordlysvarsel, for nordlysdempning langs banen). Avslutter
+`spots.json` (det samme fra Reverse Beacon Network og DX-cluster),
+`ovation.json` (NOAAs nordlysvarsel, for nordlysdempning langs banen) og `tec.json`
+(siste TEC-kart fra GNSS, NOAA GloTEC; se tec.py). Avslutter
 med feilkode hvis NOAA ikke svarte i det hele tatt, slik at publiseringen
 hopper over datafilene og serveren beholder forrige gode versjon. Feiler bare
 ionosondene, skrives indeksene likevel, og siden viser ren modell.
@@ -31,6 +32,7 @@ from .ovation import fetch_ovation, summary as ovation_summary
 from .solarwind import fetch_solarwind
 from .swpc import SwpcClient
 from . import spots as spotsrc
+from . import tec as tecsrc
 from .wsprnow import fetch_wspr, summary
 
 
@@ -104,6 +106,17 @@ def ionosondes(out: Path, data: dict, prev_src: str | None) -> None:
           f"(historikk {'videreført' if prev else 'bygd på nytt'}, {len(hist['stations'])} ionosonder)")
 
 
+def write_tec(out: Path) -> None:
+    """TEC-kart fra GNSS. Feiler det, skrives ingen fil, og publiseringen sletter den
+    gamle; et kart over et par timer gammelt brukes uansett ikke (model.TEC_MAX_AGE_H)."""
+    try:
+        grid = tecsrc.fetch_latest()
+        (out / "tec.json").write_text(json.dumps(grid, separators=(",", ":")), encoding="utf-8")
+        print(f"Skrev tec.json: {tecsrc.summary(grid)}, {(out / 'tec.json').stat().st_size // 1024} kB")
+    except Exception as e:  # noqa: BLE001 - siden virker uten TEC
+        print(f"Fikk ikke hentet TEC-kart: {e}", file=sys.stderr)
+
+
 def main(argv: list[str]) -> int:
     if len(argv) not in (2, 3):
         print("Bruk: python -m radiovaer.static_build <datamappe> [forrige ionosonde_history.json]", file=sys.stderr)
@@ -145,6 +158,7 @@ def main(argv: list[str]) -> int:
         print(f"Skrev ovation.json: {ovation_summary(ov)}, {(out / 'ovation.json').stat().st_size // 1024} kB")
     except Exception as e:  # noqa: BLE001 - siden virker uten OVATION
         print(f"Fikk ikke hentet OVATION-nordlysvarselet: {e}", file=sys.stderr)
+    write_tec(out)
     return 0
 
 

@@ -193,7 +193,7 @@ function profile_slot(float $t): int
 }
 
 function nowcast(float $lat, float $lon, float $now, array $stations, float $sfi, callable $kpAt,
-                 ?array $points = null, float $prior = 0.0, string $kind = 'f'): array
+                 ?array $points = null, float $prior = 0.0, string $kind = 'f', ?array $tec = null): array
 {
     $points = $points ?: [[$lat, $lon]];
     $num = $den = 0.0;
@@ -228,6 +228,24 @@ function nowcast(float $lat, float $lon, float $now, array $stations, float $sfi
         $used[$st['code']] = ['code' => $st['code'], 'name' => $st['name'], 'km' => (int)round($dmin),
             'fof2' => $st['fof2'], 'model' => round2($modelled), 'time' => $st['time']];
     }
+    // foF2 fra TEC-kartet i hvert punkt, som en ionosonde rett under punktet (se tec_field).
+    $tecUsed = null;
+    if ($tec) {
+        $tAge = ($now - $tec['t']) / 3600;
+        if ($tAge >= -0.25 && $tAge <= TEC_MAX_AGE_H) {
+            $q = TEC_WEIGHT * exp(-max(0.0, $tAge) / 2);
+            $vals = [];
+            foreach ($points as $p) {
+                $v = tec_log_ratio($tec, $p[0], $p[1], $sfi, $kpAt);
+                if ($v === null) continue;
+                $num += $q * $v;
+                $den += $q;
+                $vals[] = $v;
+            }
+            if ($vals) $tecUsed = ['time' => $tec['time'], 'points' => count($vals),
+                'factor' => round(exp(array_sum($vals) / count($vals)), 3)];
+        }
+    }
     $profile = null;
     if (max($pden) > 0) {
         $profile = [];
@@ -235,20 +253,107 @@ function nowcast(float $lat, float $lon, float $now, array $stations, float $sfi
             $profile[] = $pden[$k] > 0 ? round(clamp($pnum[$k] / ($pden[$k] + $prior), ...log_limits()), 3) : null;
         }
     }
-    if ($den == 0) return ['factor' => 1.0, 'stations' => [], 'profile' => $profile];
+    if ($den == 0) return ['factor' => 1.0, 'stations' => [], 'profile' => $profile, 'tec' => null];
     $used = array_values($used);
     usort($used, fn($a, $b) => $a['km'] <=> $b['km']);
-    return ['factor' => round(clamp(exp($num / ($den + $prior)), 0.5, 1.8), 3), 'stations' => $used, 'profile' => $profile];
+    return ['factor' => round(clamp(exp($num / ($den + $prior)), 0.5, 1.8), 3), 'stations' => $used, 'profile' => $profile,
+        'tec' => $tecUsed];
 }
 
-function nowcast_paths(float $lat, float $lon, float $now, array $stations, float $sfi, callable $kpAt): array
+function nowcast_paths(float $lat, float $lon, float $now, array $stations, float $sfi, callable $kpAt,
+                       ?array $tec = null): array
 {
     $out = [];
     foreach (array_keys(CONTROL_POINTS) as $pid) {
         $out[$pid] = nowcast($lat, $lon, $now, $stations, $sfi, $kpAt, control_points($lat, $lon, $pid),
-            $pid === 'nvis' ? 0.0 : NOWCAST_PRIOR, NOWCAST_KIND[$pid]);
+            $pid === 'nvis' ? 0.0 : NOWCAST_PRIOR, NOWCAST_KIND[$pid], $tec);
     }
     return $out;
+}
+
+// ---------- foF2 fra GNSS-TEC mellom ionosondene (som tec_field og tec_fof2 i model.py) ----------
+const TEC_K0 = 3.0;
+const TEC_MIN = 1.0;
+const TEC_MAX_AGE_H = 2.0;
+const TEC_WEIGHT = 0.3;
+const TEC_CAL_KM = 1000.0;
+const TEC_CAL_MAX_KM = 3000.0;
+const TEC_CAL_PRIOR = 0.5;
+const TEC_CAL_MAX_DT_H = 1.0;
+
+function tec_bracket(array $xs, float $x): ?array
+{
+    $n = count($xs);
+    if ($x < $xs[0] || $x > $xs[$n - 1]) return null;
+    for ($i = 0; $i < $n - 1; $i++) if ($x <= $xs[$i + 1]) return [$i, $i + 1, ($x - $xs[$i]) / ($xs[$i + 1] - $xs[$i])];
+    return [$n - 1, $n - 1, 0.0];
+}
+
+function tec_at(array $grid, float $lat, float $lon): ?float
+{
+    $lats = $grid['lats']; $lons = $grid['lons']; $vals = $grid['tec'];
+    $nl = count($lons);
+    $bl = count($lats) > 1 ? tec_bracket($lats, $lat) : null;
+    if ($bl === null) return null;
+    $x = fmod(fmod($lon - $lons[0], 360) + 360, 360) + $lons[0];
+    if ($x > $lons[$nl - 1]) {
+        $span = $lons[0] + 360 - $lons[$nl - 1];
+        if ($span > 2 * ($lons[1] - $lons[0])) return null;
+        [$j0, $j1, $fx] = [$nl - 1, 0, ($x - $lons[$nl - 1]) / $span];
+    } else {
+        $b = tec_bracket($lons, $x);
+        if ($b === null) return null;
+        [$j0, $j1, $fx] = $b;
+    }
+    [$i0, $i1, $fy] = $bl;
+    $c = [$vals[$i0][$j0], $vals[$i0][$j1], $vals[$i1][$j0], $vals[$i1][$j1]];
+    foreach ($c as $v) if ($v === null) return null;
+    $a = $c[0] + ($c[1] - $c[0]) * $fx;
+    $b2 = $c[2] + ($c[3] - $c[2]) * $fx;
+    return $a + ($b2 - $a) * $fy;
+}
+
+/** TEC-kartet klart til bruk: tidspunkt og kalibreringen mot ionosondene; se tec_field i model.py. */
+function tec_field(?array $grid, array $stations): ?array
+{
+    if (!$grid || empty($grid['tec'])) return null;
+    $t = parse_time($grid['time']);
+    $cal = [];
+    foreach ($stations as $st) {
+        if (!isset($st['fof2']) || !empty($st['tec']) || empty($st['time'])) continue;
+        $dt = abs(parse_time($st['time']) - $t) / 3600;
+        $v = tec_at($grid, (float)$st['lat'], (float)$st['lon']);
+        if ($dt > TEC_CAL_MAX_DT_H || $v === null || $v < TEC_MIN) continue;
+        $cal[] = [(float)$st['lat'], (float)$st['lon'], log($st['fof2'] / sqrt(TEC_K0 * $v))];
+    }
+    return ['time' => $grid['time'], 't' => $t, 'grid' => $grid, 'cal' => $cal];
+}
+
+function tec_fof2(array $field, float $lat, float $lon): ?float
+{
+    $v = tec_at($field['grid'], $lat, $lon);
+    if ($v === null || $v < TEC_MIN) return null;
+    $num = $den = $wide = 0.0;
+    $n = 0;
+    foreach ($field['cal'] as [$clat, $clon, $c]) {
+        $d = distance_km($lat, $lon, $clat, $clon);
+        if ($d > TEC_CAL_MAX_KM) continue;
+        $w = 1 / (1 + ($d / TEC_CAL_KM) ** 2);
+        $num += $w * $c;
+        $den += $w;
+        $wide += $c;
+        $n++;
+    }
+    if ($n === 0) return null;
+    return sqrt(TEC_K0 * $v) * exp(($num + TEC_CAL_PRIOR * $wide / $n) / ($den + TEC_CAL_PRIOR));
+}
+
+function tec_log_ratio(array $field, float $lat, float $lon, float $sfi, callable $kpAt): ?float
+{
+    $f = tec_fof2($field, $lat, $lon);
+    if ($f === null) return null;
+    $t = $field['t'];
+    return clamp(log($f / iono($lat, $lon, $t, $sfi, $kpAt($t))['fof2']), ...log_limits());
 }
 
 /** foF2-faktoren $ahead timer fram ved tidspunkt $t; se correction_at i model.py. */
@@ -258,7 +363,7 @@ function correction_at($c, float $ahead, float $t): float
     $f = (float)($c['factor'] ?? 1.0);
     $p = !empty($c['profile']) ? $c['profile'][profile_slot($t)] : null;
     if ($p === null) return $f ** exp(-$ahead / NOWCAST_TAU_H);
-    if (empty($c['stations'])) return exp($p);
+    if (empty($c['stations']) && empty($c['tec'])) return exp($p);
     $w = exp(-$ahead / PROFILE_TAU_H);
     return exp($w * log($f) + (1 - $w) * $p);
 }
@@ -1084,9 +1189,10 @@ function voacap_target(float $lat, float $lon, array $corners, float $az, float 
     return mix(['t' => $rows[0]], ['t' => $rows[1]], $f)['t'];
 }
 
-function nowcast_target(float $lat, float $lon, float $now, array $stations, float $sfi, callable $kpAt, array $path): array
+function nowcast_target(float $lat, float $lon, float $now, array $stations, float $sfi, callable $kpAt, array $path,
+                        ?array $tec = null): array
 {
-    return nowcast($lat, $lon, $now, $stations, $sfi, $kpAt, $path['points'], NOWCAST_PRIOR, NOWCAST_KIND[$path['class']]);
+    return nowcast($lat, $lon, $now, $stations, $sfi, $kpAt, $path['points'], NOWCAST_PRIOR, NOWCAST_KIND[$path['class']], $tec);
 }
 
 /** Gråsone på stien mot målet (som target_grayline i model.py). */

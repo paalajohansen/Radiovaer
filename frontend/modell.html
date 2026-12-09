@@ -98,6 +98,7 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
         <tr><td>GOES via NOAA SWPC</td><td>Røntgenfluks (solutbrudd) og protonfluks</td><td>Hver time</td></tr>
         <tr><td><a href="https://www.voacap.com/">VOACAP</a> (<a href="https://github.com/jawatson/voacapl">voacapl</a>)</td><td>Grunnmodellen: signal/støy og MUF per bånd og time for et rutenett over kloden</td><td>Når måneden eller solflekktallet endrer seg</td></tr>
         <tr><td><a href="https://prop.kc2g.com/">prop.kc2g.com</a> (GIRO, INGV)</td><td>Målt foF2, MUF(3000) og høyden på F2-toppen fra ionosonder verden over, og målingene de siste døgnene</td><td>Hver time, og på serveren når målingene er over fem minutter gamle</td></tr>
+        <tr><td><a href="https://www.swpc.noaa.gov/products/glotec">NOAA SWPC GloTEC</a></td><td>TEC-kart fra GNSS (totalt elektroninnhold) som fyller inn foF2 mellom ionosondene</td><td>Hver time, og på serveren høyst hvert tiende minutt</td></tr>
         <tr><td><a href="https://wspr.live/">wspr.live</a> (WSPRnet)</td><td>WSPR-spotter: korreksjon nå, sporadisk E og treffsikkerhet</td><td>Hver time, og på serveren når spottene er over ti minutter gamle</td></tr>
         <tr><td><a href="https://pskreporter.info/">PSKReporter</a></td><td>FT8-spotter for lokatorruten stedet ligger i: korreksjon nå</td><td>På serveren, høyst hvert tiende minutt per rute</td></tr>
         <tr><td><a href="https://www.reversebeacon.net/">Reverse Beacon Network</a> via <a href="https://www.hamqth.com/">HamQTH.com</a></td><td>CW-spotter fra skimmere over hele verden: korreksjon nå</td><td>Hver time, og på serveren høyst hvert femte minutt</td></tr>
@@ -181,6 +182,17 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
     <p>De neste timene går justeringen over mot en døgnprofil: hvor mye modellen har bommet til samme halvtime på døgnet de siste fem døgnene, målt av de samme ionosondene. Modellen bommer nemlig på samme måte dag etter dag, for eksempel for lavt ved soloppgang og i nordlyssonen og for høyt om kvelden. Har ingen ionosonde i nærheten ferske målinger, brukes profilen alene.</p>
     <p>Hvor godt treffer det? I en tilbakeprøving over fire uker (10. november til 8. desember 2026) ble seks europeiske ionosonder spådd ut fra de andre. Feilen i foF2 var 36 % med ren modell, 24 % med justering nå og 26–28 % fra tre timer til et døgn fram. Uten døgnprofilen var den tilbake på 36 % etter et halvt døgn. For MUF(3000) falt feilen fra 41 % til 26–29 %. Nord i Norge er feilen større når Tromsø mangler, fordi nærmeste andre ionosonde ligger 1700 km unna.</p>
     <p>Ionosondedataene kommer fra GIRO (Reinisch og Galkin, <cite>Earth, Planets and Space</cite> 63, 377–381, 2011) og INGV. Takk til Tromsø geofysiske observatorium ved UiT Norges arktiske universitet for ionosonden i Tromsø, og til KC2G for å samle dataene.</p>
+  </section>
+
+  <section class="topic" id="tec">
+    <h2>TEC-kart fra GNSS mellom ionosondene</h2>
+    <p>Det er langt mellom ionosondene, og de er ikke alltid i drift. Nord i Norge er Tromsø den eneste; når den mangler, ligger nærmeste andre ionosonde 1700 km unna. Da fyller vi inn med TEC-kart fra GNSS.</p>
+    <p>TEC (totalt elektroninnhold) er antallet frie elektroner i en søyle fra bakken og opp gjennom hele ionosfæren. Det måles fra tusenvis av GPS- og andre GNSS-mottakere verden over, fordi signalene fra satellittene forsinkes litt ulikt på de to frekvensene. NOAA samler målingene i <a href="https://www.swpc.noaa.gov/products/glotec">GloTEC</a>, et kart over hele kloden (2,5° × 5°) som kommer hvert tiende minutt. Dataene er offentlige.</p>
+    <h3>Fra TEC til foF2</h3>
+    <p>Elektrontettheten på toppen av F2-laget (NmF2) er omtrent TEC delt på «slabtykkelsen» τ, typisk 200–400 km, og foF2² er proporsjonal med NmF2. Vi starter med <code>foF2 = √(3 · TEC)</code> (TEC i TECU, τ ≈ 270 km). Slabtykkelsen varierer med tid på døgnet, årstid og sted, så den kalibreres mot ionosondene som har ferske målinger: ved hver ionosonde ser vi hvor mye målt foF2 avviker fra det TEC alene gir, og det avviket brukes mellom ionosondene, mest fra de nærmeste (innen 1000 km), ellers snittet av alle innen 3000 km. TEC-kartet gir formen mellom ionosondene, ionosondene gir nivået.</p>
+    <h3>Slik brukes det</h3>
+    <p>I hvert punkt der signalet reflekteres (se <a href="#ionosonder">ionosonder</a>) teller foF2 fra TEC-kartet som en ionosonde rett under punktet, med vekt som en fersk ionosonde rundt 750 km unna. Der det finnes ionosonder i nærheten, teller de mest. Der det er langt til nærmeste, er det TEC-kartet som bærer justeringen. På nær-avstanden settes MUF da også etter foF2 fra TEC, på samme måte som etter en målt foF2. Kart over to timer gamle brukes ikke.</p>
+    <!-- TILBAKEPRØVING-TEC -->
   </section>
 
   <section class="topic" id="lag">

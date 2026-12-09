@@ -103,11 +103,13 @@
     // Én justering per avstand, regnet der signalet reflekteres (midtveis på hvert hopp).
     // Timene framover går justeringen over mot døgnprofilen: hvor mye modellen har bommet
     // til samme tid de siste døgnene.
-    var none = { factor: 1, stations: [], profile: null };
+    // TEC-kartet fra GNSS fyller inn mellom ionosondene (kalibrert mot dem).
+    var none = { factor: 1, stations: [], profile: null, tec: null };
+    var tec = state.ionosondes ? M.tecField(state.tec, state.ionosondes.stations) : null;
     var nc = !state.ionosondes ? { nvis: none, eu: none, dx: none }
-      : M.nowcastPaths(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt);
+      : M.nowcastPaths(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt, tec);
     var corr = nc;
-    function measuredPaths(nc) { return Object.keys(nc).filter(function (k) { return nc[k].stations.length > 0; }); }
+    function measuredPaths(nc) { return Object.keys(nc).filter(function (k) { return nc[k].stations.length > 0 || !!nc[k].tec; }); }
     var vc = voacapHere(), meta = state.voacap.meta, vsfi = vc ? M.sfiFromSsn(meta.ssn) : null;
     // Til slutt flyttes de nærmeste timene mot det spottene rundt stedet viste siste time
     // (WSPR, Reverse Beacon Network og DX-cluster fra timesjobben; serveren legger til PSKReporter).
@@ -118,7 +120,7 @@
     var tg = null;
     if (state.target) {
       var tp = M.targetPath(p.lat, p.lon, state.target.lat, state.target.lon);
-      var tnc = state.ionosondes ? M.nowcastTarget(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt, tp) : none;
+      var tnc = state.ionosondes ? M.nowcastTarget(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt, tp, tec) : none;
       var vt = voacapTargetHere(tp), tsfi = meta ? M.sfiFromSsn(meta.ssn) : null;
       M.addTarget(hours, p.lat, p.lon, tp, sfi, kpAt, tnc, vt, tsfi, events, state.calib);
       tg = { path: tp, nowcast: tnc, voacap: !!vt, vt: vt };
@@ -233,6 +235,13 @@
     }).then(function (d) { state.ionosondes = d; }).catch(function () { state.ionosondes = null; });
   }
 
+  function loadTec() {
+    return fetch("data/tec.json", { cache: "no-cache" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (d) { state.tec = d; }).catch(function () { state.tec = null; });
+  }
+
   function loadWspr() {
     return fetch("data/wspr.json", { cache: "no-cache" }).then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
@@ -271,7 +280,7 @@
   }
 
   function loadAll() {
-    return loadIonosondes().then(loadWspr).then(loadSpots).then(loadCalibration).then(loadOvation).then(loadVoacapMeta).then(loadVoacapRows).then(loadVoacapDir).then(loadIndices);
+    return loadIonosondes().then(loadTec).then(loadWspr).then(loadSpots).then(loadCalibration).then(loadOvation).then(loadVoacapMeta).then(loadVoacapRows).then(loadVoacapDir).then(loadIndices);
   }
 
   function loadIndices() {
@@ -523,6 +532,10 @@
           return esc(x.code) + " " + num(x.fof2, 2) + "/" + num(x.model, 2);
         }).join(", ") : "ingen") + ")";
       }).join(" · ") + " <small>målt/modell MHz</small>"],
+      ["TEC-kart (GNSS)", M.PATHS.some(function (pp) { return nc[pp.id].tec; }) ? M.PATHS.map(function (pp) {
+        var tc = nc[pp.id].tec;
+        return SHORT[pp.id] + " " + (tc ? "× " + num(tc.factor, 3) : "–");
+      }).join(" · ") + " <small>foF2 fra TEC / modell, kart " + esc(((M.PATHS.map(function (pp) { return nc[pp.id].tec; }).filter(Boolean)[0] || {}).time || "").replace("T", " ").replace(":00Z", "")) + " UTC</small>" : "ikke brukt"],
       ["foF2 brukt", num(corr, 2) + " MHz over stedet · MUF-faktor mot VOACAP " + M.PATHS.map(function (pp) {
         return SHORT[pp.id] + " × " + num(io.fof2 * M.correctionAt(nc[pp.id], 0, t) / base, 3);
       }).join(", ")],
@@ -607,6 +620,16 @@
     var hasProfile = M.PATHS.some(function (p) { return nc[p.id].profile; });
     var profText = "De neste timene går justeringen over mot døgnprofilen: hvor mye modellen har bommet til samme tid på døgnet de siste " +
       "fem døgnene, målt av de samme ionosondene.";
+    var tecPaths = M.PATHS.filter(function (p) { return nc[p.id].tec; });
+    var tecText = tecPaths.length ? "TEC-kartet fra GNSS fyller inn mellom ionosondene (" + tecPaths.map(function (p) {
+      var pct = Math.round((nc[p.id].tec.factor - 1) * 100);
+      return SHORT[p.id] + " " + (pct > 0 ? "+" : "") + pct + " %";
+    }).join(", ") + "). " : "";
+    if (!Object.keys(all).length && tecPaths.length) {
+      el.textContent = "Ingen ionosonde har ferske målinger nær deg eller langs stiene. " + tecText +
+        (hasProfile ? profText : "Justeringen avtar mot ren modell de neste timene.");
+      return;
+    }
     if (!Object.keys(all).length) {
       el.textContent = hasProfile ? "Ingen ionosonde har ferske målinger nær deg eller langs stiene, så prognosen justeres bare etter døgnprofilen: " +
         "hvor mye modellen har bommet til samme tid på døgnet de siste fem døgnene."
@@ -615,12 +638,12 @@
     }
     var parts = M.PATHS.map(function (p) {
       var pct = Math.round((nc[p.id].factor - 1) * 100);
-      return SHORT[p.id] + " " + (nc[p.id].stations.length ? (pct > 0 ? "+" : "") + pct + " %" : "ingen data");
+      return SHORT[p.id] + " " + (nc[p.id].stations.length || nc[p.id].tec ? (pct > 0 ? "+" : "") + pct + " %" : "ingen data");
     });
     var near = nc.nvis.stations[0];
     el.textContent = "MUF justert mot målinger der signalet reflekteres (foF2 på kort hold, MUF(3000) for DX): " + parts.join(", ") + ". " +
       (near ? "Nærmeste ionosonde: " + near.name.split(",")[0] + " " + near.fof2.toFixed(1) + " MHz (modellen sa " + near.model.toFixed(1) + "). " : "") +
-      (hasProfile ? profText : "Justeringen avtar mot ren modell de neste timene.");
+      tecText + (hasProfile ? profText : "Justeringen avtar mot ren modell de neste timene.");
   }
 
 
@@ -683,6 +706,7 @@
         tp.hops + " hopp. MUF styres der signalet reflekteres " + pts + ". " +
         (nc.stations.length ? "Ionosonder langs stien: " + nc.stations.slice(0, 3).map(function (x) { return x.name.split(",")[0]; }).join(", ") +
           " (" + ((nc.factor - 1) * 100 > 0 ? "+" : "") + Math.round((nc.factor - 1) * 100) + " % på foF2). " : "Ingen ionosonder med ferske målinger langs stien. ") +
+        (nc.tec ? "TEC-kartet fra GNSS gir " + ((nc.tec.factor - 1) * 100 > 0 ? "+" : "") + Math.round((nc.tec.factor - 1) * 100) + " % på foF2 der. " : "") +
         (tg.voacap ? "VOACAP for denne retningen og avstanden." : "VOACAP-tabellene per retning er ikke lastet, så målet bruker den enkle modellen.") +
         " " + targetSpotText(tg))) + more;
   }
