@@ -48,6 +48,7 @@ def test_query_groups_by_distance_bin():
     q = out["query"]
     for i, (lo, hi, _) in enumerate(BINS):
         assert f"distance >= {lo} AND distance < {hi}, {i}" in q
+    assert "LIMIT 120 BY dbin" in q
     assert "GROUP BY band, loc, dbin" in q and "distance >= 400 AND distance < 20000" in q
     assert out["groups"] == [{"band": "20m", "loc": "JO59", "lat": 59.5, "lon": 10.9, "dbin": 3, "path": "dx", "n": 12,
                               "tx": 1, "rx": 9, "snr": 30.0, "pwr": 37.0, "km": 7100.0}]

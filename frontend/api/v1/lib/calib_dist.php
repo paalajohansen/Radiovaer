@@ -29,6 +29,8 @@ require_once __DIR__ . '/calib.php';
 const CALIB_DIST_BINS = [[400, 1000, 'eu'], [1000, 2500, 'eu'], [2500, 5000, 'dx'], [5000, 10000, 'dx'], [10000, 20000, 'dx']];
 const CALIB_DIST_AZ = [0, 45, 90, 135, 180, 225, 270, 315];
 const CALIB_DIST_SRC = 'wspr';
+// Grupper per bøtte og time: de korte avstandene har flest spotter og ville ellers fortrengt DX.
+const CALIB_DIST_PER_BIN = 120;
 
 function calib_dist_schema(\PDO $db): void
 {
@@ -57,7 +59,7 @@ function calib_dist_query(int $start, int $end): string
         . "FROM wspr.rx WHERE time >= '" . gmdate($fmt, $start) . "' AND time < '" . gmdate($fmt, $end) . "' "
         . "AND band IN ($bands) AND power BETWEEN 20 AND 50 AND distance >= $lo AND distance < $hi "
         . 'GROUP BY band, loc, dbin HAVING n >= ' . CALIB_MIN_SPOTS
-        . ' ORDER BY n DESC LIMIT ' . CALIB_MAX_GROUPS . ' FORMAT JSON';
+        . ' ORDER BY n DESC LIMIT ' . CALIB_DIST_PER_BIN . ' BY dbin FORMAT JSON';
 }
 
 function calib_dist_parse(array $data): array
