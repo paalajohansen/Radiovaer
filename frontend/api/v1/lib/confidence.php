@@ -58,8 +58,8 @@ function conf_log(\PDO $db, int $hour, array $rows, array &$in, ?array $cal): in
         $vrows = calib_voacap($in, $l['lat']);
         $vc = $vrows ? voacap_at($l['lat'], $l['lon'], $vrows) : null;
         // Som prognosen på nettsiden: ionosondejustering med døgnprofil for timene framover.
-        $nc = nowcast_paths($l['lat'], $l['lon'], $t, $in['stations'], $in['sfi'], $in['kpAt']);
-        $measured = array_keys(array_filter($nc, fn($n) => count($n['stations']) > 0));
+        $nc = nowcast_paths($l['lat'], $l['lon'], $t, $in['stations'], $in['sfi'], $in['kpAt'], $in['tec'] ?? null);
+        $measured = array_keys(array_filter($nc, fn($n) => count($n['stations']) > 0 || !empty($n['tec'])));
         $fc = forecast($l['lat'], $l['lon'], $t, $steps, $in['sfi'], $in['kpAt'], $nc, $vc, $vc ? $in['vsfi'] : null,
             $in['events'], $measured, 30, $cal);
         foreach (CONF_LEADS as $lead) {

@@ -100,6 +100,8 @@ class Inputs:
         self.rows, self.meta = load_voacap_rows(data_dir)
         self.wspr = _read(data_dir / "wspr.json")
         self.spots_file = _read(data_dir / "spots.json")
+        # TEC-kart fra GNSS, kalibrert mot ionosondene (model.tec_field).
+        self.tec = model.tec_field(_read(data_dir / "tec.json"), self.stations) if hasattr(model, "tec_field") else None
         # Kalibreringen mot spotter over tid, regnet ut på serveren (frontend/api/v1/lib/calib.php).
         cal = _read(data_dir / "calib" / "calibration.json")
         self.cal = cal if cal and cal.get("snr") else None
@@ -127,13 +129,13 @@ class Inputs:
         self.use_wspr = bool(self.spots and self.spots.get("cells") and hasattr(model, "apply_wspr"))
 
     def forecast(self, lat: float, lon: float) -> tuple[list[dict], dict]:
-        nc = model.nowcast_paths(lat, lon, self.now, self.stations, self.sfi, self.kp_at)
+        nc = model.nowcast_paths(lat, lon, self.now, self.stations, self.sfi, self.kp_at, self.tec)
         vc = model.voacap_at(lat, lon, voacap_rows_around(lat, self.rows)) if self.rows else None
         kw = {"step_minutes": self.step} if self.step != 60 else {}
         steps = model.forecast(
             lat, lon, self.now, HOURS * 60 // self.step, self.sfi, self.kp_at,
             nc, voacap=vc, voacap_sfi=self.vsfi if vc else None,
-            events=self.events, measured=[p for p, c in nc.items() if c["stations"]], calibration=self.cal, **kw)
+            events=self.events, measured=[p for p, c in nc.items() if c["stations"] or c.get("tec")], calibration=self.cal, **kw)
         obs = obs_time = None
         if self.use_wspr:
             obs = model.wspr_nowcast(lat, lon, self.spots["cells"])
@@ -186,6 +188,9 @@ def forecast_doc(inp: Inputs, lat: float, lon: float, place: dict) -> dict:
             "sfi": inp.sfi,
             "ionosonde_factor": {p: c["factor"] for p, c in nc.items()},
             "ionosondes": sorted({s["code"] for c in nc.values() for s in c["stations"]}),
+            # TEC-kartet fra GNSS som er brukt (tidspunkt), og foF2-faktoren det alene gir per avstand.
+            "tec": {"time": inp.tec["time"], "factor": {p: (c.get("tec") or {}).get("factor") for p, c in nc.items()}}
+            if inp.tec and any(c.get("tec") for c in nc.values()) else None,
             "wspr": inp.use_wspr,
             "ovation": inp.ovation["time"] if inp.ovation else None,
             # Hvilke spotkilder justeringen bygger på (wspr, rbn, dxc).
