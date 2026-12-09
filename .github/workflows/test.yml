@@ -74,6 +74,7 @@ jobs:
         working-directory: frontend/api/v1
         run: |
           php -r 'require "lib/calib.php"; $h = intdiv(time(), 3600) * 3600 - 7200; $g = Radiovaer\calib_fetch($h); if (!$g) { fwrite(STDERR, "ingen grupper\n"); exit(1); } echo count($g), " grupper, f.eks. ", json_encode($g[0]), "\n";'
+          php -r 'require "lib/calib.php"; $h = intdiv(time(), 3600) * 3600 - 7200; $g = Radiovaer\calib_dist_fetch($h); if (!$g) { fwrite(STDERR, "ingen grupper per avstand\n"); exit(1); } $n = array_count_values(array_column($g, "dbin")); ksort($n); echo count($g), " grupper per avstand, per bøtte ", json_encode($n), "\n";'
       # De andre spotkildene: RBN og DX-cluster via HamQTH (timesjobben) og PSKReporter for én rute (serveren).
       - name: Hent spotter fra RBN, DX-cluster og PSKReporter
         run: |

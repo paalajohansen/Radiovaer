@@ -166,6 +166,15 @@ def test_calibration_for_the_path_class_is_applied():
     assert changed > 0
 
 
+def test_calibration_for_the_path_length_is_applied():
+    jobs = {j["name"]: j for j in _jobs()}
+    for name in ("tokyo", "new_york"):
+        base = {k: v for k, v in jobs[name].items() if k != "events"}
+        dist = {k: v for k, v in jobs[f"{name}_dist"].items() if k != "events"}
+        a, b = python(base)["fc"], python(dist)["fc"]
+        assert sum(x["paths"]["target"]["bands"] != y["paths"]["target"]["bands"] for x, y in zip(a, b)) > 0, name
+
+
 def test_proton_event_damps_polar_target():
     start = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
     quiet, _ = _target_hours(*TARGETS["anchorage"], start, events={"xray": None, "protons": None})
@@ -217,6 +226,12 @@ def _jobs():
     out.append({**ny, "name": "station_quiet", "station": {"mode": "cw", "power": 1000, "noise": "quiet"}})
     out.append({**ny, "name": "station_city", "cal": cal, "station": {"noise": "city"}})
     next(j for j in out if j["name"] == "new_york")["cal"] = cal
+    # Kalibrering per strekning: −10 dB på 20 m for 5000–10 000 km utenom kvelden, +3 dB for 10 000–20 000 km.
+    dist = {"bins": [[400, 1000, "eu"], [1000, 2500, "eu"], [2500, 5000, "dx"], [5000, 10000, "dx"], [10000, 20000, "dx"]],
+            "delta": [{}, {}, {"20m": [1.0] * 8}, {"20m": [-10.0] * 6 + [0.0] * 2}, {"20m": [3.0] * 8, "15m": [4.0] * 8}]}
+    for name in ("new_york", "tokyo"):
+        j = next(j for j in out if j["name"] == name)
+        out.append({**j, "name": f"{name}_dist", "cal": {**cal, "dist": dist}})
     for j in out:
         j["lats"], j["lons"] = voacap.LATS, voacap.LONS
     return out

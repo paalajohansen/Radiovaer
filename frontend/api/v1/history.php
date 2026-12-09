@@ -9,6 +9,9 @@
  *       Hvilke timer som er logget, per kilde, med antall grupper.
  *   GET history.php?type=calibration[&at=2026-12-05]
  *       Uten at: listen over utregnede kalibreringer. Med at: kalibreringen som gjaldt da.
+ *   GET history.php?type=dist&from=…&to=…[&band=20m&path=dx&loc=JO59&dbin=3&format=csv]
+ *       WSPR-grupper per avstandsbøtte (lib/calib_dist.php): målt SNR, VOACAP for klassen og for
+ *       gruppens avstand. Høyst 7 døgn og 20 000 rader per kall.
  *   GET history.php?type=confidence[&from=…&to=…&band=…&path=…&lead=6]
  *       Prognoser gjort opp mot WSPR (lib/confidence.php): antall per døgn, avstand, bånd, ledetid
  *       (timer), Kp-klasse, varslet rating og målt rating. Grunnlaget for "p" i prognosen. Høyst 400 døgn.
@@ -117,6 +120,44 @@ switch ($type) {
         if ($more) array_pop($rows);
         hout(['type' => 'obs', 'from' => M\iso($from), 'to' => M\iso($to), 'count' => count($rows), 'truncated' => $more,
             'rows' => $rows], $format, array_merge(['time'], $cols));
+
+    case 'dist':
+        M\calib_dist_schema($db);
+        $to = htime($_GET['to'] ?? null, $now);
+        $from = htime($_GET['from'] ?? null, $to - 86400);
+        if ($to <= $from) hfail(400, 'to må være etter from.');
+        if ($to - $from > 7 * 86400) hfail(400, 'Høyst 7 døgn per kall.');
+        if (isset($_GET['loc']) && $_GET['loc'] !== '') {
+            $loc = strtoupper($_GET['loc']);
+            if (!preg_match('/^[A-R]{2}([0-9]{2})?$/', $loc)) hfail(400, 'loc er 2 eller 4 tegn av en lokator, f.eks. JO eller JO59.');
+            $where[] = 'loc LIKE ?';
+            $args[] = "$loc%";
+        }
+        if (isset($_GET['dbin']) && $_GET['dbin'] !== '') {
+            if (!isset(M\CALIB_DIST_BINS[(int)$_GET['dbin']]) || !ctype_digit($_GET['dbin'])) hfail(400, 'dbin er 0–' . (count(M\CALIB_DIST_BINS) - 1) . '.');
+            $where[] = 'dbin = ?';
+            $args[] = (int)$_GET['dbin'];
+        }
+        $cols = ['ts', 'src', 'band', 'dbin', 'path', 'loc', 'lat', 'lon', 'km', 'n', 'tx', 'rx', 'pwr', 'snr_meas',
+            'snr_model', 'snr_km', 'kp', 'blk', 'zone', 'kpc'];
+        $limit = 20000;
+        $st = $db->prepare('SELECT ' . implode(',', $cols) . ' FROM calib_dist WHERE ts >= ? AND ts < ? AND '
+            . implode(' AND ', $where) . ' ORDER BY ts, band, dbin, loc LIMIT ' . ($limit + 1));
+        $st->execute(array_merge([$from, $to], $args));
+        $rows = [];
+        while ($r = $st->fetch(PDO::FETCH_ASSOC)) {
+            foreach (['ts', 'dbin', 'n', 'tx', 'rx', 'blk', 'zone', 'kpc'] as $c) $r[$c] = (int)$r[$c];
+            foreach (['lat', 'lon', 'km', 'pwr', 'snr_meas', 'snr_model', 'snr_km', 'kp'] as $c) {
+                $r[$c] = $r[$c] === null ? null : round((float)$r[$c], 2);
+            }
+            $r['km_bin'] = array_slice(M\CALIB_DIST_BINS[$r['dbin']], 0, 2);
+            $r['time'] = M\iso($r['ts']);
+            $rows[] = $r;
+        }
+        $more = count($rows) > $limit;
+        if ($more) array_pop($rows);
+        hout(['type' => 'dist', 'from' => M\iso($from), 'to' => M\iso($to), 'bins' => M\CALIB_DIST_BINS, 'count' => count($rows),
+            'truncated' => $more, 'rows' => $rows], $format, array_merge(['time'], $cols));
 
     case 'daily':
         $to = htime($_GET['to'] ?? null, $now);
@@ -237,5 +278,5 @@ switch ($type) {
             ['day', 'kind', 'path', 'lead_group', 'bin', 'n', 'hits', 'mean_p']);
 
     default:
-        hfail(400, 'type må være obs, daily, hours, calibration, confidence eller reliability.');
+        hfail(400, 'type må være obs, dist, daily, hours, calibration, confidence eller reliability.');
 }
