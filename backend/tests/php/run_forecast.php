@@ -17,12 +17,15 @@ if (isset($job['stations'])) {
     $corr = !empty($job['full']) ? $nc : array_map(fn($n) => $n['factor'], $nc);
     $out['nc'] = $nc;
 }
+$st = isset($job['station']) ? M\station_profile($job['station']['mode'] ?? null,
+    isset($job['station']['power']) ? (float)$job['station']['power'] : null,
+    isset($job['station']['gain']) ? (float)$job['station']['gain'] : null) : null;
 $vc = isset($job['rows']) ? M\voacap_at($job['lat'], $job['lon'], $job['rows']) : null;
 $fc = M\forecast($job['lat'], $job['lon'], $start, (int)$job['hours'], (float)$job['sfi'], $kpAt, $corr, $vc,
     isset($job['vsfi']) ? (float)$job['vsfi'] : null, $job['events'] ?? null, $measured, (int)($job['step'] ?? 60),
-    $job['cal'] ?? null, (bool)($job['trace'] ?? false));
+    $job['cal'] ?? null, (bool)($job['trace'] ?? false), $st);
 if (isset($job['wspr'])) {
-    $wn = M\wspr_nowcast($job['lat'], $job['lon'], $job['wspr']);
+    $wn = M\wspr_nowcast($job['lat'], $job['lon'], $job['wspr'], $st);
     $fc = M\apply_wspr($fc, $wn, M\parse_time($job['wspr_time']));
     $out['wn'] = $wn;
 }

@@ -21,6 +21,9 @@
  * modellen venter et signal nær den grensen, brukes derfor ikke til å regne ut
  * korreksjonen: der ville de svake signalene som ikke ble hørt, mangle, og
  * snittet bli for høyt.
+ *
+ * Spotter fra PSKReporter og RBN har ukjent effekt. De brukes til SNR-korreksjonen etter at
+ * hver stasjons typiske nivå er lært og trukket fra (lib/stations.php), med halv vekt.
  */
 declare(strict_types=1);
 
@@ -28,6 +31,7 @@ namespace Radiovaer;
 
 require_once __DIR__ . '/model.php';
 require_once __DIR__ . '/wspr.php';
+require_once __DIR__ . '/stations.php';
 
 const CALIB_VERSION = 1;
 const CALIB_MIN_SPOTS = 3;
@@ -84,7 +88,16 @@ function calib_schema(\PDO $db): void
         lat REAL, lon REAL, km REAL, n INTEGER, tx INTEGER, rx INTEGER, pwr REAL, snr_meas REAL,
         kp REAL, nc REAL, blk INTEGER, zone INTEGER, kpc INTEGER,
         snr_model REAL NULL, snr_off REAL, muf REAL, r_meas INTEGER, r_model INTEGER, r_cal INTEGER,
+        snr_norm REAL NULL, n_norm INTEGER NULL,
         PRIMARY KEY (ts, src, band, path, loc))');
+    // Tabeller fra før stasjonsnivåene: legg til kolonnene for normalisert SNR.
+    try {
+        $db->query('SELECT snr_norm FROM calib_obs LIMIT 1');
+    } catch (\PDOException $e) {
+        $db->exec('ALTER TABLE calib_obs ADD COLUMN snr_norm REAL NULL');
+        $db->exec('ALTER TABLE calib_obs ADD COLUMN n_norm INTEGER NULL');
+    }
+    stations_schema($db);
     $db->exec('CREATE TABLE IF NOT EXISTS calib_hours (ts INTEGER NOT NULL, src VARCHAR(8) NOT NULL,
         groups INTEGER, done_at INTEGER, PRIMARY KEY (ts, src))');
     $db->exec('CREATE TABLE IF NOT EXISTS calib_runs (ts INTEGER NOT NULL PRIMARY KEY, groups INTEGER, body TEXT)');
@@ -135,8 +148,9 @@ function calib_fetch(int $hour): ?array
  *   n (spotter), tx, rx (antall stasjoner), km (snittavstand),
  *   snr: median SNR i dB-Hz omregnet til 100 W, pwr: senderens median effekt i dBm.
  * En kilde som ikke kjenner effekten (f.eks. PSKReporter eller RBN), setter pwr til null og
- * snr til median SNR i dB-Hz slik den ble målt. Da brukes gruppen i treffsikkerheten, men
- * ikke til SNR-korreksjonen, som trenger kjent effekt. */
+ * snr til median SNR i dB-Hz slik den ble målt, og legger ved pairs: [sender, mottaker, dB-Hz]
+ * per stasjonspar. Da læres stasjonenes typiske nivå (lib/stations.php), og når de er kjent,
+ * får gruppen normalisert SNR (snr_norm) som brukes i SNR-korreksjonen. */
 function calib_sources(): array
 {
     $sources = ['wspr' => __NAMESPACE__ . '\calib_fetch'];
@@ -241,12 +255,14 @@ function calib_compare(array $groups, int $hour, array &$in, ?array $cal): array
 function calib_store(\PDO $db, int $hour, string $src, array $rows): void
 {
     $cols = ['ts', 'src', 'band', 'path', 'loc', 'lat', 'lon', 'km', 'n', 'tx', 'rx', 'pwr', 'snr_meas', 'kp', 'nc',
-        'blk', 'zone', 'kpc', 'snr_model', 'snr_off', 'muf', 'r_meas', 'r_model', 'r_cal'];
+        'blk', 'zone', 'kpc', 'snr_model', 'snr_off', 'muf', 'r_meas', 'r_model', 'r_cal', 'snr_norm', 'n_norm'];
     $db->beginTransaction();
     $st = $db->prepare('REPLACE INTO calib_obs (' . implode(',', $cols) . ') VALUES (' . implode(',', array_fill(0, count($cols), '?')) . ')');
     foreach ($rows as $r) {
         $r['snr_meas'] = $r['snr'];
         $r['src'] = $src;
+        $r['snr_norm'] = $r['snr_norm'] ?? null;
+        $r['n_norm'] = $r['n_norm'] ?? null;
         $st->execute(array_map(fn($c) => $r[$c], $cols));
     }
     $db->prepare('REPLACE INTO calib_hours (ts, src, groups, done_at) VALUES (?, ?, ?, ?)')
@@ -269,13 +285,21 @@ function calib_log(\PDO $db, string $dataDir, int $now, ?array $cal, ?array $sou
         $st = $db->prepare("SELECT ts FROM calib_hours WHERE src = ? AND ts IN $in");
         $st->execute([$src]);
         $done = array_map('intval', $st->fetchAll(\PDO::FETCH_COLUMN));
+        $learn = in_array($src, STATION_SOURCES, true);
+        $acc = null;
         foreach (array_diff($want, $done) as $hour) {
             $groups = $fetch($hour);
             if ($groups === null) continue; // kilden svarte ikke; prøves igjen neste time
             $inputs = $inputs ?? calib_inputs($dataDir);
             if (!$inputs) return $out;
             $rows = calib_compare($groups, $hour, $inputs, $cal);
+            $dirty = [];
+            if ($learn) {
+                $acc = $acc ?? stations_load($db, $src);
+                $rows = stations_learn($acc, $rows, $src, $hour, $dirty);
+            }
             calib_store($db, $hour, $src, $rows);
+            stations_save($db, $src, $acc ?? [], $dirty);
             $out["$src " . gmdate('Y-m-d H', $hour)] = count($rows);
         }
     }
@@ -297,28 +321,40 @@ function calib_prev_offset(?array $prev, string $path, string $band, int $blk, i
 }
 
 /** Ny kalibrering fra observasjonene. $obs gir rader med ts, path, band, blk, zone, kpc, pwr,
- * snr_meas og snr_model. */
+ * snr_meas, snr_model og eventuelt snr_norm. Rader med kjent effekt (WSPR) brukes med full
+ * vekt; rader uten effekt, men med normalisert SNR (PSKReporter og RBN, se lib/stations.php),
+ * med vekt CALIB_SPOT_WEIGHT. Der er de svake signalene alt sjekket per stasjonspar. */
 function calib_compute(iterable $obs, ?array $prev, int $now): array
 {
     $acc = []; // nivå => nøkkel => [vekt, vektet sum]
-    $used = 0; $skipped = 0;
+    $used = 0; $skipped = 0; $usedSpots = 0;
     foreach ($obs as $o) {
-        if ($o['snr_model'] === null || $o['pwr'] === null) continue;
+        if ($o['snr_model'] === null) continue;
+        $norm = $o['snr_norm'] ?? null;
+        if ($o['pwr'] === null && $norm === null) continue;
         $path = (string)$o['path']; $band = (string)$o['band'];
         $blk = (int)$o['blk']; $zone = (int)$o['zone']; $kpc = (int)$o['kpc'];
         $model = (float)$o['snr_model'];
-        if (!calib_usable($model, calib_prev_offset($prev, $path, $band, $blk, $zone, $kpc), (float)$o['pwr'])) {
-            $skipped++;
-            continue;
+        if ($o['pwr'] !== null) {
+            if (!calib_usable($model, calib_prev_offset($prev, $path, $band, $blk, $zone, $kpc), (float)$o['pwr'])) {
+                $skipped++;
+                continue;
+            }
+            $meas = (float)$o['snr_meas'];
+            $w = 1.0;
+            $used++;
+        } else {
+            $meas = (float)$norm;
+            $w = CALIB_SPOT_WEIGHT;
+            $usedSpots++;
         }
-        $w = exp(-max(0, $now - (int)$o['ts']) / 86400 / CALIB_TAU_D);
-        $r = clamp((float)$o['snr_meas'] - $model, -CALIB_RESID_MAX, CALIB_RESID_MAX);
+        $w *= exp(-max(0, $now - (int)$o['ts']) / 86400 / CALIB_TAU_D);
+        $r = clamp($meas - $model, -CALIB_RESID_MAX, CALIB_RESID_MAX);
         $keys = ["$path|$band", "$path|$band|$blk", "$path|$band|$blk|$zone", "$path|$band|$blk|$zone|$kpc"];
         foreach ($keys as $lvl => $k) {
             $acc[$lvl][$k][0] = ($acc[$lvl][$k][0] ?? 0.0) + $w;
             $acc[$lvl][$k][1] = ($acc[$lvl][$k][1] ?? 0.0) + $w * $r;
         }
-        $used++;
     }
     $shrink = function (float $parent, ?array $a): float {
         if (!$a) return $parent;
@@ -356,8 +392,9 @@ function calib_compute(iterable $obs, ?array $prev, int $now): array
     return [
         'version' => CALIB_VERSION,
         'generated_at' => iso($now),
-        'source' => 'Spotter med kjent effekt (WSPR fra wspr.live), siste ' . CALIB_WINDOW_D . ' døgn',
-        'groups' => $used, 'skipped_weak' => $skipped,
+        'source' => 'Spotter med kjent effekt (WSPR fra wspr.live), og PSKReporter og RBN normalisert med '
+            . 'stasjonenes typiske nivå (halv vekt), siste ' . CALIB_WINDOW_D . ' døgn',
+        'groups' => $used, 'groups_spots' => $usedSpots, 'spot_weight' => CALIB_SPOT_WEIGHT, 'skipped_weak' => $skipped,
         'block_hours' => CALIB_BLOCK_H, 'zones' => CALIB_ZONES, 'kp_split' => CALIB_KP_SPLIT,
         'max_step_db' => CALIB_MAX_STEP, 'max_db' => CALIB_MAX_DB,
         'summary' => $summary,
@@ -368,8 +405,8 @@ function calib_compute(iterable $obs, ?array $prev, int $now): array
 
 function calib_rows(\PDO $db, int $since): \Generator
 {
-    $st = $db->prepare('SELECT ts, path, band, blk, zone, kpc, pwr, snr_meas, snr_model FROM calib_obs
-        WHERE ts >= ? AND snr_model IS NOT NULL AND pwr IS NOT NULL');
+    $st = $db->prepare('SELECT ts, path, band, blk, zone, kpc, pwr, snr_meas, snr_model, snr_norm FROM calib_obs
+        WHERE ts >= ? AND snr_model IS NOT NULL AND (pwr IS NOT NULL OR snr_norm IS NOT NULL)');
     $st->execute([$since]);
     while ($r = $st->fetch(\PDO::FETCH_ASSOC)) yield $r;
 }
@@ -379,8 +416,10 @@ function calib_rows(\PDO $db, int $since): \Generator
 function calib_accuracy(\PDO $db, int $now, ?array $cal): array
 {
     $floor = CALIB_FLOOR_DB + 84 + CALIB_CENSOR_MARGIN;
-    // Samme utvalg for begge SNR-avvikene: grupper der det kalibrerte signalet ventes godt over grensen.
-    $use = "snr_model IS NOT NULL AND pwr IS NOT NULL AND snr_model + snr_off >= $floor - pwr";
+    // Samme utvalg for begge SNR-avvikene: grupper der det kalibrerte signalet ventes godt over grensen
+    // (WSPR), og grupper med normalisert SNR (PSKReporter og RBN, der det er sjekket per stasjonspar).
+    $use = "snr_model IS NOT NULL AND ((pwr IS NOT NULL AND snr_model + snr_off >= $floor - pwr) OR snr_norm IS NOT NULL)";
+    $meas = 'COALESCE(snr_norm, snr_meas)';
     $sel = "COUNT(*) AS groups, SUM(n) AS spots,
         SUM(CASE WHEN r_model = r_meas THEN 1 ELSE 0 END) AS hit_raw,
         SUM(CASE WHEN r_cal = r_meas THEN 1 ELSE 0 END) AS hit_cal,
@@ -388,10 +427,10 @@ function calib_accuracy(\PDO $db, int $now, ?array $cal): array
         SUM(CASE WHEN ABS(r_cal - r_meas) <= 1 THEN 1 ELSE 0 END) AS w1_cal,
         SUM(r_model - r_meas) AS bias_raw, SUM(r_cal - r_meas) AS bias_cal,
         SUM(CASE WHEN $use THEN 1 ELSE 0 END) AS snr_n,
-        SUM(CASE WHEN $use THEN ABS(snr_meas - snr_model) ELSE 0 END) AS mae_raw,
-        SUM(CASE WHEN $use THEN ABS(snr_meas - snr_model - snr_off) ELSE 0 END) AS mae_cal,
-        SUM(CASE WHEN $use THEN snr_meas - snr_model ELSE 0 END) AS err_raw,
-        SUM(CASE WHEN $use THEN snr_meas - snr_model - snr_off ELSE 0 END) AS err_cal";
+        SUM(CASE WHEN $use THEN ABS($meas - snr_model) ELSE 0 END) AS mae_raw,
+        SUM(CASE WHEN $use THEN ABS($meas - snr_model - snr_off) ELSE 0 END) AS mae_cal,
+        SUM(CASE WHEN $use THEN $meas - snr_model ELSE 0 END) AS err_raw,
+        SUM(CASE WHEN $use THEN $meas - snr_model - snr_off ELSE 0 END) AS err_cal";
     $fmt = function (array $r): array {
         $n = (int)$r['groups'];
         $m = (int)$r['snr_n'];
@@ -430,8 +469,23 @@ function calib_accuracy(\PDO $db, int $now, ?array $cal): array
         'days' => $days,
         'last14' => ['all' => $total, 'paths' => $bands, 'sources' => $sources],
         'calibration' => $cal ? ['generated_at' => $cal['generated_at'], 'groups' => $cal['groups'],
-            'summary' => $cal['summary'] ?? null] : null,
+            'groups_spots' => $cal['groups_spots'] ?? 0, 'summary' => $cal['summary'] ?? null] : null,
+        'stations' => calib_station_counts($db, $now),
     ];
+}
+
+/** Hvor mange stasjoner per kilde som har kjent nivå (nok historikk). */
+function calib_station_counts(\PDO $db, int $now): array
+{
+    $out = [];
+    foreach (STATION_SOURCES as $src) {
+        $n = ['t' => 0, 'r' => 0];
+        foreach (stations_load($db, $src) as $role => $calls) {
+            foreach ($calls as $bands) if (station_level($bands, $now)['w'] >= STATION_MIN_W) $n[$role]++;
+        }
+        $out[$src] = ['tx' => $n['t'], 'rx' => $n['r']];
+    }
+    return $out;
 }
 
 // ---------- Alt sammen ----------
@@ -488,9 +542,14 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
             ->execute([$now, $new['groups'], json_encode($new)]);
         $db->prepare('DELETE FROM calib_obs WHERE ts < ?')->execute([$now - CALIB_KEEP_D * 86400]);
         $db->prepare('DELETE FROM calib_hours WHERE ts < ?')->execute([$now - CALIB_KEEP_D * 86400]);
+        stations_prune($db, $now);
         $cal = $new;
-        $msg .= "; ny kalibrering fra {$new['groups']} grupper ({$new['skipped_weak']} for svake)";
+        $msg .= "; ny kalibrering fra {$new['groups']} grupper ({$new['skipped_weak']} for svake)"
+            . " og {$new['groups_spots']} normaliserte spottgrupper";
     }
+    $stations = stations_export($db, $now);
+    calib_write("$dataDir/calib/stations.json", $stations);
+    $msg .= "; {$stations['stations']} stasjonsnivåer";
     calib_write("$dataDir/calib/accuracy.json", calib_accuracy($db, $now, $cal));
     return $msg;
 }

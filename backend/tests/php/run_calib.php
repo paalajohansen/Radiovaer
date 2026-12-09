@@ -12,6 +12,20 @@ switch ($job['mode']) {
     case 'compute':
         echo json_encode(M\calib_compute($job['obs'], $job['prev'] ?? null, $job['now']), JSON_PRESERVE_ZERO_FRACTION);
         break;
+    case 'learn':
+        // Timer med grupper gjennom stations_learn; svarer med gruppene (med snr_norm) og nivåene.
+        $acc = [];
+        $hours = [];
+        foreach ($job['hours'] as [$hour, $rows]) {
+            $dirty = [];
+            $hours[] = M\stations_learn($acc, $rows, $job['src'], $hour, $dirty);
+        }
+        $levels = [];
+        foreach ($acc as $role => $calls) {
+            foreach ($calls as $call => $bands) $levels[$role][$call] = M\station_level($bands, $job['now']);
+        }
+        echo json_encode(['hours' => $hours, 'levels' => $levels], JSON_PRESERVE_ZERO_FRACTION);
+        break;
     case 'maybe':
         $sources = [];
         foreach ($job['sources'] as $src => $byHour) {
@@ -28,6 +42,7 @@ switch ($job['mode']) {
         }
         $msg = M\calib_run($db, $job['data'], $job['now'], $sources, $job['force'] ?? false);
         $rows = $db->query('SELECT * FROM calib_obs ORDER BY ts, src, band, path, loc')->fetchAll(PDO::FETCH_ASSOC);
-        echo json_encode(['msg' => $msg, 'rows' => $rows], JSON_PRESERVE_ZERO_FRACTION);
+        $stations = $db->query('SELECT * FROM calib_station ORDER BY src, role, callsign, band')->fetchAll(PDO::FETCH_ASSOC);
+        echo json_encode(['msg' => $msg, 'rows' => $rows, 'stations' => $stations], JSON_PRESERVE_ZERO_FRACTION);
         break;
 }

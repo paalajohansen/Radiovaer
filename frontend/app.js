@@ -32,7 +32,8 @@
   var state = {
     place: { name: "Oslo", lat: 59.91, lon: 10.75, tz: "Europe/Oslo" },
     path: "dx", live: null, data: null, target: null,
-    voacap: { meta: null, rows: {}, dir: {} }, calib: null
+    voacap: { meta: null, rows: {}, dir: {} }, calib: null,
+    station: null  // din stasjon: { mode, power, gain }, eller null for standardstasjonen
   };
   window.RadiovaerApp = { state: state };  // leses av angle-ui.js
 
@@ -113,30 +114,32 @@
     var vc = voacapHere(), meta = state.voacap.meta, vsfi = vc ? M.sfiFromSsn(meta.ssn) : null;
     // Til slutt flyttes de nærmeste timene mot det spottene rundt stedet viste siste time
     // (WSPR, Reverse Beacon Network og DX-cluster fra timesjobben; serveren legger til PSKReporter).
-    var ws = M.mergeSpots([state.wspr, state.spots]), wn = ws ? M.wsprNowcast(p.lat, p.lon, ws.cells) : null;
+    // Din stasjon (modus, effekt, antenne) flytter SNR-en og grensene for svakt/godt/meget godt.
+    var sp = stationProfile();
+    var ws = M.mergeSpots([state.wspr, state.spots]), wn = ws ? M.wsprNowcast(p.lat, p.lon, ws.cells, sp) : null;
     // Kalibreringen mot spotter over tid (data/calib/calibration.json, regnet ut på serveren hvert døgn).
-    var hours = M.forecast(p.lat, p.lon, now, STEPS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc), STEP_MIN, state.calib);
+    var hours = M.forecast(p.lat, p.lon, now, STEPS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc), STEP_MIN, state.calib, false, sp);
     // Mot et valgt mål: langs storsirkelen, med ionosonder der stien reflekteres og VOACAP for den retningen.
     var tg = null;
     if (state.target) {
       var tp = M.targetPath(p.lat, p.lon, state.target.lat, state.target.lon);
       var tnc = state.ionosondes ? M.nowcastTarget(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt, tp, tec) : none;
       var vt = voacapTargetHere(tp), tsfi = meta ? M.sfiFromSsn(meta.ssn) : null;
-      M.addTarget(hours, p.lat, p.lon, tp, sfi, kpAt, tnc, vt, tsfi, events, state.calib);
+      M.addTarget(hours, p.lat, p.lon, tp, sfi, kpAt, tnc, vt, tsfi, events, state.calib, sp);
       tg = { path: tp, nowcast: tnc, voacap: !!vt, vt: vt };
     }
     if (wn) M.applyWspr(hours, wn, Date.parse(ws.time));
     // Stien mot målet flyttes mot det spotparene mellom stedet og målet viser (RBN og DX-cluster
     // fra timesjobben; serveren legger til WSPR og PSKReporter).
     if (tg && ws) {
-      var tobs = M.targetSpots(p.lat, p.lon, tg.path, ws);
+      var tobs = M.targetSpots(p.lat, p.lon, tg.path, ws, sp);
       M.applyWspr(hours, tobs, Date.parse(ws.time));
       tg.spots = { time: ws.time, radius_km: Math.round(M.targetSpotRadius(tg.path.km)), obs: tobs.target || {} };
     }
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
       locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc, voacap: !!vc,
-      hours: hours, wspr: wn, wsprTime: ws ? ws.time : null, spotSources: localSources(), server: false, target: tg,
+      hours: hours, station: sp, wspr: wn, wsprTime: ws ? ws.time : null, spotSources: localSources(), server: false, target: tg,
       solarWind: live.solar_wind || null,
       raw: { now: now, kpAt: kpAt, events: events, vc: vc, vsfi: vsfi }
     };
@@ -151,7 +154,7 @@
   function fetchServerForecast(place, local) {
     var target = state.target;
     var url = "api/v1/forecast.php?lat=" + place.lat.toFixed(4) + "&lon=" + place.lon.toFixed(4) + "&steps=" + STEPS + "&step=" + STEP_MIN +
-      (target ? "&to=" + target.lat.toFixed(4) + "," + target.lon.toFixed(4) : "");
+      (target ? "&to=" + target.lat.toFixed(4) + "," + target.lon.toFixed(4) : "") + stationQuery();
     fetch(url).then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
@@ -841,7 +844,7 @@
     $("clockUtc").textContent = two(u.getUTCHours()) + ":" + two(u.getUTCMinutes());
   }
   function render() {
-    renderPlace(); renderClock(); renderAlerts(); renderIndices(); renderModel(); renderNowcast(); renderWsprNote(); renderLayers(); renderRaw(); renderTabs(); renderTarget(); renderNow(); renderGrid(); renderChart();
+    renderStation(); renderPlace(); renderClock(); renderAlerts(); renderIndices(); renderModel(); renderNowcast(); renderWsprNote(); renderLayers(); renderRaw(); renderTabs(); renderTarget(); renderNow(); renderGrid(); renderChart();
   }
 
   // ---------- Søk ----------
@@ -908,6 +911,69 @@
     render();
   });
 
+  // ---------- Din stasjon ----------
+  // Lagres bare i nettleseren. Tomme felt betyr standardverdien (100 W, 2 dBi, blandede krav).
+  var MODE_TEXT = {
+    ft8: "FT8: svakt fra −21 dB, godt fra −11 dB og meget godt fra −1 dB (SNR i 2500 Hz, slik WSJT-X viser den).",
+    cw: "CW: svakt der signalet så vidt kan leses, godt og meget godt 10 og 20 dB over det.",
+    ssb: "SSB: svakt der tale så vidt er forståelig (rundt 3 dB i 2400 Hz), godt fra 11 dB og meget godt fra 19 dB."
+  };
+  function stationProfile() {
+    var s = state.station;
+    try { return s ? M.stationProfile(s.mode || null, s.power, s.gain) : null; } catch (e) { return null; }
+  }
+  function stationQuery() {
+    var s = state.station;
+    if (!s) return "";
+    return (s.mode ? "&mode=" + s.mode : "") + (s.power != null ? "&power=" + s.power : "") + (s.gain != null ? "&gain=" + s.gain : "");
+  }
+  function signed(x) { return (x > 0 ? "+" : x < 0 ? "−" : "±") + Math.abs(x).toFixed(Math.abs(x) % 1 ? 1 : 0); }
+  function renderStation() {
+    var sp = stationProfile(), el = $("stInfo");
+    $("stReset").hidden = !sp;
+    if (!sp) {
+      el.textContent = "Standardstasjon: 100 W og dipol (2 dBi), med grenser som blander CW/FT8 (svakt) og SSB (meget godt). Velg modus, effekt og antenne for å få prognosen for din stasjon.";
+      return;
+    }
+    var txt = "Sending " + signed(sp.tx) + " dB og mottak " + signed(sp.rx) + " dB mot 100 W og dipol. Prognosen regner med den svakeste retningen (" + signed(sp.db) + " dB).";
+    if (sp.power > 100) txt += " Mer enn 100 W hjelper motstasjonen å høre deg, men du hører ikke dem bedre.";
+    if (sp.mode) txt += " " + MODE_TEXT[sp.mode];
+    el.innerHTML = esc(txt) + ' <a href="modell.html#stasjon">Slik regnes det</a>.';
+  }
+  function setStation(s) {
+    if (s && !s.mode && s.power == null && s.gain == null) s = null;
+    state.station = s;
+    try { localStorage.setItem("radiovaer.station", JSON.stringify(s)); } catch (e) {}
+    compute();
+  }
+  function stationFromForm() {
+    var mode = $("stMode").value, ant = $("stAnt").value;
+    var pw = parseFloat(String($("stPower").value).replace(",", "."));
+    var gain = ant === "custom" ? parseFloat(String($("stGain").value).replace(",", ".")) : ant === "" ? NaN : +ant;
+    $("stGainWrap").hidden = ant !== "custom";
+    return {
+      mode: mode || null,
+      power: isFinite(pw) && pw > 0 ? clamp(pw, 0.1, 1500) : null,
+      gain: isFinite(gain) ? clamp(gain, -20, 20) : null
+    };
+  }
+  function fillStationForm(s) {
+    s = s || {};
+    $("stMode").value = s.mode || "";
+    $("stPower").value = s.power != null ? s.power : "";
+    var preset = Array.prototype.some.call($("stAnt").options, function (o) { return o.value !== "custom" && o.value !== "" && +o.value === s.gain; });
+    $("stAnt").value = s.gain == null ? "" : preset ? String(s.gain) : "custom";
+    $("stGain").value = s.gain != null ? s.gain : "";
+    $("stGainWrap").hidden = $("stAnt").value !== "custom";
+  }
+  (function () {
+    ["stMode", "stAnt", "stPower", "stGain"].forEach(function (id) {
+      $(id).addEventListener("change", function () { setStation(stationFromForm()); });
+    });
+    $("stationForm").addEventListener("submit", function (e) { e.preventDefault(); setStation(stationFromForm()); });
+    $("stReset").addEventListener("click", function () { fillStationForm(null); setStation(null); });
+  })();
+
   // ---------- Mål ----------
   function setTarget(t) {
     state.target = t;
@@ -970,6 +1036,8 @@
       state.target = st;
       TARGETS.forEach(function (t, i) { if (t[0] === st.name && t[2] === st.lat) $("targetPreset").value = String(i); });
     }
+    var ss = JSON.parse(localStorage.getItem("radiovaer.station") || "null");
+    if (ss && typeof ss === "object") { state.station = ss; fillStationForm(ss); }
     var pp = localStorage.getItem("radiovaer.path");
     if (pp === "nvis" || pp === "eu" || pp === "dx" || (pp === "target" && state.target)) state.path = pp;
   } catch (e) {}
