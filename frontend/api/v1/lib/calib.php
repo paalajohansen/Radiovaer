@@ -28,6 +28,7 @@ namespace Radiovaer;
 
 require_once __DIR__ . '/model.php';
 require_once __DIR__ . '/wspr.php';
+require_once __DIR__ . '/confidence.php';
 
 const CALIB_VERSION = 1;
 const CALIB_MIN_SPOTS = 3;
@@ -273,6 +274,8 @@ function calib_log(\PDO $db, string $dataDir, int $now, ?array $cal, ?array $sou
             if (!$inputs) return $out;
             $rows = calib_compare($groups, $hour, $inputs, $cal);
             calib_store($db, $hour, $src, $rows);
+            // Prognosene fram i tid for de samme senderne, og oppgjør av dem som gjaldt denne timen (confidence.php).
+            if ($src === CONF_SOURCE) conf_log($db, $hour, $rows, $inputs, $cal);
             $out["$src " . gmdate('Y-m-d H', $hour)] = count($rows);
         }
     }
@@ -480,6 +483,7 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
     $age = $cal ? $now - (int)parse_time($cal['generated_at']) : PHP_INT_MAX;
     if ($force || $age >= CALIB_EVERY_S) {
         $new = calib_compute(calib_rows($db, $now - CALIB_WINDOW_D * 86400), $cal, $now);
+        $new['conf'] = conf_table($db, $now); // hvor sikker prognosen er (confidence.php)
         calib_write($calFile, $new);
         $db->prepare('REPLACE INTO calib_runs (ts, groups, body) VALUES (?, ?, ?)')
             ->execute([$now, $new['groups'], json_encode($new)]);
@@ -488,6 +492,6 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
         $cal = $new;
         $msg .= "; ny kalibrering fra {$new['groups']} grupper ({$new['skipped_weak']} for svake)";
     }
-    calib_write("$dataDir/calib/accuracy.json", calib_accuracy($db, $now, $cal));
+    calib_write("$dataDir/calib/accuracy.json", calib_accuracy($db, $now, $cal) + ['by_lead' => conf_by_lead($db, $now)]);
     return $msg;
 }

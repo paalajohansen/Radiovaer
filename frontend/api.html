@@ -115,6 +115,8 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
         "nvis": { "muf": 4.3,  "luf": 1.9, "ratings": [0,0,0,0,0,0,0,0,2,3,2] },
         "eu":   { "muf": 11.2, "luf": 2.4, "ratings": [0,0,0,0,0,0,2,3,3,2,1] },
         "dx":   { "muf": 16.8, "luf": 3.1, "ratings": [0,0,0,1,1,2,3,2,1,0,0],
+                  "confidence": [70,70,70,49,49,54,62,51,48,68,69],
+                  "p_open": [30,30,30,84,84,93,98,93,83,32,31],
                   "es": ["10m"] }
       } },
     { "time": "2026-12-02T07:30:00Z", "kp": 2.0, "fof2": 3.6, "sun_cos": -0.06,
@@ -134,13 +136,14 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
         <tr><th>forecast</th><td>Ett steg per <code>step_minutes</code> (60 eller 30) de neste 48 timene, fra inneværende time. <code>time</code> er starten på steget i UTC.</td></tr>
         <tr><th>paths</th><td>Én prognose per avstandsklasse: <code>nvis</code> nær (0–400 km), <code>eu</code> Europa (500–2500 km) og <code>dx</code> (3000 km og lenger).</td></tr>
         <tr><th>ratings</th><td>Rating per bånd, i samme rekkefølge som <code>bands</code>: 0 stengt, 1 svakt (CW og FT8), 2 godt, 3 meget godt (god SSB). Gjelder 100 W og enkel antenne.</td></tr>
+        <tr><th>confidence, p_open</th><td>Hvor sikker ratingen er, i prosent, i samme rekkefølge som <code>bands</code>: <code>confidence</code> er sjansen for at det blir akkurat den ratingen, <code>p_open</code> sjansen for at båndet går i det hele tatt (svakt eller bedre). Lært av historikken (se <a href="#sikkerhet">under</a>).</td></tr>
         <tr><th>muf, luf</th><td>Høyeste og laveste brukbare frekvens i MHz for avstandsklassen.</td></tr>
         <tr><th>es</th><td>Bånd der ratingen skyldes mulig sporadisk E. Feltet er med bare når listen ikke er tom.</td></tr>
         <tr><th>wspr</th><td>Bånd der ratingen er flyttet etter faktiske spotter siste time, med hvor mange trinn (for eksempel <code>{"20m": -1}</code>). Navnet er historisk: spottene kommer fra WSPR, Reverse Beacon Network og DX-cluster (og PSKReporter i <code>forecast.php</code>). Feltet er med bare når noe er flyttet.</td></tr>
         <tr><th>grayline</th><td>I steget: stedet ligger i gråsonen rundt soloppgang (<code>sunrise</code>) eller solnedgang (<code>sunset</code>), med solhøyden i grader (<code>elev</code>). Gråsonen regnes fra 6° under til 3° over horisonten mens sola stiger eller synker. I en avstandsklasse: båndene på 160–40 m som er hevet ett trinn for gråsone-forsterkning (bare <code>eu</code> og <code>dx</code>, bare under MUF og ikke ved nordlysforhold). Feltene er med bare i gråsonen.</td></tr>
         <tr><th>absorb</th><td>Ekstra D-lagsdempning langs banen fra nordlys, polkalott (PCA) og solutbrudd. <code>k</code> er åtte tall, ett per retning (N, NØ, Ø, SØ, S, SV, V, NV), i dB·MHz² for hele banen: en frekvens f mister <code>k / f²</code> dB, så 600 gir 3 dB på 20 m og 12 dB på 40 m. For <code>nvis</code> er alle åtte like. I <code>paths.target</code> er <code>k</code> ett tall, for banen mot målet. <code>cause</code> lister årsakene: <code>aurora</code>, <code>pca</code> og <code>flare</code>. Ratingen følger medianen av retningene, så polare baner kan være dempet selv om ratingen ser grei ut. Feltet er med bare når minst én retning har <code>k</code> på 30 eller mer.</td></tr>
         <tr><th>kp, fof2, sun_cos</th><td>Kp brukt i steget (de nærmeste timene hevet etter solvinden når en storm er på vei, se <a href="#solvind">stormvarsel</a>), foF2 i MHz over stedet etter justering mot ionosonder, og cosinus til solens senitvinkel (under 0 er natt).</td></tr>
-        <tr><th>model</th><td>Hva prognosen bygger på: VOACAP-tabellene (måned og solflekktall), solfluksen, justeringen mot målte ionosonder per avstandsklasse nå (foF2 og MUF(3000)) og hvilke ionosonder som ble brukt; timene framover går justeringen over mot ionosondenes døgnprofil de siste fem døgnene. <code>calibration</code> sier når kalibreringen mot spotter over tid sist ble regnet ut, og hvor mange spottgrupper den bygger på (<code>null</code> når den ikke brukes). <code>wspr</code> sier om prognosen er justert etter faktiske spotter, og <code>spot_sources</code> fra hvilke kilder (<code>wspr</code>, <code>rbn</code>, <code>dxc</code>). Se <a href="#kalibrering">under</a>. <code>ovation</code> er tiden NOAAs nordlysvarsel gjelder for, eller <code>null</code> når nordlysovalen bare er regnet fra Kp.</td></tr>
+        <tr><th>model</th><td>Hva prognosen bygger på: VOACAP-tabellene (måned og solflekktall), solfluksen, justeringen mot målte ionosonder per avstandsklasse nå (foF2 og MUF(3000)) og hvilke ionosonder som ble brukt; timene framover går justeringen over mot ionosondenes døgnprofil de siste fem døgnene. <code>calibration</code> sier når kalibreringen mot spotter over tid sist ble regnet ut, og hvor mange spottgrupper den bygger på (<code>null</code> når den ikke brukes). <code>confidence</code> sier når tabellen bak sannsynlighetene ble regnet ut, og hvor mange utfall den bygger på (<code>null</code>: startverdier, ingen historikk ennå). <code>wspr</code> sier om prognosen er justert etter faktiske spotter, og <code>spot_sources</code> fra hvilke kilder (<code>wspr</code>, <code>rbn</code>, <code>dxc</code>). Se <a href="#kalibrering">under</a>. <code>ovation</code> er tiden NOAAs nordlysvarsel gjelder for, eller <code>null</code> når nordlysovalen bare er regnet fra Kp.</td></tr>
       </tbody>
     </table></div>
   </section>
@@ -157,6 +160,18 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
     <p><code>snr[avstand][bånd][blokk][sone][kp]</code> er korreksjonen i dB. Blokk er lokal soltid (UTC + lengdegrad/15) delt på <code>block_hours</code>, sone er 0, 1 eller 2 for geomagnetisk breddegrad under, mellom og over <code>zones</code>, og kp er 1 når Kp er minst <code>kp_split</code>. Bare båndene 80–10 m har korreksjon, siden de kommer fra VOACAP.</p>
   </section>
 
+  <section id="sikkerhet">
+    <h2>Hvor sikker prognosen er</h2>
+    <p>Hver time lagres prognosen for WSPR-senderne som ble hørt, 0, 1, 3, 6, 12 og 24 timer fram, og gjøres opp mot spottene når timen kommer (<a href="modell.html#sikkerhet">slik regnes det</a>). Én gang i døgnet blir tellingene til en tabell i <code>calibration.json</code> under <code>conf</code>:</p>
+<pre><code>"conf": {
+  "generated_at": "2026-12-09T03:20:04Z", "outcomes": 48211,
+  "leads": [0, 1, 3, 6, 12, 24], "kp_split": 4,
+  "n": { "eu": { "20m": [5210, 4980, 4630, 4410, 3920, 3550], ... }, ... },
+  "p": { "eu": { "20m": [ [ [[0.71,0.2,0.06,0.03], [0.18,0.52,0.24,0.06], ...], [...] ], ... ], ... }, ... }
+}</code></pre>
+    <p><code>p[avstand][bånd][ledetid][kp][rating]</code> er sannsynligheten for at det faktisk ble stengt, svakt, godt og meget godt. Ledetid er indeksen i <code>leads</code> (timer fram), kp er 1 når Kp er minst <code>kp_split</code>, og <code>n</code> er hvor mange utfall som ligger bak per ledetid. I prognosen (de statiske filene og <code>forecast.php</code>) er tabellen interpolert mellom ledetidene og justert etter spottene nå og sporadisk E, og står som <code>confidence</code> og <code>p_open</code> per avstand (filene) eller <code>p</code> og <code>p_open</code> per bånd (<code>forecast.php</code>). Treffsikkerheten etter ledetid står i <code>accuracy.json</code> under <code>by_lead</code>, og tellingene bak kan hentes med <code>history.php?type=confidence</code>.</p>
+  </section>
+
   <section id="historikk">
     <h2>Historikk</h2>
     <p>Alt kalibreringen bygger på, ligger i en database og kan hentes med <code>history.php</code>. Tider er UTC, enten som dato (<code>2026-12-01</code>) eller tidspunkt (<code>2026-12-01T13:00Z</code>); <code>to</code> er ikke med. Legg til <code>format=csv</code> for CSV i stedet for JSON.</p>
@@ -166,6 +181,7 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
         <tr><td><code>history.php?type=obs&amp;from=…&amp;to=…</code></td><td>Hver spottgruppe (senderens 4-tegns lokator, bånd og avstand) time for time, høyst 7 døgn og 20 000 rader per kall. Filtre: <code>band</code>, <code>path</code>, <code>src</code> og <code>loc</code> (2 eller 4 tegn, f.eks. <code>JO</code> eller <code>JO59</code>). Feltene: <code>snr_meas</code> målt median SNR i dB-Hz ved 100 W, <code>snr_model</code> VOACAP-SNR før kalibreringen, <code>snr_off</code> korreksjonen som gjaldt da, <code>r_meas</code>, <code>r_model</code> og <code>r_cal</code> målt rating og prognosens rating uten og med kalibrering, <code>n</code> spotter, <code>tx</code>/<code>rx</code> stasjoner, <code>pwr</code> median effekt i dBm, <code>km</code> snittavstand, <code>kp</code>, <code>nc</code> ionosondefaktoren, <code>muf</code>, og cellen i kalibreringen (<code>blk</code>, <code>zone</code>, <code>kpc</code>).</td></tr>
         <tr><td><code>history.php?type=daily</code></td><td>Treffsikkerhet per døgn med og uten kalibrering (standard siste 30 døgn, høyst 400). Samme filtre som over, unntatt <code>loc</code>.</td></tr>
         <tr><td><code>history.php?type=hours</code></td><td>Timene som er logget, per kilde, med antall grupper.</td></tr>
+        <tr><td><code>history.php?type=confidence</code></td><td>Prognoser gjort opp mot WSPR, talt opp per døgn: <code>path</code>, <code>band</code>, <code>lead_h</code> (timer fram: 0, 1, 3, 6, 12 eller 24), <code>kpc</code>, <code>r_pred</code> varslet og <code>r_meas</code> målt rating, og <code>n</code> antall. Filtre: <code>band</code>, <code>path</code> og <code>lead</code>. Standard siste 30 døgn, høyst 400.</td></tr>
         <tr><td><code>history.php?type=calibration</code></td><td>Listen over utregnede kalibreringer. Med <code>&amp;at=2026-12-05</code>: hele kalibreringen som gjaldt da, i samme format som <code>calibration.json</code>.</td></tr>
       </tbody>
     </table></div>
@@ -226,7 +242,7 @@ for step in d["forecast"][:12]:
       </tbody>
     </table></div>
 <pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;step=60" | jq '.spots.sources, .spots.obs.dx["20m"]'</code></pre>
-    <p>Svaret har samme form som prognosen nettsiden regner (<code>hours</code> med <code>paths</code> og <code>bands</code> per bånd, der hvert bånd har <code>rating</code> og eventuelt <code>wspr</code> når det er flyttet etter spotter), og i tillegg <code>spots</code>:</p>
+    <p>Svaret har samme form som prognosen nettsiden regner (<code>hours</code> med <code>paths</code> og <code>bands</code> per bånd, der hvert bånd har <code>rating</code>, <code>p</code> og <code>p_open</code> (<a href="#sikkerhet">hvor sikker ratingen er</a>, i %) og eventuelt <code>wspr</code> når det er flyttet etter spotter), og i tillegg <code>spots</code> og <code>confidence</code> (når sannsynlighetstabellen ble regnet ut og hvor mange utfall den bygger på; <code>generated_at</code> er <code>null</code> når startverdiene brukes):</p>
     <div class="scroll"><table>
       <tbody>
         <tr><th>spots.time</th><td>Når spottene ble hentet (den eldste kilden som er med).</td></tr>

@@ -72,8 +72,13 @@ def test_forecast_matches_site_model(tmp_path):
                           voacap=model.voacap_at(lat, lon, rows), voacap_sfi=model.sfi_from_ssn(75),
                           events={"xray": 2e-5, "protons": None, "es": INDICES["es"]["cells"]},
                           measured=[p for p, c in nc.items() if c["stations"]], **kw)
+    model.apply_confidence(want)
+    assert doc["model"]["confidence"] is None  # ingen historikk ennå: startverdiene
     for got, w in zip(doc["forecast"], want):
         assert got["time"] == w["time"] and got["fof2"] == w["fof2"]
+        for pid, pd in w["paths"].items():
+            assert got["paths"][pid]["confidence"] == [pd["bands"][b]["p"] for b in doc["bands"]]
+            assert got["paths"][pid]["p_open"] == [pd["bands"][b]["p_open"] for b in doc["bands"]]
         for pid, pd in w["paths"].items():
             g = got["paths"][pid]
             assert (g["muf"], g["luf"]) == (pd["muf"], pd["luf"])

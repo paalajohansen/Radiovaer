@@ -25,6 +25,7 @@
   --r1: #bfe0dc;
   --r2: #4fa9a0;
   --r3: #136f72;
+  --hatch: rgba(120, 130, 135, 0.45);
   --r-text: #ffffff;
   --focus: #c2571a;
   --f-display: "Barlow Condensed", "Arial Narrow", sans-serif;
@@ -106,6 +107,9 @@ td.r3 { background: var(--r3); color: var(--r-text); }
 /* Gråsone: egen rad med fargede ruter, og en stripe øverst i båndene som er hevet. */
 td.glc { background: var(--gray); color: var(--r-text); font-size: 0.7rem; }
 td.gl { background-image: linear-gradient(var(--gray) 0 4px, transparent 4px); }
+/* Usikker rating (under 45 % sjanse for akkurat den): skravert. */
+td.lc { background-image: repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 5px); }
+td.gl.lc { background-image: linear-gradient(var(--gray) 0 4px, transparent 4px), repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 5px); }
 td.nowcol, th.nowcol { box-shadow: inset 0 0 0 2px var(--accent); }
 .chart svg { display: block; min-width: 720px; width: 100%; height: auto; }
 .chart text { font-family: var(--f-mono); font-size: 11px; fill: var(--muted); }
@@ -214,9 +218,11 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
         <span><i class="sw" style="background:var(--r3)"></i>Meget godt</span>
         <span>Es = sporadisk E mulig</span>
         <span><i class="sw" style="background:linear-gradient(var(--gray) 0 4px, var(--r2) 4px)"></i>Gråsone-forsterkning (160–40 m)</span>
+        <span><i class="sw" style="background:var(--r2) repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 5px)"></i>Usikker (under 45 %)</span>
       </div>
     </div>
     <div class="scroll"><table class="grid" id="grid"></table></div>
+    <p class="src">Hold pekeren over en rute for å se hvor sikker prognosen er, for eksempel «Godt (80 %, går: 95 %)»: sjansen for akkurat den ratingen, og for at båndet går i det hele tatt. <a href="modell.html#sikkerhet">Slik regnes det</a></p>
   </section>
 
   <section class="panel">

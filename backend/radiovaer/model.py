@@ -1477,3 +1477,120 @@ def _es_seen_at(pt: tuple[float, float], t: datetime, f: float, cells: list[dict
         if r > best and distance_km(pt[0], pt[1], c["lat"], c["lon"]) <= ES_RADIUS_KM:
             best = r
     return best
+
+
+# ---------- Hvor sikker prognosen er ----------
+
+# Hver rating får en sannsynlighetsfordeling over hva det faktisk blir (stengt,
+# svakt, godt, meget godt). Fordelingen kommer fra historikken på serveren
+# (frontend/api/v1/lib/confidence.php): prognoser lagret 0–24 timer før, sammenlignet
+# med WSPR-spottene da timen kom. Den ligger i calibration.json under "conf" som
+# p[avstand][bånd][ledetid][kp-klasse][rating] = [4 sannsynligheter]. Uten historikk
+# (eller for tynn historikk) brukes startverdiene under, som er anslag.
+CONF_LEADS = (0, 1, 3, 6, 12, 24)  # timer fram i tabellen; lenger fram brukes 24 t
+# Sannsynligheten for at ratingen treffer nøyaktig: (nå, langt fram), per rating.
+# Ytterpunktene (stengt og meget godt) treffer oftere enn midten.
+CONF_PRIOR_HIT = ((0.70, 0.60), (0.50, 0.40), (0.55, 0.42), (0.65, 0.50))
+CONF_PRIOR_TAU_H = 12.0
+# Urolig geomagnetisk (Kp ≥ CALIB_KP_SPLIT): treffsikkerheten trekkes mot 25 % (ren gjetning).
+CONF_STORM_FACTOR = 0.75
+# Spotter rundt stedet nå: så sikker er ratingen spottene viser, og så mange stasjoner
+# (vektet) gir full vekt. Vekten klinger av som WSPR-justeringen (WSPR_TAU_H).
+CONF_SPOT_HIT = 0.8
+CONF_SPOT_FULL_ST = 4.0
+# Sporadisk E kommer og går på minutter: åpningen er alltid usikker.
+CONF_ES_CLOSED = 0.55
+CONF_ES_HIT = 0.35
+
+
+def _peaked(center: int, hit: float) -> list[float]:
+    """Fordeling med `hit` på `center` og resten på naboene, avtagende med avstanden i kvadrat."""
+    w = [0.0 if k == center else 1 / (k - center) ** 2 for k in range(4)]
+    s = sum(w)
+    return [hit if k == center else (1 - hit) * w[k] / s for k in range(4)]
+
+
+def confidence_prior(lead: float, kpc: int, rating: int) -> list[float]:
+    """Startverdien før det finnes historikk: fordelingen for hva det faktisk blir."""
+    h0, hinf = CONF_PRIOR_HIT[rating]
+    hit = hinf + (h0 - hinf) * math.exp(-lead / CONF_PRIOR_TAU_H)
+    if kpc:
+        hit = 0.25 + (hit - 0.25) * CONF_STORM_FACTOR
+    return _peaked(rating, hit)
+
+
+def _lead_weights(leads: list | tuple, ahead: float) -> list[tuple[int, float]]:
+    if ahead <= leads[0]:
+        return [(0, 1.0)]
+    for i in range(1, len(leads)):
+        if ahead <= leads[i]:
+            f = (ahead - leads[i - 1]) / (leads[i] - leads[i - 1])
+            return [(i - 1, 1 - f), (i, f)]
+    return [(len(leads) - 1, 1.0)]
+
+
+def confidence_dist(calibration: dict | None, pid: str, band: str, ahead: float, kp: float, rating: int) -> list[float]:
+    """Fordelingen [stengt, svakt, godt, meget godt] for en rating `ahead` timer fram."""
+    conf = (calibration or {}).get("conf") or {}
+    leads = conf.get("leads") or CONF_LEADS
+    table = (conf.get("p") or {}).get(pid, {}).get(band)
+    kpc = 1 if kp >= CALIB_KP_SPLIT else 0
+    out = [0.0] * 4
+    for i, w in _lead_weights(leads, ahead):
+        d = table[i][kpc][rating] if table else confidence_prior(leads[i], kpc, rating)
+        for k in range(4):
+            out[k] += w * d[k]
+    return out
+
+
+def _pct(x: float) -> int:
+    return int(math.floor(x * 100 + 0.5))
+
+
+def apply_confidence(hours: list[dict], calibration: dict | None = None, obs: dict | None = None,
+                     obs_time: datetime | None = None, target_class: str | None = None) -> list[dict]:
+    """Legger på hvor sikker hver rating er: "p" (sannsynlighet i % for at det blir
+    akkurat det ratingen sier) og "p_open" (sannsynlighet i % for at båndet går i det
+    hele tatt, svakt eller bedre).
+
+    Fordelingen kommer fra historikken i `calibration["conf"]` (eller startverdiene).
+    `obs` er spottene rundt stedet nå (`wspr_nowcast`, og for målet `target_spots` under
+    nøkkelen "target") fra `obs_time`: der de sier noe om et bånd, trekkes fordelingen
+    mot det de viser, mest de første timene. Bånd med
+    sporadisk E er alltid usikre. `target_class` er avstandsklassen for målet (fra
+    `target_path`), som bestemmer hvilken historikk paths["target"] bruker.
+    Kjøres til slutt, etter `apply_wspr`.
+    """
+    if not hours:
+        return hours
+    t0 = datetime.fromisoformat(hours[0]["time"].replace("Z", "+00:00"))
+    for h in hours:
+        t = datetime.fromisoformat(h["time"].replace("Z", "+00:00"))
+        ahead = (t - t0).total_seconds() / 3600
+        for pid, pd in h["paths"].items():
+            cls = target_class if pid == "target" else pid
+            if cls is None:
+                continue
+            po = (obs or {}).get(pid)
+            for b in BANDS:
+                c = pd["bands"][b.name]
+                r = c["rating"]
+                if c["es"] and r > 0:
+                    d = [CONF_ES_CLOSED] + [0.0] * 3
+                    d[r] = CONF_ES_HIT
+                    rest = [k for k in (r - 1, r + 1) if 1 <= k <= 3]
+                    for k in rest:
+                        d[k] = (1 - CONF_ES_CLOSED - CONF_ES_HIT) / len(rest)
+                else:
+                    d = confidence_dist(calibration, cls, b.name, ahead, h["kp"], r)
+                o = (po or {}).get(b.name)
+                if o and obs_time is not None and (o["obs"] is not None or o.get("open")):
+                    age = max(0.0, (t - obs_time).total_seconds() / 3600)
+                    # Stille tross aktivitet: halvparten av de aktive stasjonene teller.
+                    n = o["act"] / 2 if o["obs"] == 0 else o["st"]
+                    w = min(1.0, n / CONF_SPOT_FULL_ST) * math.exp(-age / WSPR_TAU_H)
+                    sd = _peaked(o["obs"] if o["obs"] is not None else max(1, r), CONF_SPOT_HIT)
+                    d = [(1 - w) * x + w * y for x, y in zip(d, sd)]
+                c["p"] = _pct(d[r])
+                c["p_open"] = _pct(1 - d[0])
+    return hours

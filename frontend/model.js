@@ -703,6 +703,81 @@
     return hours;
   }
 
+  // ---------- Hvor sikker prognosen er (som apply_confidence i model.py) ----------
+  var CONF_LEADS = [0, 1, 3, 6, 12, 24];
+  var CONF_PRIOR_HIT = [[0.70, 0.60], [0.50, 0.40], [0.55, 0.42], [0.65, 0.50]];
+  var CONF_PRIOR_TAU_H = 12, CONF_STORM_FACTOR = 0.75, CONF_SPOT_HIT = 0.8, CONF_SPOT_FULL_ST = 4;
+  var CONF_ES_CLOSED = 0.55, CONF_ES_HIT = 0.35;
+
+  function peaked(center, hit) {
+    var w = [], s = 0, k;
+    for (k = 0; k < 4; k++) { w.push(k === center ? 0 : 1 / ((k - center) * (k - center))); s += w[k]; }
+    return w.map(function (x, k) { return k === center ? hit : (1 - hit) * x / s; });
+  }
+  function confidencePrior(lead, kpc, rating) {
+    var h0 = CONF_PRIOR_HIT[rating][0], hinf = CONF_PRIOR_HIT[rating][1];
+    var hit = hinf + (h0 - hinf) * Math.exp(-lead / CONF_PRIOR_TAU_H);
+    if (kpc) hit = 0.25 + (hit - 0.25) * CONF_STORM_FACTOR;
+    return peaked(rating, hit);
+  }
+  function leadWeights(leads, ahead) {
+    if (ahead <= leads[0]) return [[0, 1]];
+    for (var i = 1; i < leads.length; i++) {
+      if (ahead <= leads[i]) {
+        var f = (ahead - leads[i - 1]) / (leads[i] - leads[i - 1]);
+        return [[i - 1, 1 - f], [i, f]];
+      }
+    }
+    return [[leads.length - 1, 1]];
+  }
+  function confidenceDist(cal, pid, band, ahead, kp, rating) {
+    var conf = (cal && cal.conf) || {}, leads = conf.leads || CONF_LEADS;
+    var table = conf.p && conf.p[pid] ? conf.p[pid][band] : null;
+    var kpc = kp >= CALIB_KP_SPLIT ? 1 : 0, out = [0, 0, 0, 0];
+    leadWeights(leads, ahead).forEach(function (lw) {
+      var d = table ? table[lw[0]][kpc][rating] : confidencePrior(leads[lw[0]], kpc, rating);
+      for (var k = 0; k < 4; k++) out[k] += lw[1] * d[k];
+    });
+    return out;
+  }
+  function pct(x) { return Math.floor(x * 100 + 0.5); }
+  /* Legger "p" (sannsynlighet i % for akkurat denne ratingen) og "p_open" (i % for at båndet går)
+     på hvert bånd. obsMs er tiden for spottene i obs (wsprNowcast). Kjøres etter applyWspr. */
+  function applyConfidence(hours, cal, obs, obsMs, targetClass) {
+    if (!hours || !hours.length) return hours;
+    var t0 = Date.parse(hours[0].time);
+    hours.forEach(function (h) {
+      var t = Date.parse(h.time), ahead = (t - t0) / 3600e3;
+      Object.keys(h.paths).forEach(function (pid) {
+        var cls = pid === "target" ? targetClass : pid;
+        if (cls == null) return;
+        var pd = h.paths[pid], po = obs ? obs[pid] : null;
+        BANDS.forEach(function (b) {
+          var c = pd.bands[b.name], r = c.rating, d;
+          if (c.es && r > 0) {
+            d = [CONF_ES_CLOSED, 0, 0, 0];
+            d[r] = CONF_ES_HIT;
+            var rest = [r - 1, r + 1].filter(function (k) { return k >= 1 && k <= 3; });
+            rest.forEach(function (k) { d[k] = (1 - CONF_ES_CLOSED - CONF_ES_HIT) / rest.length; });
+          } else {
+            d = confidenceDist(cal, cls, b.name, ahead, h.kp, r);
+          }
+          var o = po ? po[b.name] : null;
+          if (o && obsMs != null && (o.obs != null || o.open)) {
+            var age = Math.max(0, (t - obsMs) / 3600e3);
+            var n = o.obs === 0 ? o.act / 2 : o.st;
+            var w = Math.min(1, n / CONF_SPOT_FULL_ST) * Math.exp(-age / WSPR_TAU_H);
+            var sd = peaked(o.obs != null ? o.obs : Math.max(1, r), CONF_SPOT_HIT);
+            d = d.map(function (x, k) { return (1 - w) * x + w * sd[k]; });
+          }
+          c.p = pct(d[r]);
+          c.p_open = pct(1 - d[0]);
+        });
+      });
+    });
+    return hours;
+  }
+
   // ---------- Prognose mot et valgt mål (som target_path, voacap_target og add_target i model.py) ----------
   var TARGET_NVIS_KM = 400, TARGET_HOP_KM = 4000, TARGET_CP_SINGLE_KM = 4000, TARGET_CP_END_KM = 2000;
   var TARGET_M = [[0, 1.05], [1300, 2.7], [3250, 3.2], [4000, 3.2]], TARGET_PASSES_PER_HOP = 3, TARGET_ES_KM = [500, 2500];
@@ -943,7 +1018,8 @@
     wsprNowcast: wsprNowcast, spotsNowcast: wsprNowcast, mergeSpots: mergeSpots, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM,
     bearing: bearing, targetPath: targetPath, targetCorners: targetCorners, voacapTarget: voacapTarget,
     nowcastTarget: nowcastTarget, addTarget: addTarget, TARGET_NVIS_KM: TARGET_NVIS_KM,
-    targetSpots: targetSpots, targetSpotRadius: targetSpotRadius
+    targetSpots: targetSpots, targetSpotRadius: targetSpotRadius,
+    CONF_LEADS: CONF_LEADS, confidencePrior: confidencePrior, confidenceDist: confidenceDist, applyConfidence: applyConfidence
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RadiovaerModel = api;

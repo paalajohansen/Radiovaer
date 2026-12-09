@@ -9,6 +9,9 @@
  *       Hvilke timer som er logget, per kilde, med antall grupper.
  *   GET history.php?type=calibration[&at=2026-12-05]
  *       Uten at: listen over utregnede kalibreringer. Med at: kalibreringen som gjaldt da.
+ *   GET history.php?type=confidence[&from=…&to=…&band=…&path=…&lead=6]
+ *       Prognoser gjort opp mot WSPR (lib/confidence.php): antall per døgn, avstand, bånd, ledetid
+ *       (timer), Kp-klasse, varslet rating og målt rating. Grunnlaget for "p" i prognosen. Høyst 400 døgn.
  */
 declare(strict_types=1);
 
@@ -167,6 +170,29 @@ switch ($type) {
             $db->query('SELECT ts, groups FROM calib_runs ORDER BY ts')->fetchAll(PDO::FETCH_ASSOC));
         hout(['type' => 'calibration', 'rows' => $rows], $format, ['generated_at', 'groups']);
 
+    case 'confidence':
+        $to = htime($_GET['to'] ?? null, $now);
+        $from = htime($_GET['from'] ?? null, $to - 30 * 86400);
+        if ($to - $from > 400 * 86400) hfail(400, 'Høyst 400 døgn per kall.');
+        M\conf_schema($db);
+        $cw = array_values(array_filter($where, fn($w) => $w !== 'src = ?'));
+        $ca = isset($_GET['src']) && $_GET['src'] !== '' ? array_slice($args, 0, -1) : $args;
+        if (isset($_GET['lead']) && $_GET['lead'] !== '') {
+            if (!in_array((int)$_GET['lead'], M\CONF_LEADS, true) || !ctype_digit((string)$_GET['lead'])) {
+                hfail(400, 'lead må være en av ' . implode(', ', M\CONF_LEADS) . '.');
+            }
+            $cw[] = 'lead_h = ?';
+            $ca[] = (int)$_GET['lead'];
+        }
+        $st = $db->prepare('SELECT day_ts, path, band, lead_h, kpc, r_pred, r_meas, n FROM conf_counts
+            WHERE day_ts >= ? AND day_ts < ? AND ' . implode(' AND ', $cw) . ' ORDER BY day_ts, path, band, lead_h, kpc, r_pred, r_meas');
+        $st->execute(array_merge([$from - $from % 86400, $to], $ca));
+        $rows = array_map(fn($r) => ['day' => gmdate('Y-m-d', (int)$r['day_ts']), 'path' => $r['path'], 'band' => $r['band'],
+            'lead_h' => (int)$r['lead_h'], 'kpc' => (int)$r['kpc'], 'r_pred' => (int)$r['r_pred'], 'r_meas' => (int)$r['r_meas'],
+            'n' => (int)$r['n']], $st->fetchAll(PDO::FETCH_ASSOC));
+        hout(['type' => 'confidence', 'from' => M\iso($from), 'to' => M\iso($to), 'rows' => $rows], $format,
+            ['day', 'path', 'band', 'lead_h', 'kpc', 'r_pred', 'r_meas', 'n']);
+
     default:
-        hfail(400, 'type må være obs, daily, hours eller calibration.');
+        hfail(400, 'type må være obs, daily, hours, calibration eller confidence.');
 }
