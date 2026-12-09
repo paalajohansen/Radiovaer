@@ -6,8 +6,9 @@
  *   GET angle.php?locator=JO59jw&to=JO49hx&mhz=3.65&mode=ssb&power=100&antenna=dipole[&to_power=10&to_antenna=vertical]
  *
  * Med mode, power, gain/antenna (din stasjon), to_power, to_gain/to_antenna (motstasjonen) eller
- * link=1 får svaret også station og link: ratingen for båndet frekvensen ligger i, på stien mot
- * motstasjonen, på det tidspunktet, regnet med hele prognosemodellen (som forecast.php med to=).
+ * link=1 får svaret også station og link: ratingen og sjansen for QSO (reliability, 0–100 %) for
+ * båndet frekvensen ligger i, på stien mot motstasjonen, på det tidspunktet, regnet med hele
+ * prognosemodellen (som forecast.php med to=, se lib/reliability.php).
  *
  * Speiler frontend/angle.js (og de delene av frontend/model.js den bruker) linje for linje;
  * backend/tests/test_angle_parity.py sjekker at de svarer likt. Leser romvær og ionosonder
@@ -309,9 +310,16 @@ function angle_link($dataDir, $lat, $lon, $to, $az, $km, $mhz, $t, $now, $statio
     $pid = $target !== null ? 'target' : Radiovaer\target_class((float)$km);
     $pd = $h['paths'][$pid];
     $b = $pd['bands'][$band];
+    // Uten retning (bare km): sjansen er p_open ganget med sjansen for at frekvensen er under MUF.
+    if (!isset($b['rel']) && isset($b['p_open'])) {
+        $m = $b['es'] ? 1.0 : Radiovaer\rel_muf((float)$pd['muf'], (float)$mhz);
+        $b['rel'] = (int)round(clampf($b['p_open'] * $m, 1, 99));
+    }
     return [
         'band' => $band, 'band_mhz' => Radiovaer\BANDS[$bi]['mhz'], 'time' => $h['time'], 'path' => $pid,
-        'rating' => $b['rating'], 'p' => $b['p'] ?? null, 'p_open' => $b['p_open'] ?? null, 'es' => $b['es'] ?? false,
+        'rating' => $b['rating'], 'reliability' => $b['rel'] ?? null,
+        'snr' => $pd['snr'][$band] ?? null, 'snr_required' => $pd['snr_required'] ?? null,
+        'p' => $b['p'] ?? null, 'p_open' => $b['p_open'] ?? null, 'es' => $b['es'] ?? false,
         'muf' => $pd['muf'], 'luf' => $pd['luf'],
         'km' => $fc['target']['km'] ?? (int)round($km), 'voacap' => $target !== null ? ($fc['target']['voacap'] ?? false) : $fc['voacap'],
         'spots' => $fc['spots']['time'] ?? null,
