@@ -102,6 +102,7 @@ table.grid tbody th { position: sticky; left: 0; background: var(--surface); tex
 table.grid tbody th b { color: var(--ink); font-weight: 600; font-family: var(--f-body); font-size: 0.85rem; }
 table.grid tbody th i { font-style: normal; margin-left: 6px; }
 table.grid td { min-width: 14px; height: 24px; padding: 0; border-radius: 3px; text-align: center; font-size: 0.56rem; letter-spacing: -0.04em; }
+table.grid td .rq { font-weight: 700; text-decoration: underline; }
 /* Halvtimer: litt luft før hver hele time, så timene skiller seg fra hverandre. */
 table.grid td:not(.half) { border-left: 2px solid transparent; background-clip: padding-box; }
 td.r0 { background: var(--r0); }
@@ -260,6 +261,7 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
         <span><i class="sw" style="background:var(--r2)"></i>Godt</span>
         <span><i class="sw" style="background:var(--r3)"></i>Meget godt</span>
         <span>Es = sporadisk E mulig</span>
+        <span>Q↑ Q↓ = hevet/senket nå etter QSO-rapporter fra ringqso.no</span>
         <span><i class="sw" style="background:linear-gradient(var(--gray) 0 4px, var(--r2) 4px)"></i>Gråsone-forsterkning (160–40 m)</span>
         <span><i class="sw" style="background:var(--r2) repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 5px)"></i>Usikker (under 45 %)</span>
       </div>

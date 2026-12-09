@@ -1,0 +1,373 @@
+<?php
+/* Rapporter fra ringqso.no: hva deltakerne faktisk hørte, brukt som korreksjon i øyeblikket.
+ *
+ * ringqso sender hver rapport til report.php straks den er skrevet inn (se docs/ringqso-rapporter.md):
+ * egen lokator, eget støygulv (S-meter), motstasjonens lokator og S-rapporten på motstasjonen,
+ * pluss bånd/frekvens, modus, effekt og antenner når de er kjent. Rapportene lagres i tabellen
+ * rqso_reports i MariaDB (samme database som kalibreringen, egne tabeller med prefiks rqso_).
+ *
+ * Omregning (rqso_derive): S-rapporten blir mottatt signal i dBm (S9 = −73 dBm, 6 dB per S-enhet,
+ * som smeter_query i forecast_run.php). Med støygulvet trekkes støyen fra avlesningen (S-meteret viser
+ * signal + støy), og SNR i båndbredden blir signal − støy. Til modellen regnes signalet om til
+ * standardstasjonen (100 W og 2 dBi i begge ender, støy som i boligstrøk på stedet og tiden):
+ *
+ *     snr_ref [dB-Hz] = signal [dBm] + 174 − Fa_ref − (rx-gevinst − 2) − (10·log10(tx-effekt/100) + tx-gevinst − 2)
+ *
+ * der Fa_ref er støyfaktoren i boligstrøk med atmosfærisk og galaktisk støy (noise_fa med standardmiljøet).
+ * Det er samme skala som spottenes SNR i wspr_nowcast, så ratingen for den som spør følger stasjonen hans.
+ * En rapport som ikke ble hørt eller var uleselig (R1–R2), gir en øvre grense: SNR under det modusen
+ * trenger for «svakt» (MODE_LEVELS) over støygulvet. Den kan bare senke prognosen.
+ *
+ * Bruk i prognosen (rqso_nowcast, apply_rqso): forholdene kan gå fra 59+20 til uleselig på 5–10 minutter,
+ * så en rapport teller med vekt exp(−alder/10 min) og ikke i det hele tatt etter 30 minutter. Den kan
+ * heve ratingen bare for steget som gjelder nå, aldri for tiden framover; senke kan den også de neste
+ * stegene, med samme raske avtrapping regnet fra rapporten ble skrevet.
+ */
+declare(strict_types=1);
+
+namespace Radiovaer;
+
+require_once __DIR__ . '/model.php';
+require_once __DIR__ . '/spots.php';
+
+const RQSO_TAU_S = 600.0;          // vekt exp(−alder/τ)
+const RQSO_MAX_AGE_S = 1800;       // eldre rapporter brukes ikke i øyeblikket
+const RQSO_MAX_PAST_S = 7 * 86400; // eldre rapporter tas ikke imot
+const RQSO_MAX_FUTURE_S = 300;     // klokkeforskjell vi tåler
+const RQSO_MIN_KM = 50.0;          // kortere er bakkebølge, ikke ionosfæren
+const RQSO_W_MIN = 0.25;           // minste samlede vekt for å flytte en rating
+const RQSO_BOUND_MARGIN = 6.0;     // en øvre grense teller som så mange dB under grensen i snittet
+const RQSO_AT_NOISE_DB = 1.0;      // signal som leses så nær støygulvet, regnes som SNR 0 dB
+const RQSO_BW = ['ssb' => 2400.0, 'cw' => 500.0, 'ft8' => 2500.0];
+const RQSO_MAX_BATCH = 50;
+
+// ---------- Tolking ----------
+
+/**
+ * S-rapport eller støygulv: «S9+20», «S7», «9+20», «7», og RS(T) som «59», «59+20», «579», «5/9».
+ * Gir ['s' => tekst, 'dbm' => dBm, 'r' => lesbarhet 1–5 eller null] eller null hvis teksten ikke kan tolkes.
+ * Ikke hørt / uleselig gir ['s' => null, 'dbm' => null, 'r' => 0].
+ */
+function rqso_parse_s($v, bool $rst = true): ?array
+{
+    if (!is_scalar($v)) return null;
+    $t = strtolower(trim(str_replace(',', '.', (string)$v)));
+    if ($t === '') return null;
+    if (in_array($t, ['0', 'nil', 'none', 'no', 'unheard', 'unreadable', 'uleselig', 'ikke hørt', 'ikkehørt', '-', 'x'], true)) {
+        return ['s' => null, 'dbm' => null, 'r' => 0];
+    }
+    $r = null;
+    if (preg_match('/^s\s*(\d(?:\.\d+)?)(?:\s*\+\s*(\d+(?:\.\d+)?)\s*(?:db)?)?$/', $t, $m)) {
+        $s = (float)$m[1]; $over = isset($m[2]) ? (float)$m[2] : 0.0;
+    } elseif ($rst && preg_match('/^([1-5])\s*\/?\s*([0-9])[1-9]?(?:\s*\+\s*(\d+(?:\.\d+)?)\s*(?:db)?)?$/', $t, $m)) {
+        $r = (int)$m[1]; $s = (float)$m[2]; $over = isset($m[3]) ? (float)$m[3] : 0.0;
+    } elseif (preg_match('/^(\d(?:\.\d+)?)(?:\s*\+\s*(\d+(?:\.\d+)?)\s*(?:db)?)?$/', $t, $m)) {
+        $s = (float)$m[1]; $over = isset($m[2]) ? (float)$m[2] : 0.0;
+    } else {
+        return null;
+    }
+    if ($s > 9 || $over > 60 || ($over > 0 && $s < 9)) return null;
+    $txt = 'S' . rtrim(rtrim(number_format($s, 1, '.', ''), '0'), '.')
+        . ($over > 0 ? '+' . rtrim(rtrim(number_format($over, 1, '.', ''), '0'), '.') : '');
+    return ['s' => $txt, 'dbm' => SMETER_S9_DBM + ($s - 9) * SMETER_DB_PER_S + $over, 'r' => $r];
+}
+
+/** Tid som unix-sekunder eller ISO 8601. */
+function rqso_parse_time($v): ?int
+{
+    if (!is_scalar($v) || trim((string)$v) === '') return null;
+    $v = trim((string)$v);
+    if (preg_match('/^\d{9,11}(\.\d+)?$/', $v)) return (int)$v;
+    $t = strtotime($v);
+    return $t === false ? null : $t;
+}
+
+function rqso_call($v): ?string
+{
+    if (!is_scalar($v)) return null;
+    $c = strtoupper(trim((string)$v));
+    return preg_match('#^[A-Z0-9/]{3,16}$#', $c) ? $c : null;
+}
+
+/** Bånd og frekvens fra band= («40m») eller mhz=/khz=. Gir [bånd, MHz] eller null. */
+function rqso_band(array $q): ?array
+{
+    $str = fn($k) => isset($q[$k]) && is_scalar($q[$k]) && trim((string)$q[$k]) !== '' ? strtolower(trim(str_replace(',', '.', (string)$q[$k]))) : null;
+    $mhz = null;
+    if (($v = $str('mhz')) !== null) { if (!is_numeric($v)) return null; $mhz = (float)$v; }
+    elseif (($v = $str('khz')) !== null) { if (!is_numeric($v)) return null; $mhz = (float)$v / 1000; }
+    if ($mhz !== null) {
+        $b = band_of($mhz * 1000);
+        return $b === null ? null : [$b, $mhz];
+    }
+    $b = $str('band');
+    if ($b === null) return null;
+    if (preg_match('/^\d+$/', $b)) $b .= 'm';
+    foreach (BANDS as $x) if ($x['name'] === $b) return [$b, $x['mhz']];
+    return null;
+}
+
+/**
+ * Tolker og regner om én rapport. Gir [rad til rqso_reports, null] eller [null, feilmelding].
+ * Feltene er som i docs/ringqso-rapporter.md.
+ */
+function rqso_derive(array $q, int $now): array
+{
+    $str = fn($k) => isset($q[$k]) && is_scalar($q[$k]) ? trim((string)$q[$k]) : '';
+    $loc = strtoupper($str('loc'));
+    $toLoc = strtoupper($str('to_loc'));
+    $a = parse_target($loc); $b = parse_target($toLoc);
+    if (!$a || !preg_match('/^[A-R]{2}\d{2}/', $loc)) return [null, 'loc må være din Maidenhead-lokator (4, 6 eller 8 tegn).'];
+    if (!$b || !preg_match('/^[A-R]{2}\d{2}/', $toLoc)) return [null, 'to_loc må være motstasjonens Maidenhead-lokator (4, 6 eller 8 tegn).'];
+    $bm = rqso_band($q);
+    if (!$bm) return [null, 'Oppgi band (for eksempel 80m) eller mhz/khz innenfor et amatørbånd (160–6 m).'];
+    [$band, $mhz] = $bm;
+
+    $mode = strtolower($str('mode')) ?: 'ssb';
+    if (!isset(RQSO_BW[$mode])) return [null, 'mode må være ssb, cw eller ft8.'];
+    $bw = RQSO_BW[$mode];
+    if ($str('bw') !== '') {
+        $v = str_replace(',', '.', $str('bw'));
+        if (!is_numeric($v) || (float)$v < SMETER_BW[0] || (float)$v > SMETER_BW[1]) return [null, 'bw er båndbredden i Hz (100–20000).'];
+        $bw = (float)$v;
+    }
+
+    $heardRaw = $q['heard'] ?? null;
+    $heard = $heardRaw === null || $heardRaw === '' ? null : filter_var($heardRaw, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+    $rep = rqso_parse_s($q['report'] ?? null);
+    if ($heard === false) $rep = ['s' => null, 'dbm' => null, 'r' => 0];
+    if ($rep === null) return [null, 'report må være S-rapporten på motstasjonen: S0–S9, S9+20, RS(T) som 59+20 eller 579, eller «0» / heard=false hvis den ikke ble hørt.'];
+    $noise = null;
+    if ($str('noise') !== '') {
+        $noise = rqso_parse_s($q['noise'], false);
+        if (!$noise || $noise['dbm'] === null) return [null, 'noise må være støygulvet ditt på S-meteret: S0–S9 eller S9+10 osv.'];
+    }
+
+    [$power, $err] = power_query($q, 'power'); if ($err) return [null, $err];
+    [$gain, $ant, $err] = gain_query($q, 'gain', 'antenna'); if ($err) return [null, $err];
+    [$toPower, $err] = power_query($q, 'to_power'); if ($err) return [null, $err];
+    [$toGain, $toAnt, $err] = gain_query($q, 'to_gain', 'to_antenna'); if ($err) return [null, $err];
+    // Antennetype som ikke er en av typene våre: lagres som tekst, gevinsten antas som standard.
+    if ($ant === null && $gain === null && $str('antenna') !== '') $ant = substr($str('antenna'), 0, 32);
+
+    $ts = $str('time') === '' ? $now : rqso_parse_time($q['time']);
+    if ($ts === null) return [null, 'time må være unix-tid i sekunder eller ISO 8601 (for eksempel 2026-12-09T19:05:00Z).'];
+    if ($ts > $now + RQSO_MAX_FUTURE_S || $ts < $now - RQSO_MAX_PAST_S) return [null, 'time er for langt fra nå (høyst 7 døgn gammel).'];
+
+    $km = distance_km($a[0], $a[1], $b[0], $b[1]);
+
+    // Støyfaktoren i boligstrøk (med atmosfærisk og galaktisk støy) hos mottakeren, nå.
+    $faRef = noise_fa(null, $a[0], $a[1], (float)$ts, $mhz);
+    $rxOff = ($gain ?? STATION_REF_DBI) - STATION_REF_DBI;
+    $txOff = 10 * log10(($toPower ?? STATION_REF_W) / STATION_REF_W) + ($toGain ?? STATION_REF_DBI) - STATION_REF_DBI;
+    $thr = MODE_LEVELS[$mode][0] - 10 * log10($bw);   // SNR i båndbredden modusen trenger for «svakt»
+
+    $unheard = $rep['dbm'] === null || ($rep['r'] !== null && $rep['r'] <= 2);
+    $sig = $rep['dbm']; $snrDb = null; $atNoise = false;
+    if ($noise && $sig !== null) {
+        $p = 10 ** ($sig / 10) - 10 ** ($noise['dbm'] / 10);
+        if ($sig - $noise['dbm'] < RQSO_AT_NOISE_DB || $p <= 0) { $atNoise = true; $sig = $noise['dbm']; }
+        else $sig = 10 * log10($p);
+        $snrDb = $sig - $noise['dbm'];
+    }
+    if ($unheard) {
+        // Øvre grense: signalet var under det modusen trenger over støygulvet (eller over støyen i boligstrøk).
+        $sig = $noise ? $noise['dbm'] + $thr : $faRef - 174 + 10 * log10($bw) + $thr + $rxOff;
+        $snrDb = null;
+    }
+    // dB-Hz: signalet mot støyen i 1 Hz (Fa − 174 dBm/Hz) i boligstrøk, for standardstasjonen.
+    $snrRef = $sig + 174 - $faRef - $rxOff - $txOff;
+
+    $row = [
+        'ts' => $ts, 'received' => $now, 'band' => $band, 'mhz' => round($mhz, 4), 'mode' => $mode, 'bw' => $bw,
+        'loc' => $loc, 'lat' => round($a[0], 4), 'lon' => round($a[1], 4),
+        'to_loc' => $toLoc, 'to_lat' => round($b[0], 4), 'to_lon' => round($b[1], 4),
+        'km' => round($km, 1), 'path' => rqso_path($km),
+        'call_rx' => rqso_call($q['call'] ?? null), 'call_tx' => rqso_call($q['to_call'] ?? null),
+        'report' => $unheard && $rep['dbm'] === null ? '0' : substr($str('report'), 0, 16),
+        'r' => $rep['r'], 'sig_dbm' => $rep['dbm'] === null ? null : round($rep['dbm'], 1),
+        'noise' => $noise['s'] ?? null, 'noise_dbm' => $noise === null ? null : round($noise['dbm'], 1),
+        'heard' => $unheard ? 0 : 1, 'at_noise' => $atNoise ? 1 : 0,
+        'snr_db' => $snrDb === null ? null : round($snrDb, 1), 'snr_ref' => round($snrRef, 1), 'bound' => $unheard ? 1 : 0,
+        'fa_ref' => round($faRef, 1),
+        'power' => $power, 'gain' => $gain, 'antenna' => $ant, 'to_power' => $toPower, 'to_gain' => $toGain, 'to_antenna' => $toAnt,
+    ];
+    $ext = $str('id');
+    $row['rid'] = $ext !== '' ? 'rq:' . substr(preg_replace('/[^A-Za-z0-9_.:-]/', '', $ext), 0, 60)
+        : 'h:' . substr(sha1(implode('|', [intdiv($ts, 60), $loc, $toLoc, $band, $row['report'], $row['call_rx'], $row['call_tx']])), 0, 40);
+    return [$row, null];
+}
+
+/** Avstandsklassen for et par: som WSPR_PATH_KM, men uten hull (nvis under 450 km, eu under 2750). */
+function rqso_path(float $km): ?string
+{
+    if ($km < RQSO_MIN_KM) return null;
+    return $km < 450 ? 'nvis' : ($km < 2750 ? 'eu' : 'dx');
+}
+
+// ---------- Database ----------
+
+const RQSO_COLS = ['rid', 'ts', 'received', 'band', 'mhz', 'mode', 'bw', 'loc', 'lat', 'lon', 'to_loc', 'to_lat', 'to_lon', 'km', 'path',
+    'call_rx', 'call_tx', 'report', 'r', 'sig_dbm', 'noise', 'noise_dbm', 'heard', 'at_noise', 'snr_db', 'snr_ref', 'bound', 'fa_ref',
+    'power', 'gain', 'antenna', 'to_power', 'to_gain', 'to_antenna'];
+
+function rqso_schema(\PDO $db): void
+{
+    // Samme SQL for MariaDB og SQLite (testene).
+    $db->exec('CREATE TABLE IF NOT EXISTS rqso_reports (
+        rid VARCHAR(64) NOT NULL PRIMARY KEY, ts INTEGER NOT NULL, received INTEGER NOT NULL,
+        band VARCHAR(4) NOT NULL, mhz REAL, mode VARCHAR(4), bw REAL,
+        loc VARCHAR(8) NOT NULL, lat REAL, lon REAL, to_loc VARCHAR(8) NOT NULL, to_lat REAL, to_lon REAL, km REAL, path VARCHAR(4) NULL,
+        call_rx VARCHAR(16) NULL, call_tx VARCHAR(16) NULL, report VARCHAR(16), r INTEGER NULL, sig_dbm REAL NULL,
+        noise VARCHAR(16) NULL, noise_dbm REAL NULL, heard INTEGER, at_noise INTEGER, snr_db REAL NULL, snr_ref REAL, bound INTEGER, fa_ref REAL,
+        power REAL NULL, gain REAL NULL, antenna VARCHAR(32) NULL, to_power REAL NULL, to_gain REAL NULL, to_antenna VARCHAR(32) NULL)');
+    $db->exec('CREATE INDEX IF NOT EXISTS rqso_reports_ts ON rqso_reports (ts)');
+}
+
+/** Databasen (samme oppsett som kalibreringen, se calib_db_ini i calib.php), eller null uten oppsett.
+ * Med $schema lages tabellen om den mangler (skrive-API-et); prognosen bare leser. */
+function rqso_db(bool $schema = true): ?\PDO
+{
+    static $db = false;
+    if ($db !== false) return $db;
+    $db = null;
+    require_once __DIR__ . '/calib.php';
+    $ini = calib_db_ini();
+    if (!is_file($ini)) return null;
+    $c = str_ends_with($ini, '.php') ? include $ini : @parse_ini_file($ini);
+    if (!$c) return null;
+    $dsn = $c['dsn'] ?? sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4',
+        $c['host'] ?? 'localhost', (int)($c['port'] ?? 3306), $c['name']);
+    $db = new \PDO($dsn, $c['user'] ?? null, $c['password'] ?? null,
+        [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION, \PDO::ATTR_TIMEOUT => 3]);
+    if ($schema) rqso_schema($db);
+    return $db;
+}
+
+function rqso_store(\PDO $db, array $row): void
+{
+    $vals = array_map(fn($c) => $row[$c] ?? null, RQSO_COLS);
+    $st = $db->prepare('REPLACE INTO rqso_reports (' . implode(', ', RQSO_COLS) . ') VALUES ('
+        . implode(', ', array_fill(0, count(RQSO_COLS), '?')) . ')');
+    $st->execute($vals);
+}
+
+/** Rapportene fra de siste RQSO_MAX_AGE_S sekundene, til prognosen. Tom liste uten database eller ved feil. */
+function rqso_recent(int $now): array
+{
+    if (getenv('RADIOVAER_NO_RQSO')) return [];
+    try {
+        $db = rqso_db(false);
+        if (!$db) return [];
+        $st = $db->prepare('SELECT ts, band, lat, lon, to_lat, to_lon, km, path, snr_ref, bound FROM rqso_reports
+            WHERE ts >= ? AND ts <= ? AND path IS NOT NULL');
+        $st->execute([$now - RQSO_MAX_AGE_S, $now + RQSO_MAX_FUTURE_S]);
+        return $st->fetchAll(\PDO::FETCH_ASSOC);
+    } catch (\Throwable $e) {
+        return [];
+    }
+}
+
+// ---------- I prognosen ----------
+
+/** Vekten til en rapport: alder og avstand fra stedet til nærmeste ende. */
+function rqso_weight(array $r, int $now, float $d): float
+{
+    $age = max(0, $now - (int)$r['ts']);
+    if ($age > RQSO_MAX_AGE_S) return 0.0;
+    return exp(-$age / RQSO_TAU_S) / (1 + ($d / WSPR_SCALE_KM) ** 2);
+}
+
+/** Slår sammen vektede rapporter til [st, snr, bound] (snr i dB-Hz for standardstasjonen). */
+function rqso_combine(array $items): ?array
+{
+    $w = 0.0; $s = 0.0; $n = 0; $allBound = true; $newest = 0;
+    foreach ($items as [$wi, $snr, $bound, $ts]) {
+        $w += $wi; $n++;
+        $s += $wi * ($bound ? $snr - RQSO_BOUND_MARGIN : $snr);
+        if (!$bound) $allBound = false;
+        $newest = max($newest, $ts);
+    }
+    if ($w <= 0) return null;
+    return ['n' => $n, 'w' => $w, 'snr' => $s / $w + ($allBound ? RQSO_BOUND_MARGIN : 0.0), 'bound' => $allBound, 'ts' => $newest];
+}
+
+/**
+ * Rapportene rundt stedet per avstand og bånd, og mot målet om det er valgt.
+ * Gir [sti => [bånd => n, w, snr, bound, obs, time]], der obs er ratingen rapportene viser for stasjonen
+ * (som wspr_nowcast) og bound at alle var uhørt/uleselig (obs er da en øvre grense).
+ */
+function rqso_nowcast(float $lat, float $lon, array $reports, int $now, ?array $station = null, ?array $path = null): array
+{
+    $gain = $station ? (float)$station['db'] : 0.0;
+    $levels = $station ? $station['levels'] : SNR_LEVELS;
+    $acc = [];
+    foreach ($reports as $r) {
+        $da = distance_km($lat, $lon, (float)$r['lat'], (float)$r['lon']);
+        $db = distance_km($lat, $lon, (float)$r['to_lat'], (float)$r['to_lon']);
+        $item = fn(float $w) => [$w, (float)$r['snr_ref'], (bool)$r['bound'], (int)$r['ts']];
+        $d = min($da, $db);
+        if ($d <= WSPR_RADIUS_KM && $r['path'] !== null) {
+            $w = rqso_weight($r, $now, $d);
+            if ($w > 0) $acc[$r['path']][$r['band']][] = $item($w);
+        }
+        // Mot målet: én ende nær stedet og den andre nær målet (NVIS-mål bruker nær-stien under).
+        if ($path && $path['class'] !== 'nvis') {
+            $rt = target_spot_radius((float)$path['km']);
+            $tl = (float)$path['lat']; $to = (float)$path['lon'];
+            foreach ([[$da, (float)$r['to_lat'], (float)$r['to_lon']], [$db, (float)$r['lat'], (float)$r['lon']]] as [$dh, $la, $lo]) {
+                $dt = distance_km($tl, $to, $la, $lo);
+                if ($dh > WSPR_RADIUS_KM || $dt > $rt) continue;
+                $w = rqso_weight($r, $now, $dh) / (1 + (2 * $dt / $rt) ** 2);
+                if ($w > 0) $acc['target'][$r['band']][] = $item($w);
+                break;
+            }
+        }
+    }
+    if ($path && $path['class'] === 'nvis' && isset($acc['nvis'])) $acc['target'] = $acc['nvis'];
+    $out = [];
+    foreach ($acc as $pid => $bands) {
+        foreach ($bands as $band => $items) {
+            $c = rqso_combine($items);
+            if (!$c) continue;
+            $out[$pid][$band] = ['n' => $c['n'], 'w' => round2($c['w']), 'snr' => round($c['snr'], 1), 'bound' => $c['bound'],
+                'obs' => snr_rate($c['snr'] + $gain, $levels), 'time' => iso((float)$c['ts'])];
+        }
+    }
+    return $out;
+}
+
+/**
+ * Flytter ratingene mot det rapportene viser. Heve: bare steget som gjelder nå. Senke: også stegene
+ * etter, med vekten exp(−(steg − nå)/τ). En øvre grense (uhørt) kan bare senke. Endringen står som
+ * "rqso" på båndet (ratingsteg, + eller −).
+ */
+function apply_rqso(array $hours, array $obs, int $now): array
+{
+    if (!$hours || !$obs) return $hours;
+    foreach ($obs as $pid => $bands) {
+        foreach ($bands as $band => $o) {
+            if (!isset($hours[0]['paths'][$pid]['bands'][$band]) || $o['w'] < RQSO_W_MIN) continue;
+            $m0 = (int)$hours[0]['paths'][$pid]['bands'][$band]['rating'];
+            $delta = $o['obs'] - $m0;
+            if ($o['bound']) $delta = min(0, $delta);
+            if ($delta === 0) continue;
+            $w = min(1.0, (float)$o['w']);
+            foreach ($hours as $i => $h) {
+                if ($i > 0 && $delta > 0) break;
+                $ahead = max(0.0, parse_time($h['time']) - $now);
+                $d = round_away($delta * $w * exp(-$ahead / RQSO_TAU_S));
+                if ($d === 0) break;
+                $old = $h['paths'][$pid]['bands'][$band];
+                $r = (int)clamp($old['rating'] + $d, 0, 3);
+                if ($r === $old['rating']) continue;
+                $new = $old;
+                $new['rating'] = $r;
+                $new['rqso'] = $r - $old['rating'];
+                if (isset($new['es'])) $new['es'] = $old['es'] && $r > 0;
+                $hours[$i]['paths'][$pid]['bands'][$band] = $new;
+            }
+        }
+    }
+    return $hours;
+}
