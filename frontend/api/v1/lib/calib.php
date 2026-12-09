@@ -553,6 +553,8 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
     if ($force || $age >= CALIB_EVERY_S) {
         $new = calib_compute(calib_rows($db, $now - CALIB_WINDOW_D * 86400), $cal, $now);
         $new['conf'] = conf_table($db, $now); // hvor sikker prognosen er (confidence.php)
+        $new['recal'] = verify_recal($db, $now); // etterjustering av prosentene (verify.php)
+        verify_prune($db, $now);
         calib_write($calFile, $new);
         $db->prepare('REPLACE INTO calib_runs (ts, groups, body) VALUES (?, ?, ?)')
             ->execute([$now, $new['groups'], json_encode($new)]);
@@ -566,6 +568,6 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
     $stations = stations_export($db, $now);
     calib_write("$dataDir/calib/stations.json", $stations);
     $msg .= "; {$stations['stations']} stasjonsnivåer";
-    calib_write("$dataDir/calib/accuracy.json", calib_accuracy($db, $now, $cal) + ['by_lead' => conf_by_lead($db, $now)]);
+    calib_write("$dataDir/calib/accuracy.json", calib_accuracy($db, $now, $cal) + ['by_lead' => conf_by_lead($db, $now), 'reliability' => verify_report($db, $now)]);
     return $msg;
 }

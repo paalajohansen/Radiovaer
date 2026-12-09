@@ -1179,6 +1179,28 @@ function confidence_dist(?array $cal, string $pid, string $band, float $ahead, f
 
 function conf_pct(float $x): int { return (int)floor($x * 100 + 0.5); }
 
+// Etterjustering av prosentene (som recal_pct i model.py): calibration.json "recal" har
+// maps[slag][avstand][ledetidsgruppe] = [[prosent ut av modellen, prosent det faktisk ble], ...],
+// lært av hvor ofte prognosene slo til (lib/verify.php). Ledetidsgruppe 0 er de første
+// CONF_RECAL_NEAR_H timene (der spottene teller), 1 resten.
+const CONF_RECAL_NEAR_H = 3.0;
+
+function recal_pct(?array $cal, string $kind, string $cls, float $ahead, int $x): int
+{
+    $knots = $cal['recal']['maps'][$kind][$cls][$ahead <= CONF_RECAL_NEAR_H ? 0 : 1] ?? null;
+    if (!$knots) return $x;
+    $n = count($knots);
+    if ($x <= $knots[0][0]) $y = $x + $knots[0][1] - $knots[0][0];
+    elseif ($x >= $knots[$n - 1][0]) $y = $x + $knots[$n - 1][1] - $knots[$n - 1][0];
+    else {
+        $i = 1;
+        while ($knots[$i][0] < $x) $i++;
+        [$x0, $y0] = $knots[$i - 1]; [$x1, $y1] = $knots[$i];
+        $y = $x1 > $x0 ? $y0 + ($y1 - $y0) * ($x - $x0) / ($x1 - $x0) : $y1;
+    }
+    return (int)floor(clamp($y, 1.0, 99.0) + 0.5);
+}
+
 /** Legger "p" (sannsynlighet i % for akkurat denne ratingen) og "p_open" (i % for at båndet går)
  * på hvert bånd. $obs er spottene rundt stedet (wspr_nowcast) fra $obsTime. Kjøres etter apply_wspr. */
 function apply_confidence(array $hours, ?array $cal = null, ?array $obs = null, ?float $obsTime = null, ?string $targetClass = null): array
@@ -1212,8 +1234,12 @@ function apply_confidence(array $hours, ?array $cal = null, ?array $obs = null, 
                     $sd = conf_peaked($o['obs'] !== null ? (int)$o['obs'] : max(1, $r), CONF_SPOT_HIT);
                     for ($k = 0; $k < 4; $k++) $d[$k] = (1 - $w) * $d[$k] + $w * $sd[$k];
                 }
-                $c['p'] = conf_pct($d[$r]);
-                $c['p_open'] = conf_pct(1 - $d[0]);
+                // Til slutt etterjusteringen mot det som faktisk skjedde (tom tabell: uendret).
+                $open0 = conf_pct(1 - $d[0]);
+                $open = recal_pct($cal, 'open', $cls, $ahead, $open0);
+                if ($r === 0) $c['p'] = $open === $open0 ? conf_pct($d[0]) : 100 - $open;
+                else $c['p'] = min($open, recal_pct($cal, 'exact', $cls, $ahead, conf_pct($d[$r])));
+                $c['p_open'] = $open;
                 $hours[$i]['paths'][$pid]['bands'][$name] = $c;
             }
         }

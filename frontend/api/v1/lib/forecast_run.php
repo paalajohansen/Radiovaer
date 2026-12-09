@@ -238,7 +238,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     // og spottene nå. Uten historikk brukes modellens startverdier.
     $fc = apply_confidence($fc, $cal, $cobs, $spots ? parse_time($spots['time']) : null, $target ? $path['class'] : null);
     // Mot et mål: sjansen for QSO i prosent ("rel") for stasjonene og modusen (lib/reliability.php).
-    if ($target) $fc = apply_reliability($fc, $station);
+    if ($target) $fc = apply_reliability($fc, $station, $cal, $path['class']);
 
     return [
         'generated_at' => iso($now),

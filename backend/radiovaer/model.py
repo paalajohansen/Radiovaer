@@ -1754,6 +1754,33 @@ def _pct(x: float) -> int:
     return int(math.floor(x * 100 + 0.5))
 
 
+# Etterjustering av prosentene: calibration["recal"]["maps"][slag][avstand][ledetidsgruppe] =
+# [[prosent ut av modellen, prosent det faktisk ble], ...], lært på serveren av hvor ofte
+# prognosene slo til (frontend/api/v1/lib/verify.php). Ledetidsgruppe 0 er de første
+# CONF_RECAL_NEAR_H timene (der spottene teller), 1 resten.
+CONF_RECAL_NEAR_H = 3.0
+
+
+def recal_pct(calibration: dict | None, kind: str, cls: str, ahead: float, x: int) -> int:
+    """Prosenten `x` etterjustert med tabellen for `kind` ("open", "exact" eller "rel")."""
+    maps = ((calibration or {}).get("recal") or {}).get("maps") or {}
+    groups = (maps.get(kind) or {}).get(cls)
+    knots = groups[0 if ahead <= CONF_RECAL_NEAR_H else 1] if groups else None
+    if not knots:
+        return x
+    if x <= knots[0][0]:
+        y = x + knots[0][1] - knots[0][0]
+    elif x >= knots[-1][0]:
+        y = x + knots[-1][1] - knots[-1][0]
+    else:
+        i = 1
+        while knots[i][0] < x:
+            i += 1
+        (x0, y0), (x1, y1) = knots[i - 1], knots[i]
+        y = y0 + (y1 - y0) * (x - x0) / (x1 - x0) if x1 > x0 else y1
+    return int(math.floor(min(99.0, max(1.0, y)) + 0.5))
+
+
 def apply_confidence(hours: list[dict], calibration: dict | None = None, obs: dict | None = None,
                      obs_time: datetime | None = None, target_class: str | None = None) -> list[dict]:
     """Legger på hvor sikker hver rating er: "p" (sannsynlighet i % for at det blir
@@ -1798,6 +1825,12 @@ def apply_confidence(hours: list[dict], calibration: dict | None = None, obs: di
                     w = min(1.0, n / CONF_SPOT_FULL_ST) * math.exp(-age / WSPR_TAU_H)
                     sd = _peaked(o["obs"] if o["obs"] is not None else max(1, r), CONF_SPOT_HIT)
                     d = [(1 - w) * x + w * y for x, y in zip(d, sd)]
-                c["p"] = _pct(d[r])
-                c["p_open"] = _pct(1 - d[0])
+                # Til slutt etterjusteringen mot det som faktisk skjedde (tom tabell: uendret).
+                open0 = _pct(1 - d[0])
+                p_open = recal_pct(calibration, "open", cls, ahead, open0)
+                if r == 0:
+                    c["p"] = _pct(d[0]) if p_open == open0 else 100 - p_open
+                else:
+                    c["p"] = min(p_open, recal_pct(calibration, "exact", cls, ahead, _pct(d[r])))
+                c["p_open"] = p_open
     return hours
