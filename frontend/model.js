@@ -216,7 +216,7 @@
   }
 
   // ---------- foF2 fra GNSS-TEC mellom ionosondene (som tec_field og tec_fof2 i model.py) ----------
-  var TEC_K0 = 3, TEC_MIN = 1, TEC_MAX_AGE_H = 2, TEC_WEIGHT = 0.3;
+  var TEC_K0 = 3, TEC_MIN = 1, TEC_MAX_AGE_H = 2, TEC_WEIGHT = 1;
   var TEC_CAL_KM = 1000, TEC_CAL_MAX_KM = 3000, TEC_CAL_PRIOR = 0.5, TEC_CAL_MAX_DT_H = 1;
 
   function bracket(xs, x) {

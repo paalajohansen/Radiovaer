@@ -275,7 +275,7 @@ function nowcast_paths(float $lat, float $lon, float $now, array $stations, floa
 const TEC_K0 = 3.0;
 const TEC_MIN = 1.0;
 const TEC_MAX_AGE_H = 2.0;
-const TEC_WEIGHT = 0.3;
+const TEC_WEIGHT = 1.0;
 const TEC_CAL_KM = 1000.0;
 const TEC_CAL_MAX_KM = 3000.0;
 const TEC_CAL_PRIOR = 0.5;

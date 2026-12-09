@@ -191,8 +191,19 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
     <h3>Fra TEC til foF2</h3>
     <p>Elektrontettheten på toppen av F2-laget (NmF2) er omtrent TEC delt på «slabtykkelsen» τ, typisk 200–400 km, og foF2² er proporsjonal med NmF2. Vi starter med <code>foF2 = √(3 · TEC)</code> (TEC i TECU, τ ≈ 270 km). Slabtykkelsen varierer med tid på døgnet, årstid og sted, så den kalibreres mot ionosondene som har ferske målinger: ved hver ionosonde ser vi hvor mye målt foF2 avviker fra det TEC alene gir, og det avviket brukes mellom ionosondene, mest fra de nærmeste (innen 1000 km), ellers snittet av alle innen 3000 km. TEC-kartet gir formen mellom ionosondene, ionosondene gir nivået.</p>
     <h3>Slik brukes det</h3>
-    <p>I hvert punkt der signalet reflekteres (se <a href="#ionosonder">ionosonder</a>) teller foF2 fra TEC-kartet som en ionosonde rett under punktet, med vekt som en fersk ionosonde rundt 750 km unna. Der det finnes ionosonder i nærheten, teller de mest. Der det er langt til nærmeste, er det TEC-kartet som bærer justeringen. På nær-avstanden settes MUF da også etter foF2 fra TEC, på samme måte som etter en målt foF2. Kart over to timer gamle brukes ikke.</p>
-    <!-- TILBAKEPRØVING-TEC -->
+    <p>I hvert punkt der signalet reflekteres (se <a href="#ionosonder">ionosonder</a>) teller foF2 fra TEC-kartet som en ionosonde rett under punktet, med samme vekt som en fersk ionosonde med full kvalitet rett under punktet. Der det finnes ionosonder i nærheten, teller de mest. Der det er langt til nærmeste, er det TEC-kartet som bærer justeringen. På nær-avstanden settes MUF da også etter foF2 fra TEC, på samme måte som etter en målt foF2. Kart over to timer gamle brukes ikke.</p>
+    <h3>Hvor godt treffer det?</h3>
+    <p>I en tilbakeprøving over en uke (2. til 9. desember 2026, 169 timer, tolv europeiske ionosonder) ble hver ionosonde spådd ut fra de andre, som om den var nede. Feilen i foF2 var 36 % med ren modell, 18,4 % justert mot de andre ionosondene og 16,1 % med TEC-kartet i tillegg.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Avstand til nærmeste andre ionosonde</th><th>Ren modell</th><th>Ionosonder</th><th>Ionosonder + TEC</th></tr></thead>
+      <tbody>
+        <tr><td>Under 500 km</td><td>34 %</td><td>10,5 %</td><td>10,3 %</td></tr>
+        <tr><td>500–1000 km</td><td>29 %</td><td>16,5 %</td><td>13,8 %</td></tr>
+        <tr><td>Over 1000 km</td><td>50 %</td><td>32 %</td><td>28 %</td></tr>
+        <tr><td>Tromsø, spådd uten Tromsø</td><td>83 %</td><td>58 %</td><td>45 %</td></tr>
+      </tbody>
+    </table></div>
+    <p>Gevinsten er størst der det er langt mellom ionosondene. Nær andre ionosonder er det nesten likt, og for noen få (Athen, Dourbes, Nikosia) blir det litt dårligere. Tromsø er vanskeligst, fordi nordlyssonen endrer seg raskt og har få GNSS-mottakere. Tilbakeprøvingen kan kjøres på nytt med <code>python -m radiovaer.tec_backtest</code>.</p>
   </section>
 
   <section class="topic" id="lag">

@@ -426,7 +426,7 @@ def correction_at(c: float | dict, ahead: float, t: datetime) -> float:
 TEC_K0 = 3.0  # MHz² per TECU, som τ ≈ 270 km (foF2² = 80,6·NmF2 med NmF2 i 1e12 m⁻³)
 TEC_MIN = 1.0  # under dette er TEC for usikkert (natt i polarområdet)
 TEC_MAX_AGE_H = 2.0
-TEC_WEIGHT = 0.3  # som en fersk ionosonde rundt 750 km unna
+TEC_WEIGHT = 1.0  # som en fersk ionosonde med full kvalitet rett under punktet (tilbakeprøving 2.–9.12.2026)
 TEC_CAL_KM = 1000.0
 TEC_CAL_MAX_KM = 3000.0
 TEC_CAL_PRIOR = 0.5
