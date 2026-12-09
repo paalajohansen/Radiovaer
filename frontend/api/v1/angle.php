@@ -3,6 +3,11 @@
  *
  *   GET angle.php?km=418&mhz=1.853[&lat=59.91&lon=10.75 | &locator=JO59jw][&az=45][&time=2026-12-01T22:00Z]
  *   GET angle.php?locator=JO59jw&to=JO49hx&mhz=1.853   (avstand og retning regnes ut fra lokatorene)
+ *   GET angle.php?locator=JO59jw&to=JO49hx&mhz=3.65&mode=ssb&power=100&antenna=dipole[&to_power=10&to_antenna=vertical]
+ *
+ * Med mode, power, gain/antenna (din stasjon), to_power, to_gain/to_antenna (motstasjonen) eller
+ * link=1 får svaret også station og link: ratingen for båndet frekvensen ligger i, på stien mot
+ * motstasjonen, på det tidspunktet, regnet med hele prognosemodellen (som forecast.php med to=).
  *
  * Speiler frontend/angle.js (og de delene av frontend/model.js den bruker) linje for linje;
  * backend/tests/test_angle_parity.py sjekker at de svarer likt. Leser romvær og ionosonder
@@ -277,6 +282,42 @@ function num_param($name, $min, $max, $required) {
     return (float)$v;
 }
 
+/**
+ * Ratingen for forbindelsen: båndet nærmest frekvensen, på stien mot motstasjonen (to, eller
+ * az og km), i halvtimen som inneholder tidspunktet. Uten retning brukes avstandsklassen.
+ */
+function angle_link($dataDir, $lat, $lon, $to, $az, $km, $mhz, $t, $now, $station) {
+    $band = null; $bi = null; $bestd = INF;
+    foreach (Radiovaer\BANDS as $i => $b) {
+        $d = abs(log($mhz / $b['mhz']));
+        if ($d < $bestd) { $bestd = $d; $band = $b['name']; $bi = $i; }
+    }
+    if ($bestd > log(1.1)) return ['band' => null, 'reason' => 'Frekvensen ligger ikke i et bånd modellen regner på (160–6 m).'];
+    $nowS = (int)floor($now / 1000); $tS = (int)floor($t / 1000);
+    if ($tS < $nowS - 1800) return ['band' => $band, 'reason' => 'Prognosen gjelder bare fra nå og 72 timer framover.'];
+    $target = null;
+    if ($to !== null) $target = [$to['lat'], $to['lon']];
+    elseif ($az !== null) $target = destination($lat, $lon, $az, $km);
+    $steps = max(1, min(144, (int)floor(($tS - intdiv($nowS, 3600) * 3600) / 1800) + 2));
+    try {
+        $fc = Radiovaer\forecast_run(realpath($dataDir) ?: $dataDir, (float)$lat, (float)$lon, $nowS, $steps, 30, $target, $station);
+    } catch (RuntimeException $e) {
+        return ['band' => $band, 'reason' => $e->getMessage()];
+    }
+    $h = $fc['hours'][0];
+    foreach ($fc['hours'] as $x) if (Radiovaer\parse_time($x['time']) <= $tS) $h = $x;
+    $pid = $target !== null ? 'target' : Radiovaer\target_class((float)$km);
+    $pd = $h['paths'][$pid];
+    $b = $pd['bands'][$band];
+    return [
+        'band' => $band, 'band_mhz' => Radiovaer\BANDS[$bi]['mhz'], 'time' => $h['time'], 'path' => $pid,
+        'rating' => $b['rating'], 'p' => $b['p'] ?? null, 'p_open' => $b['p_open'] ?? null, 'es' => $b['es'] ?? false,
+        'muf' => $pd['muf'], 'luf' => $pd['luf'],
+        'km' => $fc['target']['km'] ?? (int)round($km), 'voacap' => $target !== null ? ($fc['target']['voacap'] ?? false) : $fc['voacap'],
+        'spots' => $fc['spots']['time'] ?? null,
+    ];
+}
+
 // Testene laster bare funksjonene (RADIOVAER_ANGLE_TEST=1 fra kommandolinja).
 if (!(PHP_SAPI === 'cli' && getenv('RADIOVAER_ANGLE_TEST'))) {
     header('Content-Type: application/json; charset=utf-8');
@@ -321,6 +362,16 @@ if (!(PHP_SAPI === 'cli' && getenv('RADIOVAER_ANGLE_TEST'))) {
         't' => $t, 'now' => $now, 'live' => $live, 'stations' => $iono['stations'] ?? [],
     ]);
     if ($to !== null) $out['to'] = $to;
+    // Din stasjon og motstasjonen: modus, effekt og antenne. Da får svaret også link, ratingen
+    // for denne forbindelsen fra prognosemodellen (lib/forecast_run.php).
+    require_once __DIR__ . '/lib/forecast_run.php';
+    [$station, $err] = Radiovaer\station_query($_GET);
+    if ($err !== null) fail(400, $err);
+    $wantLink = !empty($_GET['link']) && $_GET['link'] !== '0';
+    if ($station !== null || $wantLink) {
+        $out['station'] = $station;
+        $out['link'] = angle_link($data, $lat, $lon, $to, $az, $km, $mhz, $t, $now, $station);
+    }
     echo json_encode(['api_version' => 1, 'generated_at' => gmdate('Y-m-d\TH:i:s\Z')] + $out,
         JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
 }
