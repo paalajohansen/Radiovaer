@@ -48,6 +48,11 @@ def test_silent_groups_need_activity_and_listeners():
     assert (s["band"], s["loc"], s["path"], s["n"], s["rx"], s["tx"], s["snr"], s["pwr"], s["silent"]) == \
         ("60m", "JO59", "nvis", 0, 3, 2, None, 37.0, True)
     assert 100 < s["km"] < 200
+    # Bare sender-bånd som også er blant de hørte gruppene (de er kuttet til de mest aktive).
+    heard = [{"band": "60m", "loc": "JO59", "path": "eu"}]
+    assert php({"mode": "silent", "start": 0, "end": 3600, "active": active, "listen": listen, "heard": heard})["kept"] == g
+    other = [{"band": "40m", "loc": "JO59", "path": "eu"}, {"band": "60m", "loc": "JO22", "path": "eu"}]
+    assert php({"mode": "silent", "start": 0, "end": 3600, "active": active, "listen": listen, "heard": other})["kept"] == []
 
 
 def test_silent_residual():

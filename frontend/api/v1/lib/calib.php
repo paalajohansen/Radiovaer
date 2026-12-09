@@ -221,6 +221,16 @@ function calib_silent(array $active, array $listen): array
     return $out;
 }
 
+/** Bare stille grupper fra sender-bånd som også er med blant de hørte gruppene. De hørte er kuttet til
+ * CALIB_MAX_GROUPS (de mest aktive); uten dette ville stille grupper bli overrepresentert og trekke
+ * korreksjonen for langt ned. Det holder også regnetiden nede, siden prognosen regnes per lokator. */
+function calib_silent_for(array $heard, array $silent): array
+{
+    $keep = [];
+    foreach ($heard as $g) $keep["{$g['loc']}|{$g['band']}"] = true;
+    return array_values(array_filter($silent, fn($g) => isset($keep["{$g['loc']}|{$g['band']}"])));
+}
+
 function calib_wspr_json(string $query): ?array
 {
     $body = http_get(WSPR_URL . '?query=' . rawurlencode($query), 60);
@@ -236,7 +246,8 @@ function calib_fetch(int $hour): ?array
     $active = calib_wspr_json(calib_active_query($hour, $hour + 3600));
     $listen = $active === null ? null : calib_wspr_json(calib_listen_query($hour, $hour + 3600));
     if ($listen === null) return null; // prøves igjen neste time, så de stille timene ikke mangler
-    return array_merge(calib_parse($data), calib_silent($active, $listen));
+    $heard = calib_parse($data);
+    return array_merge($heard, calib_silent_for($heard, calib_silent($active, $listen)));
 }
 
 /** Kildene som logges. Hver kilde er en funksjon som får starten på en hel time (Unix-sekunder)

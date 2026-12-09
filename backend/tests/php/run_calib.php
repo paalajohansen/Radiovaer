@@ -12,7 +12,8 @@ switch ($job['mode']) {
     case 'silent':
         echo json_encode(['active' => M\calib_active_query($job['start'], $job['end']),
             'listen' => M\calib_listen_query($job['start'], $job['end']),
-            'groups' => M\calib_silent($job['active'], $job['listen'])], JSON_PRESERVE_ZERO_FRACTION);
+            'groups' => M\calib_silent($job['active'], $job['listen']),
+            'kept' => M\calib_silent_for($job['heard'] ?? [], M\calib_silent($job['active'], $job['listen']))], JSON_PRESERVE_ZERO_FRACTION);
         break;
     case 'resid':
         echo json_encode(M\calib_silent_resid($job['model'], $job['off'], $job['floor']));
