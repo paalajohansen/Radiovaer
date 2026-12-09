@@ -162,7 +162,7 @@
     return Math.floor((d.getUTCHours() * 60 + d.getUTCMinutes() + 15) / 30) % PROFILE_SLOTS;
   }
 
-  function nowcast(lat, lon, nowMs, stations, sfi, kpAt, points, prior, kind) {
+  function nowcast(lat, lon, nowMs, stations, sfi, kpAt, points, prior, kind, tec) {
     points = points || [[lat, lon]]; prior = prior || 0; kind = kind || "f";
     var num = 0, den = 0, used = [], pnum = [], pden = [], k;
     for (k = 0; k < PROFILE_SLOTS; k++) { pnum.push(0); pden.push(0); }
@@ -190,21 +190,97 @@
       den += q * ws;
       used.push({ code: st.code, name: st.name, km: Math.round(dmin), fof2: st.fof2, model: round2(modelled), time: st.time });
     });
+    // foF2 fra TEC-kartet i hvert punkt, som en ionosonde rett under punktet (se tecField).
+    var tecUsed = null;
+    if (tec) {
+      var tAge = (nowMs - tec.t) / 3600e3;
+      if (tAge >= -0.25 && tAge <= TEC_MAX_AGE_H) {
+        var tq = TEC_WEIGHT * Math.exp(-Math.max(0, tAge) / 2), tsum = 0, tn = 0;
+        points.forEach(function (pt) {
+          var v = tecLogRatio(tec, pt[0], pt[1], sfi, kpAt);
+          if (v == null) return;
+          num += tq * v; den += tq; tsum += v; tn++;
+        });
+        if (tn) tecUsed = { time: tec.time, points: tn, factor: Math.round(Math.exp(tsum / tn) * 1000) / 1000 };
+      }
+    }
     var profile = null;
     if (pden.some(function (x) { return x > 0; })) {
       profile = pden.map(function (d, j) {
         return d > 0 ? Math.round(clamp(pnum[j] / (d + prior), LOG_LIMITS[0], LOG_LIMITS[1]) * 1000) / 1000 : null;
       });
     }
-    if (den === 0) return { factor: 1, stations: [], profile: profile };
+    if (den === 0) return { factor: 1, stations: [], profile: profile, tec: null };
     used.sort(function (a, b) { return a.km - b.km; });
-    return { factor: Math.round(clamp(Math.exp(num / (den + prior)), 0.5, 1.8) * 1000) / 1000, stations: used, profile: profile };
+    return { factor: Math.round(clamp(Math.exp(num / (den + prior)), 0.5, 1.8) * 1000) / 1000, stations: used, profile: profile, tec: tecUsed };
   }
 
-  function nowcastPaths(lat, lon, nowMs, stations, sfi, kpAt) {
+  // ---------- foF2 fra GNSS-TEC mellom ionosondene (som tec_field og tec_fof2 i model.py) ----------
+  var TEC_K0 = 3, TEC_MIN = 1, TEC_MAX_AGE_H = 2, TEC_WEIGHT = 1;
+  var TEC_CAL_KM = 1000, TEC_CAL_MAX_KM = 3000, TEC_CAL_PRIOR = 0.5, TEC_CAL_MAX_DT_H = 1;
+
+  function bracket(xs, x) {
+    if (x < xs[0] || x > xs[xs.length - 1]) return null;
+    for (var i = 0; i < xs.length - 1; i++) if (x <= xs[i + 1]) return [i, i + 1, (x - xs[i]) / (xs[i + 1] - xs[i])];
+    return [xs.length - 1, xs.length - 1, 0];
+  }
+
+  function tecAt(grid, lat, lon) {
+    var lats = grid.lats, lons = grid.lons, vals = grid.tec;
+    var bl = lats.length > 1 ? bracket(lats, lat) : null;
+    if (!bl) return null;
+    var x = (((lon - lons[0]) % 360) + 360) % 360 + lons[0], j0, j1, fx;
+    if (x > lons[lons.length - 1]) {
+      var span = lons[0] + 360 - lons[lons.length - 1];
+      if (span > 2 * (lons[1] - lons[0])) return null;
+      j0 = lons.length - 1; j1 = 0; fx = (x - lons[lons.length - 1]) / span;
+    } else {
+      var b = bracket(lons, x);
+      if (!b) return null;
+      j0 = b[0]; j1 = b[1]; fx = b[2];
+    }
+    var c = [vals[bl[0]][j0], vals[bl[0]][j1], vals[bl[1]][j0], vals[bl[1]][j1]];
+    if (c.some(function (v) { return v == null; })) return null;
+    var a = c[0] + (c[1] - c[0]) * fx, b2 = c[2] + (c[3] - c[2]) * fx;
+    return a + (b2 - a) * bl[2];
+  }
+
+  function tecField(grid, stations) {
+    if (!grid || !grid.tec || !grid.tec.length) return null;
+    var t = parseUtc(grid.time), cal = [];
+    (stations || []).forEach(function (st) {
+      if (st.fof2 == null || st.tec || !st.time) return;
+      var dt = Math.abs(parseUtc(st.time) - t) / 3600e3, v = tecAt(grid, st.lat, st.lon);
+      if (dt > TEC_CAL_MAX_DT_H || v == null || v < TEC_MIN) return;
+      cal.push([st.lat, st.lon, Math.log(st.fof2 / Math.sqrt(TEC_K0 * v))]);
+    });
+    return { time: grid.time, t: t, grid: grid, cal: cal };
+  }
+
+  function tecFof2(field, lat, lon) {
+    var v = tecAt(field.grid, lat, lon);
+    if (v == null || v < TEC_MIN) return null;
+    var num = 0, den = 0, wide = 0, n = 0;
+    field.cal.forEach(function (c) {
+      var d = distanceKm(lat, lon, c[0], c[1]);
+      if (d > TEC_CAL_MAX_KM) return;
+      var w = 1 / (1 + Math.pow(d / TEC_CAL_KM, 2));
+      num += w * c[2]; den += w; wide += c[2]; n++;
+    });
+    if (!n) return null;
+    return Math.sqrt(TEC_K0 * v) * Math.exp((num + TEC_CAL_PRIOR * wide / n) / (den + TEC_CAL_PRIOR));
+  }
+
+  function tecLogRatio(field, lat, lon, sfi, kpAt) {
+    var f = tecFof2(field, lat, lon);
+    if (f == null) return null;
+    return clamp(Math.log(f / iono(lat, lon, field.t, sfi, kpAt(field.t)).fof2), LOG_LIMITS[0], LOG_LIMITS[1]);
+  }
+
+  function nowcastPaths(lat, lon, nowMs, stations, sfi, kpAt, tec) {
     var out = {};
     Object.keys(CONTROL_POINTS).forEach(function (pid) {
-      out[pid] = nowcast(lat, lon, nowMs, stations, sfi, kpAt, controlPoints(lat, lon, pid), pid === "nvis" ? 0 : NOWCAST_PRIOR, NOWCAST_KIND[pid]);
+      out[pid] = nowcast(lat, lon, nowMs, stations, sfi, kpAt, controlPoints(lat, lon, pid), pid === "nvis" ? 0 : NOWCAST_PRIOR, NOWCAST_KIND[pid], tec);
     });
     return out;
   }
@@ -215,7 +291,7 @@
     if (typeof c !== "object") return Math.pow(c, Math.exp(-ahead / NOWCAST_TAU_H));
     var f = c.factor == null ? 1 : c.factor, p = c.profile ? c.profile[profileSlot(t)] : null;
     if (p == null) return Math.pow(f, Math.exp(-ahead / NOWCAST_TAU_H));
-    if (!c.stations || !c.stations.length) return Math.exp(p);
+    if ((!c.stations || !c.stations.length) && !c.tec) return Math.exp(p);
     var w = Math.exp(-ahead / PROFILE_TAU_H);
     return Math.exp(w * Math.log(f) + (1 - w) * p);
   }
@@ -824,8 +900,8 @@
     return mix({ t: rows[0] }, { t: rows[1] }, clamp((lat - lats[0]) / (lats[1] - lats[0]), 0, 1)).t;
   }
 
-  function nowcastTarget(lat, lon, nowMs, stations, sfi, kpAt, path) {
-    return nowcast(lat, lon, nowMs, stations, sfi, kpAt, path.points, NOWCAST_PRIOR, NOWCAST_KIND[path["class"]]);
+  function nowcastTarget(lat, lon, nowMs, stations, sfi, kpAt, path, tec) {
+    return nowcast(lat, lon, nowMs, stations, sfi, kpAt, path.points, NOWCAST_PRIOR, NOWCAST_KIND[path["class"]], tec);
   }
 
   /* Gråsone på stien mot målet (som target_grayline i model.py). */
@@ -965,7 +1041,7 @@
   var api = {
     BANDS: BANDS, PATHS: PATHS, sunCos: sunCos, geomagLat: geomagLat, ssnFromSfi: ssnFromSfi, sfiFromSsn: sfiFromSsn,
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
-    nowcast: nowcast, nowcastPaths: nowcastPaths, correctionAt: correctionAt, profileSlot: profileSlot, M3000_REF: M3000_REF, distanceKm: distanceKm, destination: destination,
+    nowcast: nowcast, nowcastPaths: nowcastPaths, tecField: tecField, tecAt: tecAt, tecFof2: tecFof2, correctionAt: correctionAt, profileSlot: profileSlot, M3000_REF: M3000_REF, distanceKm: distanceKm, destination: destination,
     VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath,
     kpWithEstimate: kpWithEstimate, kpWithSolarwind: kpWithSolarwind, solarwindWeight: solarwindWeight, newellCoupling: newellCoupling,
     kpFromSolarwind: kpFromSolarwind, stormLevel: stormLevel, SW_L1_KM: SW_L1_KM, SW_RESPONSE_H: SW_RESPONSE_H, SW_MAX_AGE_H: SW_MAX_AGE_H, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esObserved: esObserved, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,

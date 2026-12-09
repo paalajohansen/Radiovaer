@@ -15,7 +15,7 @@
  * Bruker de samme dataene som nettsiden (data/indices.json, ionosondes.json og
  * VOACAP-tabellene fra timesjobben), men faktiske spotter som er høyst 10 minutter
  * gamle (WSPR, PSKReporter, Reverse Beacon Network og DX-cluster), ionosondemålinger som er høyst 5 minutter gamle (lib/ionosonde.php), solvind ved L1 som
- * er høyst 5 minutter gammel (lib/solarwind.php, hever Kp de nærmeste timene ved storm) og
+ * er høyst 5 minutter gammel (lib/solarwind.php, hever Kp de nærmeste timene ved storm), det nyeste TEC-kartet fra GNSS (lib/tec.php) og
  * kalibreringen mot WSPR over tid (data/calib/calibration.json). Svaret har samme form
  * som prognosen i nettleseren (model.js).
  */
@@ -26,6 +26,7 @@ require __DIR__ . '/lib/wspr.php';
 require __DIR__ . '/lib/spots.php';
 require __DIR__ . '/lib/ionosonde.php';
 require __DIR__ . '/lib/solarwind.php';
+require __DIR__ . '/lib/tec.php';
 
 use Radiovaer as M;
 
@@ -116,10 +117,13 @@ if ($ovation) $events['ovation'] = $ovation;
 
 // Ionosonder: én justering per avstand, regnet der signalet reflekteres, med
 // døgnprofil for timene framover (se nowcast() og correction_at() i model.py).
+// TEC-kartet fra GNSS fyller inn mellom ionosondene (kalibrert mot dem, se tec_field()).
 [$stations, $isrc, $itime] = M\ionosonde_stations($dataDir, $now);
-$nc = M\nowcast_paths($lat, $lon, $now, $stations, $sfi, $kpAt);
+[$tecGrid, $tecSrc] = M\tec_latest($dataDir, $now);
+$tec = M\tec_field($tecGrid, $stations);
+$nc = M\nowcast_paths($lat, $lon, $now, $stations, $sfi, $kpAt, $tec);
 $corr = $nc;
-$measured = array_keys(array_filter($nc, fn($n) => count($n['stations']) > 0));
+$measured = array_keys(array_filter($nc, fn($n) => count($n['stations']) > 0 || !empty($n['tec'])));
 
 // VOACAP: de to breddegradsradene rundt stedet.
 $vc = null; $vsfi = null;
@@ -146,7 +150,7 @@ $fc = M\forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $even
 $tinfo = null;
 if ($target) {
     $path = M\target_path($lat, $lon, $target[0], $target[1]);
-    $tnc = M\nowcast_target($lat, $lon, $now, $stations, $sfi, $kpAt, $path);
+    $tnc = M\nowcast_target($lat, $lon, $now, $stations, $sfi, $kpAt, $path, $tec);
     $vt = null;
     if ($meta && !empty($meta['targets']) && $path['class'] !== 'nvis') {
         $corners = [];
@@ -204,6 +208,7 @@ echo json_encode([
     'station' => $station,
     'solar_wind' => $sw ? $sw + ['from' => $swsrc] : null,
     'ionosondes' => ['source' => $isrc, 'fetched_at' => $itime],
+    'tec' => $tec ? ['time' => $tec['time'], 'source' => $tecSrc, 'calibration_stations' => count($tec['cal'])] : null,
     // "spots" har alle kildene; "wspr" er med for bakoverkompatibilitet og har samme obs.
     'spots' => $spots ? ['time' => $spots['time'], 'sources' => $sources ?: new stdClass(), 'obs' => $wn ?: new stdClass()] : null,
     'wspr' => $spots ? ['time' => $spots['time'], 'source' => $wspr ? $wsrc : 'none', 'obs' => $wn ?: new stdClass()] : null,

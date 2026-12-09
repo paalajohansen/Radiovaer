@@ -39,7 +39,7 @@ def test_nowcast_follows_measurement_direction():
 
 def test_nowcast_ignores_far_and_old_stations():
     st = stations()
-    assert model.nowcast(-33.87, 151.21, NOW, st, 145, kp2) == {"factor": 1.0, "stations": [], "profile": None}
+    assert model.nowcast(-33.87, 151.21, NOW, st, 145, kp2) == {"factor": 1.0, "stations": [], "profile": None, "tec": None}
     later = datetime(2026, 10, 11, 9, 0, tzinfo=timezone.utc)
     assert model.nowcast(*OSLO, later, st, 145, kp2)["factor"] == 1.0
 

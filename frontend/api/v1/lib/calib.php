@@ -178,12 +178,15 @@ function calib_inputs(string $dataDir): ?array
     $live = calib_read_json("$dataDir/indices.json");
     if (!$live) return null;
     $meta = calib_read_json("$dataDir/voacap/meta.json");
+    $stations = calib_read_json("$dataDir/ionosondes.json")['stations'] ?? [];
     return [
         'dir' => $dataDir,
         'sfi' => (float)$live['sfi'],
         'kpAt' => kp_with_estimate(kp_from_series($live['kp_series'] ?? [], (float)$live['kp_now']), $live['kp_estimate'] ?? null),
         'events' => ['xray' => $live['xray']['flux'] ?? null, 'protons' => $live['protons']['flux'] ?? null],
-        'stations' => calib_read_json("$dataDir/ionosondes.json")['stations'] ?? [],
+        'stations' => $stations,
+        // TEC-kartet fra GNSS, som i forecast.php (her bare timesjobbens fil).
+        'tec' => tec_field(calib_read_json("$dataDir/tec.json"), $stations),
         'meta' => $meta,
         'vsfi' => $meta ? sfi_from_ssn((float)$meta['ssn']) : null,
         'rows' => [],
@@ -223,9 +226,9 @@ function calib_compare(array $groups, int $hour, array &$in, ?array $cal): array
         if (!isset($cache[$key])) {
             $rows = calib_voacap($in, $g['lat']);
             $vc = $rows ? voacap_at($g['lat'], $g['lon'], $rows) : null;
-            $nc = nowcast_paths($g['lat'], $g['lon'], (float)$t, $in['stations'], $in['sfi'], $in['kpAt']);
+            $nc = nowcast_paths($g['lat'], $g['lon'], (float)$t, $in['stations'], $in['sfi'], $in['kpAt'], $in['tec'] ?? null);
             $corr = array_map(fn($n) => $n['factor'], $nc);
-            $measured = array_keys(array_filter($nc, fn($n) => count($n['stations']) > 0));
+            $measured = array_keys(array_filter($nc, fn($n) => count($n['stations']) > 0 || !empty($n['tec'])));
             $args = [$g['lat'], $g['lon'], (float)$t, 1, $in['sfi'], $in['kpAt'], $corr, $vc,
                 $vc ? $in['vsfi'] : null, $in['events'], $measured, 30];
             $raw = forecast(...array_merge($args, [null, true]))[0];

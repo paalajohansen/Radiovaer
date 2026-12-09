@@ -12,7 +12,8 @@ $out = [];
 $corr = $job['corr'] ?? 1.0;
 $measured = $job['measured'] ?? [];
 if (isset($job['stations'])) {
-    $nc = M\nowcast_paths($job['lat'], $job['lon'], $start, $job['stations'], (float)$job['sfi'], $kpAt);
+    $tec = M\tec_field($job['tec'] ?? null, $job['stations']);
+    $nc = M\nowcast_paths($job['lat'], $job['lon'], $start, $job['stations'], (float)$job['sfi'], $kpAt, $tec);
     $corr = !empty($job['full']) ? $nc : array_map(fn($n) => $n['factor'], $nc);
     $out['nc'] = $nc;
 }

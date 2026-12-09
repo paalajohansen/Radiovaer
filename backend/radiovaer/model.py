@@ -10,6 +10,7 @@ logikken finnes i frontend-prototypen, så tallene skal stemme overens.
 from __future__ import annotations
 
 import math
+import statistics
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Callable
@@ -307,6 +308,7 @@ def profile_slot(t: datetime) -> int:
 def nowcast(
     lat: float, lon: float, now: datetime, stations: list[dict], sfi: float, kp_at: Callable[[datetime], float],
     points: list[tuple[float, float]] | None = None, prior: float = 0.0, kind: str = "f",
+    tec: dict | None = None,
 ) -> dict:
     """Korreksjon for foF2 fra ionosonder nær stedet eller nær `points`.
 
@@ -316,6 +318,8 @@ def nowcast(
     `profile` er døgnprofilene til ionosondene (se PROFILE_DAYS) vektet på samme måte
     etter avstand: 48 halvtimer i UTC med log-faktor, eller None der ingen har data.
     `prior` trekker begge mot ren modell når dekningen er tynn.
+    `tec` er TEC-feltet fra `tec_field`: da teller også foF2 regnet fra GNSS-TEC i
+    hvert punkt, som en ionosonde rett under punktet med vekt TEC_WEIGHT.
     """
     points = points or [(lat, lon)]
     num = den = 0.0
@@ -352,23 +356,37 @@ def nowcast(
         den += q * sum(ws)
         used[st["code"]] = {"code": st["code"], "name": st["name"], "km": round(min(dists)), "fof2": st["fof2"],
                             "model": round(modelled, 2), "time": st["time"]}
+    tec_used = None
+    if tec:
+        age_h = (now - tec["t"]).total_seconds() / 3600
+        if -0.25 <= age_h <= TEC_MAX_AGE_H:
+            q = TEC_WEIGHT * math.exp(-max(0.0, age_h) / 2)
+            vals = [v for v in (tec_log_ratio(tec, plat, plon, sfi, kp_at) for plat, plon in points) if v is not None]
+            for v in vals:
+                num += q * v
+                den += q
+            if vals:
+                tec_used = {"time": tec["time"], "points": len(vals),
+                            "factor": round(math.exp(statistics.fmean(vals)), 3)}
     profile = None
     if any(pden):
         profile = [round(_clamp(pnum[k] / (pden[k] + prior), *LOG_LIMITS), 3) if pden[k] > 0 else None
                    for k in range(PROFILE_SLOTS)]
     if den == 0:
-        return {"factor": 1.0, "stations": [], "profile": profile}
+        return {"factor": 1.0, "stations": [], "profile": profile, "tec": None}
     factor = _clamp(math.exp(num / (den + prior)), 0.5, 1.8)
-    return {"factor": round(factor, 3), "stations": sorted(used.values(), key=lambda u: u["km"]), "profile": profile}
+    return {"factor": round(factor, 3), "stations": sorted(used.values(), key=lambda u: u["km"]), "profile": profile,
+            "tec": tec_used}
 
 
 def nowcast_paths(
-    lat: float, lon: float, now: datetime, stations: list[dict], sfi: float, kp_at: Callable[[datetime], float]
+    lat: float, lon: float, now: datetime, stations: list[dict], sfi: float, kp_at: Callable[[datetime], float],
+    tec: dict | None = None,
 ) -> dict:
     """Én korreksjon per avstandsklasse, regnet der signalet reflekteres."""
     return {
         pid: nowcast(lat, lon, now, stations, sfi, kp_at, control_points(lat, lon, pid),
-                     0.0 if pid == "nvis" else NOWCAST_PRIOR, NOWCAST_KIND[pid])
+                     0.0 if pid == "nvis" else NOWCAST_PRIOR, NOWCAST_KIND[pid], tec)
         for pid in CONTROL_POINTS
     }
 
@@ -378,7 +396,8 @@ def correction_at(c: float | dict, ahead: float, t: datetime) -> float:
 
     `c` er et tall (gjelder fullt ut nå og klinger av mot ren modell med
     NOWCAST_TAU_H) eller svaret fra `nowcast`: da går justeringen fra målingene nå
-    over mot døgnprofilen med PROFILE_TAU_H. Uten ferske målinger brukes profilen alene.
+    over mot døgnprofilen med PROFILE_TAU_H. Uten ferske målinger (ionosonder eller
+    TEC) brukes profilen alene.
     """
     if not isinstance(c, dict):
         return c ** math.exp(-ahead / NOWCAST_TAU_H)
@@ -387,10 +406,121 @@ def correction_at(c: float | dict, ahead: float, t: datetime) -> float:
     p = prof[profile_slot(t)] if prof else None
     if p is None:
         return f ** math.exp(-ahead / NOWCAST_TAU_H)
-    if not c.get("stations"):
+    if not c.get("stations") and not c.get("tec"):
         return math.exp(p)
     w = math.exp(-ahead / PROFILE_TAU_H)
     return math.exp(w * math.log(f) + (1 - w) * p)
+
+
+# ---------- foF2 fra GNSS-TEC mellom ionosondene ----------
+
+# TEC (totalt elektroninnhold, i TECU = 1e16 elektroner/m²) måles fra tusenvis av
+# GNSS-mottakere og samles til kart (NOAA GloTEC, 2,5° × 5°, hvert 10. minutt). TEC er
+# elektrontettheten integrert opp gjennom hele ionosfæren, så foF2² ∝ NmF2 = TEC / τ,
+# der τ er «slabtykkelsen» (typisk 200–400 km). τ varierer med tid og sted, så den
+# kalibreres mot ionosondene som har ferske målinger: log(målt foF2 / √(K0·TEC)) ved
+# hver ionosonde interpoleres til punktet (tett vekt innen TEC_CAL_KM, ellers snittet av
+# alle innen TEC_CAL_MAX_KM). TEC-kartet gir da formen mellom ionosondene, ionosondene
+# nivået. Der det er langt til nærmeste ionosonde (f.eks. Nord-Norge når Tromsø
+# mangler), er det TEC-kartet som bærer justeringen.
+TEC_K0 = 3.0  # MHz² per TECU, som τ ≈ 270 km (foF2² = 80,6·NmF2 med NmF2 i 1e12 m⁻³)
+TEC_MIN = 1.0  # under dette er TEC for usikkert (natt i polarområdet)
+TEC_MAX_AGE_H = 2.0
+TEC_WEIGHT = 1.0  # som en fersk ionosonde med full kvalitet rett under punktet (tilbakeprøving 2.–9.12.2026)
+TEC_CAL_KM = 1000.0
+TEC_CAL_MAX_KM = 3000.0
+TEC_CAL_PRIOR = 0.5
+TEC_CAL_MAX_DT_H = 1.0  # ionosondemålingen og TEC-kartet må være så nær hverandre i tid
+
+
+def _parse_iso(s: str) -> datetime:
+    t = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    return t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t
+
+
+def _bracket(xs: list[float], x: float) -> tuple[int, int, float] | None:
+    """Indeksene rundt x i den stigende lista xs og andelen mellom dem."""
+    if x < xs[0] or x > xs[-1]:
+        return None
+    for i in range(len(xs) - 1):
+        if x <= xs[i + 1]:
+            return i, i + 1, (x - xs[i]) / (xs[i + 1] - xs[i])
+    return len(xs) - 1, len(xs) - 1, 0.0
+
+
+def tec_at(grid: dict, lat: float, lon: float) -> float | None:
+    """TEC i punktet, lineært mellom rutenettpunktene (lengdegrad rundt hele jorda)."""
+    lats, lons, vals = grid["lats"], grid["lons"], grid["tec"]
+    bl = _bracket(lats, lat) if len(lats) > 1 else None
+    if bl is None:
+        return None
+    x = (lon - lons[0]) % 360 + lons[0]
+    if x > lons[-1]:  # mellom siste og første lengdegrad
+        j0, j1 = len(lons) - 1, 0
+        span = lons[0] + 360 - lons[-1]
+        if span > 2 * (lons[1] - lons[0]):
+            return None
+        fx = (x - lons[-1]) / span
+    else:
+        b = _bracket(lons, x)
+        if b is None:
+            return None
+        j0, j1, fx = b
+    i0, i1, fy = bl
+    corners = [vals[i0][j0], vals[i0][j1], vals[i1][j0], vals[i1][j1]]
+    if any(c is None for c in corners):
+        return None
+    a = corners[0] + (corners[1] - corners[0]) * fx
+    b2 = corners[2] + (corners[3] - corners[2]) * fx
+    return a + (b2 - a) * fy
+
+
+def tec_field(grid: dict | None, stations: list[dict]) -> dict | None:
+    """TEC-kartet klart til bruk: tidspunkt og kalibreringen mot ionosondene."""
+    if not grid or not grid.get("tec"):
+        return None
+    t = _parse_iso(grid["time"])
+    cal = []
+    for st in stations:
+        if st.get("fof2") is None or st.get("tec") or not st.get("time"):
+            continue
+        dt = abs((_parse_iso(st["time"]) - t).total_seconds()) / 3600
+        v = tec_at(grid, st["lat"], st["lon"])
+        if dt > TEC_CAL_MAX_DT_H or v is None or v < TEC_MIN:
+            continue
+        cal.append([st["lat"], st["lon"], math.log(st["fof2"] / math.sqrt(TEC_K0 * v))])
+    return {"time": grid["time"], "t": t, "grid": grid, "cal": cal}
+
+
+def tec_fof2(field: dict, lat: float, lon: float) -> float | None:
+    """foF2 fra TEC i punktet, kalibrert mot ionosondene; None uten ionosonder innen TEC_CAL_MAX_KM."""
+    v = tec_at(field["grid"], lat, lon)
+    if v is None or v < TEC_MIN:
+        return None
+    num = den = wide = 0.0
+    n = 0
+    for clat, clon, c in field["cal"]:
+        d = distance_km(lat, lon, clat, clon)
+        if d > TEC_CAL_MAX_KM:
+            continue
+        w = 1 / (1 + (d / TEC_CAL_KM) ** 2)
+        num += w * c
+        den += w
+        wide += c
+        n += 1
+    if n == 0:
+        return None
+    r = (num + TEC_CAL_PRIOR * wide / n) / (den + TEC_CAL_PRIOR)
+    return math.sqrt(TEC_K0 * v) * math.exp(r)
+
+
+def tec_log_ratio(field: dict, lat: float, lon: float, sfi: float, kp_at: Callable[[datetime], float]) -> float | None:
+    """log(foF2 fra TEC / modellens foF2) i punktet."""
+    f = tec_fof2(field, lat, lon)
+    if f is None:
+        return None
+    t = field["t"]
+    return _clamp(math.log(f / iono(lat, lon, t, sfi, kp_at(t)).fof2), *LOG_LIMITS)
 
 
 # ---------- VOACAP-tabeller ----------
@@ -1335,10 +1465,10 @@ def voacap_target(lat: float, lon: float, corners: list[dict], az: float, km: fl
 
 
 def nowcast_target(lat: float, lon: float, now: datetime, stations: list[dict], sfi: float,
-                   kp_at: Callable[[datetime], float], path: dict) -> dict:
+                   kp_at: Callable[[datetime], float], path: dict, tec: dict | None = None) -> dict:
     """Ionosondejustering regnet der signalet mot målet reflekteres."""
     pts = [tuple(p) for p in path["points"]]
-    return nowcast(lat, lon, now, stations, sfi, kp_at, pts, NOWCAST_PRIOR, NOWCAST_KIND[path["class"]])
+    return nowcast(lat, lon, now, stations, sfi, kp_at, pts, NOWCAST_PRIOR, NOWCAST_KIND[path["class"]], tec)
 
 
 def add_target(
