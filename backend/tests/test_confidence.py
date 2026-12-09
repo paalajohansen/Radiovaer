@@ -122,7 +122,8 @@ def _cases():
     cal = {"conf": {"leads": list(leads), "p": {"dx": {"20m": table, "40m": table}}}}
     obs = {"eu": {"20m": {"st": 3.0, "act": 5.0, "snr": 33.0, "obs": 2, "open": True, "src": {"wspr": 3}},
                   "15m": {"st": 2.5, "act": 4.0, "snr": None, "obs": None, "open": True, "src": {"dxc": 5}}},
-           "dx": {"10m": {"st": 0.0, "act": 9.0, "snr": None, "obs": 0, "open": False, "src": {}}}}
+           "dx": {"10m": {"st": 0.0, "act": 9.0, "snr": None, "obs": 0, "open": False, "src": {}}},
+           "target": {"20m": {"st": 1.5, "act": 3.0, "snr": 28.0, "obs": 1, "open": True, "src": {"rbn": 2}}}}
     fc = hours(target=True, kp=4.3)
     fc[3]["paths"]["eu"]["bands"]["10m"] = {"rating": 2, "es": True}
     return [(fc, None, None, None, None), (fc, cal, obs, "2026-12-08T11:40:00Z", "dx")]
