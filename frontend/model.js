@@ -433,6 +433,29 @@
     return out;
   }
 
+  // Kalibreringen per strekning ("dist" i calibration.json, som calibration_dist i model.py).
+  function calibrationDist(cal, cls, km, band, blk) {
+    var d = (cal && cal.dist) || {}, bins = d.bins || [], delta = d.delta || [], pts = [];
+    for (var i = 0; i < bins.length && i < delta.length; i++) {
+      if (bins[i][2] === cls && delta[i][band]) pts.push([Math.log(Math.sqrt(bins[i][0] * bins[i][1])), delta[i][band][blk]]);
+    }
+    if (!pts.length) return 0;
+    var x = Math.log(Math.max(km, 1));
+    if (x <= pts[0][0]) return pts[0][1];
+    for (var k = 1; k < pts.length; k++) {
+      if (x <= pts[k][0]) return pts[k - 1][1] + (pts[k][1] - pts[k - 1][1]) * (x - pts[k - 1][0]) / (pts[k][0] - pts[k - 1][0]);
+    }
+    return pts[pts.length - 1][1];
+  }
+
+  function calibrationTargetOffsets(cal, lat, lon, t, kp, cls, km) {
+    var offs = calibrationOffsets(cal, lat, lon, t, kp)[cls];
+    if (!offs || !cal.dist) return offs;
+    var b = calibrationCell(lat, lon, t, kp)[0], out = {};
+    Object.keys(offs).forEach(function (band) { out[band] = offs[band] + calibrationDist(cal, cls, km, band, b); });
+    return out;
+  }
+
   // ---------- Solutbrudd, protonhendelser og fersk Kp (som i model.py) ----------
   var XRAY_MIN = 1e-5, PROTON_MIN = 10, XRAY_TAU_H = 1, PROTON_TAU_H = 24, KP_ESTIMATE_WINDOW_H = 1.5;
   var DLAYER_PASSES = { nvis: 2, eu: 3, dx: 6 };
@@ -1029,7 +1052,7 @@
       var pd = { muf: round2(muf), luf: round2(luf), bands: bands };
       if (vtarget) {
         var q = best[0], base = iono(q[0], q[1], t, voacapSfi == null ? sfi : voacapSfi, 0).fof2;
-        pd = voacapPath(voacapHour(vtarget, t), 0, best[1] / base, pd, calibrationOffsets(calibration, lat, lon, t, kp)[p.id], false, station);
+        pd = voacapPath(voacapHour(vtarget, t), 0, best[1] / base, pd, calibrationTargetOffsets(calibration, lat, lon, t, kp, p.id, path.km), false, station);
       } else pd = applyStationSimple(pd, station);
       var ends = targetGrayline(lat, lon, path.lat, path.lon, t);
       if (ends.length) { pd = applyGrayline(pd, k >= ABSORB_REPORT_K); pd.grayline_at = ends; }
@@ -1125,6 +1148,7 @@
     AURORA_KP0: AURORA_KP0, OVATION_MIN: OVATION_MIN, OVATION_DB: OVATION_DB, ABSORB_REPORT_K: ABSORB_REPORT_K,
     sunElev: sunElev, grayline: grayline, GRAYLINE_MAX_MHZ: GRAYLINE_MAX_MHZ, GRAYLINE_PATHS: GRAYLINE_PATHS,
     calibrationCell: calibrationCell, calibrationOffsets: calibrationOffsets,
+    calibrationDist: calibrationDist, calibrationTargetOffsets: calibrationTargetOffsets,
     stationProfile: stationProfile, stationSteps: stationSteps, MODE_LEVELS: MODE_LEVELS, STATION_REF_W: STATION_REF_W, STATION_REF_DBI: STATION_REF_DBI,
     wsprNowcast: wsprNowcast, spotsNowcast: wsprNowcast, mergeSpots: mergeSpots, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM,
     bearing: bearing, targetPath: targetPath, targetCorners: targetCorners, voacapTarget: voacapTarget,

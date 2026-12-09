@@ -733,6 +733,39 @@ def calibration_offsets(cal: dict | None, lat: float, lon: float, t: datetime, k
     return {pid: {band: v[b][z][k] for band, v in bands.items()} for pid, bands in cal["snr"].items()}
 
 
+# Kalibreringen per strekning (calibration.json "dist"): avstandsklassene eu og dx dekker
+# mange avstander (500–2500 og 2500–20 000 km). Serveren lærer i tillegg hvor mye en
+# strekning av en bestemt lengde avviker fra klassens korreksjon, målt mot VOACAP for akkurat
+# den lengden. "bins" er [fra km, til km, klasse], "delta" er {bånd: [dB per soltidsblokk]}
+# for hver av dem. Prognosen mot et mål bruker klassens korreksjon pluss delta for målets
+# avstand, interpolert (log km) mellom midtpunktene i bøttene av samme klasse.
+def calibration_dist(cal: dict | None, cls: str, km: float, band: str, blk: int) -> float:
+    """Ekstra dB for en strekning på `km` km i klassen `cls` (0 uten data)."""
+    d = (cal or {}).get("dist") or {}
+    pts = [(math.log(math.sqrt(lo * hi)), dl[band][blk])
+           for (lo, hi, c), dl in zip(d.get("bins") or [], d.get("delta") or [])
+           if c == cls and dl.get(band)]
+    if not pts:
+        return 0.0
+    x = math.log(max(km, 1.0))
+    if x <= pts[0][0]:
+        return pts[0][1]
+    for (x0, v0), (x1, v1) in zip(pts, pts[1:]):
+        if x <= x1:
+            return v0 + (v1 - v0) * (x - x0) / (x1 - x0)
+    return pts[-1][1]
+
+
+def calibration_target_offsets(cal: dict | None, lat: float, lon: float, t: datetime, kp: float,
+                               cls: str, km: float) -> dict | None:
+    """{bånd: dB} for en strekning mot et mål: klassens korreksjon pluss den for avstanden."""
+    offs = calibration_offsets(cal, lat, lon, t, kp).get(cls)
+    if offs is None or not (cal or {}).get("dist"):
+        return offs
+    b = calibration_cell(lat, lon, t, kp)[0]
+    return {band: v + calibration_dist(cal, cls, km, band, b) for band, v in offs.items()}
+
+
 # ---------- Solutbrudd, protonhendelser og fersk Kp ----------
 
 XRAY_MIN = 1e-5  # M1-utbrudd, NOAA R1: under dette ligger dempningen innenfor normalen
@@ -1492,7 +1525,8 @@ def add_target(
     hoppene krysser D-laget. `correction` er
     foF2-faktoren (eller hele svaret) fra `nowcast_target`, og den går over i
     døgnprofilen som i `forecast` (`correction_at`). `calibration` er kalibreringen
-    mot spotter; avstandsklassen stien ligner mest, bestemmer hvilken som brukes.
+    mot spotter; avstandsklassen stien ligner mest, bestemmer hvilken som brukes, og
+    korreksjonen for strekningens lengde legges til (`calibration_target_offsets`).
     `vtarget` er VOACAP-tabellen fra `voacap_target`; bånd- og MUF-siden flyttes
     som for avstandsklassene, med foF2-forholdet i punktet som styrer MUF.
     Ekstra D-lagsdempning (nordlys med OVATION eller Kp, PCA, utbrudd) regnes der
@@ -1540,7 +1574,7 @@ def add_target(
         if vtarget:
             q = best[0]
             base = iono(q[0], q[1], t, sfi if voacap_sfi is None else voacap_sfi, 0).fof2
-            offs = calibration_offsets(calibration, lat, lon, t, kp).get(p.id)
+            offs = calibration_target_offsets(calibration, lat, lon, t, kp, p.id, path["km"])
             pd = voacap_path(voacap_hour(vtarget, t), 0, best[1] / base, pd, offs, station=station)
         else:
             pd = apply_station_simple(pd, station)

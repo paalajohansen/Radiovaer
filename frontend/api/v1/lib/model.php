@@ -560,6 +560,37 @@ function calibration_offsets(?array $cal, float $lat, float $lon, float $t, floa
     return $out;
 }
 
+/** Ekstra dB for en strekning på $km km i klassen $cls ("dist" i calibration.json, som
+ * calibration_dist i model.py). */
+function calibration_dist(?array $cal, string $cls, float $km, string $band, int $blk): float
+{
+    $d = $cal['dist'] ?? [];
+    $pts = [];
+    foreach ($d['bins'] ?? [] as $i => $bin) {
+        $dl = $d['delta'][$i] ?? null;
+        if ($bin[2] === $cls && !empty($dl[$band])) $pts[] = [log(sqrt($bin[0] * $bin[1])), (float)$dl[$band][$blk]];
+    }
+    if (!$pts) return 0.0;
+    $x = log(max($km, 1.0));
+    if ($x <= $pts[0][0]) return $pts[0][1];
+    for ($k = 1; $k < count($pts); $k++) {
+        if ($x <= $pts[$k][0]) {
+            return $pts[$k - 1][1] + ($pts[$k][1] - $pts[$k - 1][1]) * ($x - $pts[$k - 1][0]) / ($pts[$k][0] - $pts[$k - 1][0]);
+        }
+    }
+    return $pts[count($pts) - 1][1];
+}
+
+/** [bånd => dB] mot et mål: klassens korreksjon pluss den for strekningens lengde. */
+function calibration_target_offsets(?array $cal, float $lat, float $lon, float $t, float $kp, string $cls, float $km): ?array
+{
+    $offs = calibration_offsets($cal, $lat, $lon, $t, $kp)[$cls] ?? null;
+    if ($offs === null || empty($cal['dist'])) return $offs;
+    $b = calibration_cell($lat, $lon, $t, $kp)[0];
+    foreach ($offs as $band => $v) $offs[$band] = $v + calibration_dist($cal, $cls, $km, $band, $b);
+    return $offs;
+}
+
 // ---------- Solutbrudd, protonhendelser og fersk Kp ----------
 const XRAY_MIN = 1e-5;
 const PROTON_MIN = 10.0;
@@ -1418,7 +1449,7 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
         if ($vtarget) {
             $q = $best[0];
             $base = iono($q[0], $q[1], $t, $voacapSfi ?? $sfi, 0)['fof2'];
-            $offs = calibration_offsets($calibration, $lat, $lon, $t, $kp)[$p['id']] ?? null;
+            $offs = calibration_target_offsets($calibration, $lat, $lon, $t, $kp, $p['id'], (float)$path['km']);
             $pd = voacap_path(voacap_hour($vtarget, $t), 0, $best[1] / $base, $pd, $offs, $trace, $station);
             if ($trace) {
                 // Bare i PHP-API-et: SNR fra VOACAP før kalibrering og ratingen før justeringene under,
