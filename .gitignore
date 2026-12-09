@@ -9,3 +9,4 @@ frontend/api/v1/places/
 frontend/api/v1/lib/db.php
 frontend/data/calib/
 frontend/api/v1/lib/calib.log
+frontend/api/v1/lib/report_token.php

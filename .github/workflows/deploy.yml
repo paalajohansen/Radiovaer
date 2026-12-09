@@ -192,6 +192,18 @@ jobs:
             file_put_contents("frontend/api/v1/lib/db.php", "<?php\n// Skrevet av publiseringen fra GitHub-secrets. Ikke rediger her.\nreturn " . var_export($c, true) . ";\n");'
           echo "Databaseoppsett skrevet (database $DB_NAME)."
 
+      # Nøkkelen ringqso.no bruker mot skrive-API-et (api/v1/report.php, docs/ringqso-rapporter.md),
+      # fra secret RADIOVAER_REPORT_TOKEN. Som db.php: PHP-fil i lib/, som er stengt med .htaccess.
+      # Uten secret lages ingen fil, og report.php svarer 503.
+      - name: Skriv nøkkel for rapporter fra ringqso
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          REPORT_TOKEN: ${{ secrets.RADIOVAER_REPORT_TOKEN }}
+        run: |
+          if [ -z "$REPORT_TOKEN" ]; then echo "Ingen RADIOVAER_REPORT_TOKEN; skrive-API-et for ringqso er av."; exit 0; fi
+          php -r 'file_put_contents("frontend/api/v1/lib/report_token.php", "<?php\n// Skrevet av publiseringen fra GitHub-secret RADIOVAER_REPORT_TOKEN. Ikke rediger her.\nreturn " . var_export(getenv("REPORT_TOKEN"), true) . ";\n");'
+          echo "Nøkkel for ringqso-rapporter skrevet."
+
       - name: Last opp med FTP
         if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ftp'
         env:

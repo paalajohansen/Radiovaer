@@ -15,6 +15,7 @@ require_once __DIR__ . '/solarwind.php';
 require_once __DIR__ . '/tec.php';
 require_once __DIR__ . '/confidence.php';
 require_once __DIR__ . '/reliability.php';
+require_once __DIR__ . '/ringqso.php';
 
 /** Antennetyper som kan oppgis med antenna= i stedet for gain= (dBi, som i skjemaet «Din stasjon»). */
 const ANTENNA_PRESETS = [
@@ -347,6 +348,18 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
         }
     }
 
+    // Rapporter fra ringqso.no siste halvtime (lib/ringqso.php): det deltakerne faktisk hørte. De kan
+    // heve bare steget som gjelder nå, og vekten faller med en tidskonstant på 10 minutter.
+    $rq = null;
+    $rqRep = rqso_recent($now);
+    if ($rqRep) {
+        $rqObs = rqso_nowcast($lat, $lon, $rqRep, $now, $station, $target ? $path : null);
+        if ($rqObs) {
+            $fc = apply_rqso($fc, $rqObs, $now);
+            $rq = ['time' => iso((float)max(array_map(fn($r) => (int)$r['ts'], $rqRep))), 'obs' => $rqObs];
+        }
+    }
+
     // Hvor sikker hver rating er ("p" og "p_open" i %), fra historikken i kalibreringen (lib/confidence.php)
     // og spottene nå. Uten historikk brukes modellens startverdier.
     $fc = apply_confidence($fc, $cal, $cobs, $spots ? parse_time($spots['time']) : null, $target ? $path['class'] : null);
@@ -370,6 +383,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
         'tec' => $tec ? ['time' => $tec['time'], 'source' => $tecSrc, 'calibration_stations' => count($tec['cal'])] : null,
         // "spots" har alle kildene; "wspr" er med for bakoverkompatibilitet og har samme obs.
         'spots' => $spots ? ['time' => $spots['time'], 'sources' => $sources ?: new \stdClass(), 'obs' => $wn ?: new \stdClass()] : null,
+        'reports' => $rq,
         'wspr' => $spots ? ['time' => $spots['time'], 'source' => $wspr ? $wsrc : 'none', 'obs' => $wn ?: new \stdClass()] : null,
         'hours' => $fc,
     ];
