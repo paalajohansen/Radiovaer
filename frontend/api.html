@@ -328,6 +328,7 @@ for step in d["forecast"][:12]:
         <tr><td><code>power</code></td><td>Effekt i watt, 0,1–1500. Standard 100.</td></tr>
         <tr><td><code>gain</code></td><td>Antennegevinst i dBi, −20–20. Standard 2 (dipol).</td></tr>
         <tr><td><code>antenna</code></td><td>Antennetype i stedet for <code>gain</code> (oppgi bare én av dem), samme valg som skjemaet «Din stasjon»: <code>dipole</code> og <code>endfed</code> (2 dBi), <code>indoor</code> og <code>mobile</code> (−10), <code>short_vertical</code> (−4), <code>vertical</code> (0, med radialer), <code>hexbeam</code> og <code>yagi2</code> (5), <code>yagi3</code> (7) og <code>yagi5</code> (10, 5 elementer eller mer). Et tall regnes som dBi.</td></tr>
+        <tr><td><code>noise</code></td><td>Støymiljøet der du bor (ITU-R P.372): <code>city</code> (by, sentrum, næringsområde), <code>residential</code> (boligstrøk, standard), <code>rural</code> (landlig) eller <code>quiet</code> (stille landlig). Et tall er menneskeskapt støy i dB over boligstrøk, −25–25 (for eksempel <code>10</code> hvis du har 10 dB mer støy enn vanlig). Gjelder bare mottaket ditt; atmosfærisk støy fra tordenvær regnes med per sted, årstid og tid på døgnet, så miljøet betyr minst der den dominerer (se <a href="modell.html#stoy">modellsiden</a>).</td></tr>
         <tr><td><code>to_power</code></td><td>Motstasjonens effekt i watt, 0,1–1500. Standard 100.</td></tr>
         <tr><td><code>to_gain</code>, <code>to_antenna</code></td><td>Motstasjonens antenne, som <code>gain</code> og <code>antenna</code>. Standard 2 dBi.</td></tr>
       </tbody>
@@ -335,12 +336,16 @@ for step in d["forecast"][:12]:
     <p>Referansen er 100 W og 2 dBi i begge ender. Uten <code>to_power</code> og <code>to_gain</code>/<code>to_antenna</code> antas motstasjonen å være slik, og bare din stasjon teller. Med dem regnes begge retningene: når du sender teller din effekt og begge antennene, når du lytter teller motstasjonens effekt og begge antennene, og den svakeste retningen avgjør. <code>mode</code> gjelder begge ender. Motstasjonen gjør mest nytte sammen med <code>to</code> (se <a href="#maal">over</a>) eller i <a href="#vinkel">angle.php</a>.</p>
 <pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;step=60&amp;mode=ft8&amp;power=10&amp;gain=0" \
   | jq '.station, .hours[0].paths.dx.bands["20m"]'</code></pre>
+<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;step=60&amp;power=400&amp;noise=quiet" \
+  | jq '.station.noise, .hours[0].noise_db["80m"], .hours[0].paths.eu.bands["80m"]'</code></pre>
 <pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;to=JO49hx&amp;mode=ssb&amp;power=10&amp;antenna=vertical&amp;to_power=400&amp;to_antenna=yagi3" \
   | jq '.station, .hours[0].paths.target.bands["80m"]'</code></pre>
     <div class="scroll"><table>
       <thead><tr><th>Felt</th><th>Betydning</th></tr></thead>
       <tbody>
         <tr><th>station</th><td><code>null</code> for standardstasjonen. Ellers <code>mode</code> (eller <code>null</code>), <code>power</code> og <code>gain</code> slik de ble brukt, <code>tx</code> og <code>rx</code> (dB mot standardstasjonen når du sender og lytter), <code>db</code> (den svakeste av dem, som legges til signal/støy) og <code>levels</code> (grensene for svakt, godt og meget godt i dB-Hz). <code>antenna</code> er med når antennen ble oppgitt som type, og <code>remote</code> (<code>power</code>, <code>gain</code> og eventuelt <code>antenna</code>) når motstasjonen ble oppgitt.</td></tr>
+        <tr><th>station.noise</th><td>Støymiljøet (<code>city</code>, <code>residential</code>, <code>rural</code>, <code>quiet</code> eller tallet), eller <code>null</code> når det ikke ble oppgitt.</td></tr>
+        <tr><th>hours[].noise_db</th><td>Bare med et annet støymiljø enn boligstrøk: per bånd hvor mange dB bedre (+) eller dårligere (−) mottaket ditt er enn i boligstrøk dette steget, med atmosfærisk og galaktisk støy tatt med. Det som legges til signal/støy for et bånd, er den svakeste av <code>tx</code> og <code>rx + noise_db</code>.</td></tr>
       </tbody>
     </table></div>
     <p><code>spots.obs[…].snr</code> er fortsatt dB-Hz ved 100 W, uansett stasjon. De statiske JSON-filene gjelder alltid standardstasjonen. Ugyldige verdier gir HTTP 400 med <code>{"error": "…"}</code>.</p>
@@ -359,7 +364,7 @@ for step in d["forecast"][:12]:
         <tr><td><code>to</code></td><td>Motstasjonens lokator. Da regnes avstand og asimut ut langs storsirkelen, så <code>km</code> og <code>az</code> kan sløyfes (oppgitte verdier vinner).</td></tr>
         <tr><td><code>az</code></td><td>Asimut mot motstasjonen i grader fra nord. Valgfritt; da brukes midtpunktet på stien som refleksjonspunkt, ellers stedet ditt.</td></tr>
         <tr><td><code>time</code></td><td>Tidspunkt i ISO-format (for eksempel <code>2026-12-01T20:00Z</code>), innen ±72 timer. Valgfritt, standard nå.</td></tr>
-        <tr><td><code>mode</code>, <code>power</code>, <code>gain</code>/<code>antenna</code>, <code>to_power</code>, <code>to_gain</code>/<code>to_antenna</code></td><td>Din stasjon og motstasjonen, som i <a href="#stasjon">Din stasjon</a>. Valgfritt; med minst én av dem får svaret også <code>station</code> og <code>link</code> (under). Vinkelen og MUF for hoppene endres ikke av stasjonen.</td></tr>
+        <tr><td><code>mode</code>, <code>power</code>, <code>gain</code>/<code>antenna</code>, <code>noise</code>, <code>to_power</code>, <code>to_gain</code>/<code>to_antenna</code></td><td>Din stasjon og motstasjonen, som i <a href="#stasjon">Din stasjon</a>. Valgfritt; med minst én av dem får svaret også <code>station</code> og <code>link</code> (under). Vinkelen og MUF for hoppene endres ikke av stasjonen.</td></tr>
         <tr><td><code>link</code></td><td><code>1</code> gir <code>link</code> for standardstasjonen, uten å oppgi stasjon.</td></tr>
       </tbody>
     </table></div>

@@ -82,7 +82,8 @@ function power_query(array $q, string $key): array
 
 /**
  * Din stasjon fra spørringen: mode (ft8, cw, ssb), power (watt) og gain (dBi) eller antenna
- * (en av ANTENNA_PRESETS, eller et tall i dBi). Motstasjonen kan oppgis med to_power og
+ * (en av ANTENNA_PRESETS, eller et tall i dBi). noise er støymiljøet der du bor (city, residential,
+ * rural, quiet, eller menneskeskapt støy i dB over boligstrøk; se noise_value). Motstasjonen kan oppgis med to_power og
  * to_gain/to_antenna; ellers antas den å være standardstasjonen. Gir [stasjon eller null,
  * feilmelding eller null]; uten noen av parameterne er stasjonen null, og standardstasjonen
  * gjelder (100 W, 2 dBi i begge ender).
@@ -100,8 +101,14 @@ function station_query(array $q): array
     if ($err) return [null, $err];
     [$toGainDbi, $toAnt, $err] = gain_query($q, 'to_gain', 'to_antenna');
     if ($err) return [null, $err];
+    $noise = isset($q['noise']) && is_scalar($q['noise']) ? trim((string)$q['noise']) : '';
+    try {
+        $noise = noise_value($noise === '' ? null : $noise);
+    } catch (\InvalidArgumentException $e) {
+        return [null, 'noise må være ' . implode(', ', array_keys(NOISE_ENVS)) . ' eller dB over boligstrøk (−25–25).'];
+    }
     $remote = $toPowerW !== null || $toGainDbi !== null;
-    $st = station_profile($mode, $powerW ?? ($remote ? STATION_REF_W : null), $gainDbi);
+    $st = station_profile($mode, $powerW ?? ($remote ? STATION_REF_W : null), $gainDbi, $noise);
     if ($st === null) return [null, null];
     if ($ant !== null) $st['antenna'] = $ant;
     if ($remote) $st = station_with_remote($st, $toPowerW, $toGainDbi, $toAnt);

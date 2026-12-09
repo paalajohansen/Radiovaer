@@ -67,7 +67,7 @@ function apply_reliability(array $hours, ?array $station): array
             $hist = ($c['p_open'] ?? ($r > 0 ? 60 : 10)) / 100;
             $muf = rel_muf((float)$pd['muf'], $b['mhz']);
             if ($tr !== null && isset($tr['snr'][$name])) {
-                $snr = (float)$tr['snr'][$name] + (float)($tr['offs'][$name] ?? 0.0) + $db;
+                $snr = (float)$tr['snr'][$name] + (float)($tr['offs'][$name] ?? 0.0) + (float)($tr['db'][$name] ?? $db);
                 $snrOut[$name] = round($snr, 1);
             } else {
                 $snr = null;
