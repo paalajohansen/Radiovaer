@@ -154,7 +154,7 @@ SUMMER_NIGHT = datetime(2026, 7, 15, 23, tzinfo=timezone.utc)
 def test_noise_value():
     assert model.noise_value(None) is None and model.noise_value("") is None
     assert model.noise_value("City") == "city" and model.noise_value("-6,5") == -6.5
-    assert model.noise_value(99) == 25.0
+    assert model.noise_value(99) == 45.0
     with pytest.raises(ValueError):
         model.noise_value("storby")
 

@@ -342,7 +342,7 @@
 
   // ---------- Støy der du bor (ITU-R P.372, som i model.py) ----------
   var NOISE_ENVS = { city: [76.8, 27.7], residential: [72.5, 27.7], rural: [67.2, 27.7], quiet: [53.6, 28.6] };
-  var NOISE_REF = "residential", NOISE_OFFSET = [-25, 25], GALACTIC = [52, 23];
+  var NOISE_REF = "residential", NOISE_OFFSET = [-25, 45], GALACTIC = [52, 23];
   var ATMOS_NIGHT = [95, 0.6, 6], ATMOS_DAY_DB = 28, ATMOS_SLOPE = [45, 30], NOISE_SUMMER_DAY = 171.5, YEAR_DAYS = 365.2422;
   function noiseValue(noise) {
     if (noise == null || noise === "") return null;

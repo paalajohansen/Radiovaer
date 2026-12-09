@@ -101,14 +101,17 @@ def test_remote_station_in_both_directions(base):
 
 
 @pytest.mark.parametrize("bad", ["antenna=yagi3&gain=7", "antenna=rombe", "to_power=0", "to_gain=40",
-                                 "to_antenna=yagi3&to_gain=1", "mode=rtty", "noise=storby"])
+                                 "to_antenna=yagi3&to_gain=1", "mode=rtty", "noise=storby",
+                                 "smeter=S10", "smeter=S5%2B10", "smeter=S7&smeter_bw=5", "smeter=S7&noise=city",
+                                 "to_smeter=S7&to_noise=city", "to_noise=storby", "smeter=S7&smeter_mhz=80"])
 def test_invalid_station_params(base, bad):
     assert status(base, FC + "&" + bad) == 400
     assert status(base, "angle.php?km=500&mhz=7.1&" + bad) == 400
 
 
 def test_angle_unchanged_without_station(base):
-    out = get(base, "angle.php?locator=JO59jw&to=JO49hx&mhz=3.65")
+    # 1,85 MHz: 80 m går over MUF på denne avstanden noen vinternetter, og da er best null.
+    out = get(base, "angle.php?locator=JO59jw&to=JO49hx&mhz=1.853")
     assert "link" not in out and "station" not in out and out["best"] is not None
 
 
@@ -216,3 +219,63 @@ def test_noise_environment(base):
     st = get(base, FC + "&power=1000&noise=quiet")
     h = st["hours"][0]
     assert all(h["noise_db"][b] > 5 for b in ("40m", "20m"))
+
+
+# ---------- Målt støygulv (S-meter) ----------
+
+def test_smeter_needs_frequency_in_forecast(base):
+    assert status(base, FC + "&smeter=S7") == 400
+    assert status(base, FC + "&smeter=S7&smeter_mhz=80m") == 200
+
+
+def test_smeter_to_noise(base):
+    st = get(base, FC + "&smeter=S9&smeter_mhz=80m")["station"]
+    sm = st["smeter"]
+    # S9 = −73 dBm i 2400 Hz: Fa = −73 − 33,8 + 174 = 67,2 dB, omtrent 10 dB over boligstrøk på 80 m.
+    assert sm["dbm"] == -73.0 and sm["mhz"] == 3.65 and sm["bw"] == 2400.0 and sm["fa"] == 67.2
+    assert 9 <= st["noise"] <= 10.4 and sm["noise"] == st["noise"] and not sm["below_natural"]
+    # Pluss kan skrives som mellomrom (et «+» i URL-en blir mellomrom) eller %2B.
+    a = get(base, FC + "&smeter=S9%2B10&smeter_mhz=3.65")["station"]
+    b = get(base, FC + "&smeter=S9+10&smeter_mhz=3.65")["station"]
+    assert a["smeter"]["s"] == b["smeter"]["s"] == "S9+10" and a["smeter"]["dbm"] == -63.0
+    assert a["noise"] == b["noise"] and a["noise"] > st["noise"] + 9
+    # Smalere båndbredde: samme S-verdi betyr mer støy per Hz.
+    cw = get(base, FC + "&smeter=S9&smeter_mhz=80m&smeter_bw=500")["station"]
+    assert abs(cw["noise"] - st["noise"] - 6.8) < 0.3
+    # Under den naturlige støyen: settes til det laveste nivået, og det sies fra.
+    q = get(base, FC + "&smeter=S0&smeter_mhz=80m")["station"]
+    assert q["smeter"]["below_natural"] and q["noise"] == -25.0
+
+
+def test_smeter_lowers_forecast(base):
+    ref = get(base, FC + "&step=60&steps=24")
+    loud = get(base, FC + "&step=60&steps=24&smeter=S9%2B30&smeter_mhz=80m")
+    def total(fc):
+        return sum(b["rating"] for h in fc["hours"] for p in ("nvis", "eu", "dx") for b in h["paths"][p]["bands"].values())
+    assert total(loud) < total(ref)
+    assert all(x < -15 for x in loud["hours"][0]["noise_db"].values() if x is not None)
+
+
+def test_angle_smeter_uses_its_frequency(base):
+    q = "angle.php?locator=JO59jw&to=JO49hx&mhz=3.65&mode=ssb"
+    out = get(base, q + "&smeter=S9")
+    assert out["station"]["smeter"]["mhz"] == 3.65
+    loud = get(base, q + "&smeter=S9%2B30")["link"]
+    quiet = get(base, q + "&smeter=S3")["link"]
+    if loud.get("reliability") is not None and quiet.get("reliability") is not None:
+        assert loud["reliability"] <= quiet["reliability"]
+
+
+def test_remote_smeter(base):
+    q = "forecast.php?lat=59.91&lon=10.75&steps=2&step=30&to=JO49hx&mode=ssb&power=400"
+    st = get(base, q + "&to_smeter=S9%2B20&to_smeter_mhz=80m")["station"]
+    r = st["remote"]
+    assert r["smeter"]["applied"] and r["noise"] == r["smeter"]["noise"] > 15 and len(r["at"]) == 2
+    fc = get(base, q + "&to_smeter=S9%2B20&to_smeter_mhz=80m")
+    h = fc["hours"][0]
+    assert h["paths"]["target"]["bands"]
+    # Uten mål vet vi ikke hvor motstasjonen er.
+    st = get(base, FC + "&to_smeter=S9&to_smeter_mhz=80m")["station"]
+    assert st["remote"]["smeter"]["applied"] is False and "noise" not in st["remote"]
+    # to_noise som miljø.
+    assert get(base, q + "&to_noise=city")["station"]["remote"]["noise"] == "city"

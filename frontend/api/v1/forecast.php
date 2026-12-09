@@ -14,8 +14,10 @@
  * i stedet for gain: dipole, endfed, indoor, mobile, short_vertical, vertical, hexbeam, yagi2,
  * yagi3, yagi5 (se ANTENNA_PRESETS i lib/forecast_run.php) eller et tall i dBi.
  * noise er støymiljøet der du bor (ITU-R P.372): city, residential (standard), rural, quiet, eller
- * menneskeskapt støy i dB over boligstrøk (−25–25). Da får hvert steg noise_db: hvor mange dB
+ * menneskeskapt støy i dB over boligstrøk (−25–45). Da får hvert steg noise_db: hvor mange dB
  * bedre (+) eller dårligere (−) mottaket er enn i boligstrøk per bånd, med atmosfærisk støy tatt med.
+ * smeter=S7&smeter_mhz=80m[&smeter_bw=2400] er målt støygulv i stedet for noise (smeter_noise i
+ * lib/forecast_run.php). to_noise og to_smeter er det samme for motstasjonen (krever to=).
  *
  * Bruker de samme dataene som nettsiden (data/indices.json, ionosondes.json og
  * VOACAP-tabellene fra timesjobben), men faktiske spotter som er høyst 10 minutter
