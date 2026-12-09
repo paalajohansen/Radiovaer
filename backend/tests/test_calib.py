@@ -55,12 +55,20 @@ def cell(cal, path="eu", band="20m", blk=4, zone=2, kpc=0):
 
 
 def test_compute_moves_at_most_max_step_per_day():
-    cal = php({"mode": "compute", "obs": obs(300, 6.0), "now": int(NOW.timestamp())})
-    assert cell(cal) == 2.0
+    # Lite data (5 grupper): høyst litt over 2 dB første døgn.
+    few = php({"mode": "compute", "obs": obs(5, 12.0), "now": int(NOW.timestamp())})
+    step = 2.0 + 6.0 * 5 / 25
+    assert 0 < cell(few) <= step + 0.05
+    # Mye data (300 grupper som sier −12): nesten 8 dB første døgn, så målet nås raskt.
+    cal = php({"mode": "compute", "obs": obs(300, -12.0), "now": int(NOW.timestamp())})
+    assert cell(cal) == pytest.approx(-(2.0 + 6.0 * 300 / 320), abs=0.06)
     assert cell(cal, band="40m") == 0.0 and cell(cal, path="dx") == 0.0
     # Andre blokker og soner for samme bånd og avstand arver nivået for båndet.
-    assert cell(cal, blk=0, zone=0) == 2.0
-    assert cal["groups"] == 300 and cal["summary"]["eu"]["20m"]["target"] > 5.5
+    assert cell(cal, blk=0, zone=0) == cell(cal)
+    assert cal["groups"] == 300 and cal["summary"]["eu"]["20m"]["target"] < -11.5
+    assert cal["fast_step_db"] == 8.0
+    cal2 = php({"mode": "compute", "obs": obs(300, -12.0), "now": int(NOW.timestamp()), "prev": cal})
+    assert -12.0 <= cell(cal2) <= -11.4
 
 
 def test_compute_converges_and_shrinks_thin_cells():
@@ -70,7 +78,7 @@ def test_compute_converges_and_shrinks_thin_cells():
     assert 5.5 <= cell(prev) <= 6.0
     # Én enkelt gruppe flytter nesten ingenting.
     one = php({"mode": "compute", "obs": obs(1, -20.0, band="40m"), "now": int(NOW.timestamp())})
-    assert -2.5 < cell(one, band="40m") < 0
+    assert -2.6 < cell(one, band="40m") < 0
 
 
 def test_compute_ignores_weak_signals_and_old_data_counts_less():
@@ -303,7 +311,7 @@ def test_compute_uses_normalized_spots_with_half_weight():
         r["snr_norm"] = r["snr_meas"]
     cal = php({"mode": "compute", "obs": rows, "now": int(NOW.timestamp())})
     assert cal["groups"] == 0 and cal["groups_spots"] == 300 and cal["spot_weight"] == 0.5
-    assert cell(cal) == 2.0 and cal["summary"]["eu"]["20m"]["weight"] < 160
+    assert 5.0 < cell(cal) <= 6.0 and cal["summary"]["eu"]["20m"]["weight"] < 160
     # Uten normalisert SNR brukes de ikke.
     plain = obs(300, 6.0, pwr=None)
     assert php({"mode": "compute", "obs": plain, "now": int(NOW.timestamp())})["groups_spots"] == 0
