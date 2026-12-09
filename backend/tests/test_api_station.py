@@ -179,7 +179,7 @@ def test_reliability_grows_with_power_and_easier_mode(base, band, to):
     mid, _ = _rel(base, "&mode=cw&power=100", band, to)
     high, _ = _rel(base, "&mode=cw&power=1000&antenna=yagi3&to_antenna=yagi3", band, to)
     assert all(a <= b <= c for a, b, c in zip(low, mid, high))
-    assert sum(low) < sum(high)
+    assert sum(low) < sum(high) or max(high) <= 2  # over MUF hele tiden: stengt uansett effekt
     ssb, _ = _rel(base, "&mode=ssb&power=100", band, to)
     ft8, _ = _rel(base, "&mode=ft8&power=100", band, to)
     assert all(a <= b <= c for a, b, c in zip(ssb, mid, ft8))
@@ -289,3 +289,31 @@ def test_remote_smeter(base):
     assert st["remote"]["smeter"]["applied"] is False and "noise" not in st["remote"]
     # to_noise som miljø.
     assert get(base, q + "&to_noise=city")["station"]["remote"]["noise"] == "city"
+
+
+def test_reliability_near_zero_well_above_muf(base):
+    """Frekvens godt over MUF: nær 0 %, også når historikken (p_open) for ratingen er høy."""
+    _, fc = _rel(base, "&mode=ssb", "80m", "JO49hx")
+    seen = 0
+    for h in fc["hours"]:
+        pd = h["paths"]["target"]
+        for b, mhz in (("60m", 5.36), ("40m", 7.1), ("30m", 10.12), ("20m", 14.2)):
+            c = pd["bands"][b]
+            if mhz > 1.4 * pd["muf"] and not c["es"] and not c.get("wspr", 0) > 0:
+                seen += 1
+                assert c["rel"] <= 3, (h["time"], b, pd["muf"], c)
+    assert seen
+
+
+def test_rel_parts_gates_history_by_muf():
+    php = ROOT / "frontend" / "api" / "v1" / "lib" / "reliability.php"
+    code = (f"require '{php}'; use Radiovaer as M; $lv = [37.0, 45.0, 53.0]; $m = M\\rel_muf(2.6, 5.36);"
+            "$a = M\\rel_mix(M\\rel_parts(['rating' => 1, 'es' => false, 'p_open' => 90], 50.0, 1, $m, $lv), 0.5);"
+            "$b = M\\rel_mix(M\\rel_parts(['rating' => 1, 'es' => false, 'p_open' => 90], null, 1, $m, $lv), 0.5);"
+            "$c = M\\rel_mix(M\\rel_parts(['rating' => 2, 'es' => false, 'p_open' => 90, 'wspr' => 1], 50.0, 1, $m, $lv), 0.5);"
+            "$d = M\\rel_mix(M\\rel_parts(['rating' => 1, 'es' => false, 'p_open' => 90], 50.0, 1, M\\rel_muf(9.0, 5.36), $lv), 0.5);"
+            "echo json_encode([$a, $b, $c, $d]);")
+    a, b, c, d = json.loads(subprocess.run(["php", "-r", code], capture_output=True, text=True, check=True).stdout)
+    assert a == 0.01 and b == 0.01          # MUF 2,6 på 5,36 MHz: stengt, selv med p_open 90
+    assert c == pytest.approx(0.45, abs=0.01)  # spotter viser at det går: historikken teller
+    assert d > 0.8                           # godt under MUF: som før

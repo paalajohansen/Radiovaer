@@ -12,10 +12,11 @@
  *     MUF med σ = REL_MUF_SIGMA i ln(MUF), så P = Φ((SNR − krav)/σ) · Φ(ln(MUF/f)/σ_MUF).
  *  2. Historisk: p_open fra apply_confidence, hvor ofte båndet faktisk gikk (minst «svakt») når
  *     prognosen hadde denne ratingen, for avstanden, båndet, ledetiden og Kp, dratt mot det
- *     spottene viser nå.
+ *     spottene viser nå. Også den ganges med MUF-leddet, så frekvenser godt over MUF får nær 0 %,
+ *     unntatt når spotter eller rapporter nå har hevet ratingen.
  *
- * Sporadisk E og bånd uten SNR fra VOACAP (160 m, 6 m, eller uten tabellene) bruker bare p_open,
- * ganget med MUF-leddet når det ikke er E. Kravet for QSO er den nederste grensen for modusen
+ * Sporadisk E bruker bare p_open. Bånd uten SNR fra VOACAP (160 m, 6 m, eller uten tabellene)
+ * bruker p_open ganget med MUF-leddet. Kravet for QSO er den nederste grensen for modusen
  * (station.levels[0], «svakt»): FT8 13, CW 22, SSB 37 dB-Hz, eller 15 uten modus.
  */
 declare(strict_types=1);
@@ -60,10 +61,14 @@ function rel_parts(array $c, ?float $snr, int $r0, float $muf, array $levels): a
     $r = (int)$c['rating'];
     $hist = ($c['p_open'] ?? ($r > 0 ? 60 : 10)) / 100;
     if ($c['es']) return [$hist, null];
-    if ($snr === null) return [$hist * $muf, null];
+    // Over MUF går det ikke, uansett hva historikken for ratingen sier: MUF-leddet ganges inn i
+    // begge anslagene. Unntak for historikken når spotter eller rapporter nå har hevet ratingen
+    // ("wspr" > 0): da viser de at stien går likevel, og p_open er allerede dratt mot dem.
+    $histMuf = ($c['wspr'] ?? 0) > 0 ? $hist : $hist * $muf;
+    if ($snr === null) return [$histMuf, null];
     $gap = ($levels[2] - $levels[0]) / 2;
     $eff = $snr + ($r - $r0) * $gap;
-    return [$hist, norm_cdf(($eff - $levels[0]) / REL_SNR_SIGMA_DB) * $muf];
+    return [$histMuf, norm_cdf(($eff - $levels[0]) / REL_SNR_SIGMA_DB) * $muf];
 }
 
 /** Sjansen (0–1, før etterjusteringen) fra delene over med vekten $w på historikken. */
