@@ -624,7 +624,7 @@ NOISE_ENVS = {
     "quiet": (53.6, 28.6),        # stille landlig
 }
 NOISE_REF = "residential"
-NOISE_OFFSET = (-25.0, 25.0)  # eget nivå i dB over boligstrøk
+NOISE_OFFSET = (-25.0, 45.0)  # eget nivå i dB over boligstrøk
 GALACTIC = (52.0, 23.0)
 # Atmosfærisk støy ved 1 MHz om natta: 95 dB ved ekvator, 0,6 dB lavere per breddegrad,
 # opptil 6 dB mer om sommeren og mindre om vinteren utenfor tropene; om dagen demper
@@ -639,7 +639,7 @@ YEAR_DAYS = 365.2422
 
 def noise_value(noise: str | float | None) -> str | float | None:
     """Støymiljøet: en nøkkel i NOISE_ENVS, eller et tall (menneskeskapt støy i dB over
-    boligstrøk, −25 til 25). None er boligstrøk uten at noe er valgt."""
+    boligstrøk, −25 til 45). None er boligstrøk uten at noe er valgt."""
     if noise is None or noise == "":
         return None
     if isinstance(noise, str):

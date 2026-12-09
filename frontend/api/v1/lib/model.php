@@ -437,7 +437,7 @@ function apply_station_simple(array $pd, ?array $station): array
 // ---------- Støy der du bor (ITU-R P.372, som i model.py) ----------
 const NOISE_ENVS = ['city' => [76.8, 27.7], 'residential' => [72.5, 27.7], 'rural' => [67.2, 27.7], 'quiet' => [53.6, 28.6]];
 const NOISE_REF = 'residential';
-const NOISE_OFFSET = [-25.0, 25.0];
+const NOISE_OFFSET = [-25.0, 45.0];
 const GALACTIC = [52.0, 23.0];
 const ATMOS_NIGHT = [95.0, 0.6, 6.0];
 const ATMOS_DAY_DB = 28.0;
@@ -492,12 +492,22 @@ function noise_delta($noise, float $lat, float $lon, float $t): array
 }
 
 /** Stasjonen ved tidspunktet $t, med støyen på mottakssiden per bånd (se station_at i model.py). */
-function station_at(?array $station, float $lat, float $lon, float $t): ?array
+function station_at(?array $station, float $lat, float $lon, float $t, ?array $remoteAt = null): ?array
 {
-    if (!$station || ($station['noise'] ?? null) === null || $station['noise'] === NOISE_REF) return $station;
-    $nd = noise_delta($station['noise'], $lat, $lon, $t);
-    $station['noise_db'] = $nd;
-    $station['bands_db'] = array_map(fn($x) => round(min($station['tx'], $station['rx'] + $x), 1), $nd);
+    if (!$station) return $station;
+    $own = ($station['noise'] ?? null) !== null && $station['noise'] !== NOISE_REF;
+    // Bare i PHP-API-et: støyen hos motstasjonen (remote.noise) flytter senderetningen, når vi vet hvor den er.
+    $rn = $station['remote']['noise'] ?? null;
+    $remoteAt = $remoteAt ?? ($station['remote']['at'] ?? null);
+    $remote = $remoteAt !== null && $rn !== null && $rn !== NOISE_REF;
+    if (!$own && !$remote) return $station;
+    $zero = array_fill_keys(array_column(BANDS, 'name'), 0.0);
+    $nd = $own ? noise_delta($station['noise'], $lat, $lon, $t) : $zero;
+    $rd = $remote ? noise_delta($rn, (float)$remoteAt[0], (float)$remoteAt[1], $t) : $zero;
+    if ($own) $station['noise_db'] = $nd;
+    if ($remote) $station['remote_noise_db'] = $rd;
+    $station['bands_db'] = [];
+    foreach ($nd as $b => $x) $station['bands_db'][$b] = round(min($station['tx'] + $rd[$b], $station['rx'] + $x), 1);
     return $station;
 }
 
@@ -1545,7 +1555,7 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
         // Ekstra D-lagsdempning (nordlys, PCA, utbrudd) der strålen krysser D-laget.
         [$ks, $parts] = absorption_k((float)$passes, $dpts, $t, $ahead, $kp, $ev, subsolar_mlon($t), ovation_weight($ov, $t));
         $k = $ks[0];
-        $st = station_at($station, $lat, $lon, $t);
+        $st = station_at($station, $lat, $lon, $t, [(float)$path['lat'], (float)$path['lon']]);
         $bands = [];
         foreach (BANDS as $b) $bands[$b['name']] = ['rating' => rate($b['mhz'], $muf, $luf), 'es' => false];
         $pd = ['muf' => round2($muf), 'luf' => round2($luf), 'bands' => $bands];
