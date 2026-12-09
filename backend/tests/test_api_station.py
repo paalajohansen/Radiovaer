@@ -108,7 +108,11 @@ def test_invalid_station_params(base, bad):
 
 
 def test_angle_unchanged_without_station(base):
-    out = get(base, "angle.php?locator=JO59jw&to=JO49hx&mhz=3.65")
+    # Midt på dagen (neste 12 UTC), så 80 m går på den korte stien uansett når testen kjøres.
+    noon = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    if noon < datetime.now(timezone.utc):
+        noon += timedelta(days=1)
+    out = get(base, "angle.php?locator=JO59jw&to=JO49hx&mhz=3.65&time=" + noon.strftime("%Y-%m-%dT%H:%MZ"))
     assert "link" not in out and "station" not in out and out["best"] is not None
 
 
