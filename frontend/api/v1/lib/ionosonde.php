@@ -1,5 +1,5 @@
 <?php
-/* Ferske ionosondemålinger (foF2, MUF(3000), hmF2) fra prop.kc2g.com, som samler dem
+/* Ferske ionosondemålinger (foF2, MUF(3000), hmF2, foEs) fra prop.kc2g.com, som samler dem
  * fra GIRO og INGV. Ionosondene måler hvert 5.–15. minutt; timesjobbens
  * data/ionosondes.json kan være opptil en time gammel. Her hentes siste måling
  * direkte, høyst hvert IONO_CACHE_S sekund, og flettes inn i timesjobbens liste, som
@@ -35,6 +35,8 @@ function iono_parse(array $data): array
             'hf2' => isset($row['hf2']) ? round((float)$row['hf2'], 1) : null,
             'cs' => ($cs !== null && $cs >= 0) ? $cs : 50,
         ];
+        // foEs (sporadisk E rett over ionosonden), til lib/es.php.
+        if (isset($row['foes'])) $item['foes'] = round((float)$row['foes'], 2);
         $prev = $out[$item['code']] ?? null;
         if ($prev === null || $item['time'] > $prev['time']) $out[$item['code']] = $item;
     }

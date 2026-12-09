@@ -13,6 +13,7 @@ require_once __DIR__ . '/spots.php';
 require_once __DIR__ . '/ionosonde.php';
 require_once __DIR__ . '/solarwind.php';
 require_once __DIR__ . '/tec.php';
+require_once __DIR__ . '/es.php';
 require_once __DIR__ . '/confidence.php';
 require_once __DIR__ . '/reliability.php';
 
@@ -144,7 +145,6 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     $kpAt = kp_with_solarwind($kpAt, $sw, (float)$now);
     $sfi = (float)$live['sfi'];
     $events = ['xray' => $live['xray']['flux'] ?? null, 'protons' => $live['protons']['flux'] ?? null];
-    if (!empty($live['es']['cells'])) $events['es'] = $live['es']['cells'];
     // Nordlysvarselet (OVATION) gir nordlysovalen de nærmeste timene; uten det regnes den fra Kp.
     $ovation = read_json_file("$dataDir/ovation.json");
     if ($ovation) $events['ovation'] = $ovation;
@@ -156,6 +156,15 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     [$tecGrid, $tecSrc] = tec_latest($dataDir, $now);
     $tec = tec_field($tecGrid, $stations);
     $nc = nowcast_paths($lat, $lon, $now, $stations, $sfi, $kpAt, $tec);
+
+    // Spottene rundt stedet nå (brukes til slutt, men spotparene trengs også for sporadisk E).
+    [$wspr, $wsrc] = wspr_latest($dataDir, $now);
+    [$sets, $sources] = spots_latest($dataDir, $lat, $lon, $now);
+    // Sporadisk E: Es-celler fra timesjobben, ferske WSPR-spotter og spotparene over, og foEs
+    // fra ionosondene (lib/es.php); de gir sjansen for Es på 17–6 m ("es_p") i model.php.
+    [$esCells, $esSondes, $esInfo] = es_latest($live, $sets, $stations, $lat, $lon, $now);
+    if ($esCells) $events['es'] = $esCells;
+    if ($esSondes) $events['es_sondes'] = $esSondes;
     $corr = $nc;
     $measured = array_keys(array_filter($nc, fn($n) => count($n['stations']) > 0 || !empty($n['tec'])));
 
@@ -202,8 +211,6 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     }
 
     // Til slutt: flytt de nærmeste timene mot det spottene rundt stedet viser nå.
-    [$wspr, $wsrc] = wspr_latest($dataDir, $now);
-    [$sets, $sources] = spots_latest($dataDir, $lat, $lon, $now);
     if ($wspr) {
         array_unshift($sets, ['time' => $wspr['time'], 'cells' => $wspr['cells']]);
         $sources = ['wspr' => ['time' => $wspr['time'], 'from' => $wsrc, 'cells' => count($wspr['cells'])]] + $sources;
@@ -254,6 +261,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
         'station' => $station,
         'solar_wind' => $sw ? $sw + ['from' => $swsrc] : null,
         'ionosondes' => ['source' => $isrc, 'fetched_at' => $itime],
+        'es' => $esInfo,
         'tec' => $tec ? ['time' => $tec['time'], 'source' => $tecSrc, 'calibration_stations' => count($tec['cal'])] : null,
         // "spots" har alle kildene; "wspr" er med for bakoverkompatibilitet og har samme obs.
         'spots' => $spots ? ['time' => $spots['time'], 'sources' => $sources ?: new \stdClass(), 'obs' => $wn ?: new \stdClass()] : null,

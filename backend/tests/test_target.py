@@ -199,7 +199,8 @@ def _jobs():
     out.append({"name": "storm", "lat": OSLO[0], "lon": OSLO[1], "tlat": 61.22, "tlon": -149.9, "start": "2026-01-15T06:00:00Z",
                 "hours": 12, "sfi": 180.0, "kp": 6.0, "step": 30})
     out.append({"name": "es", "lat": OSLO[0], "lon": OSLO[1], "tlat": 41.9, "tlon": 12.5, "start": "2026-06-20T12:00:00Z",
-                "hours": 6, "sfi": 120.0, "kp": 1.0, "events": {"xray": None, "protons": None, "es": es_cells}})
+                "hours": 6, "sfi": 120.0, "kp": 1.0, "events": {"xray": None, "protons": None, "es": es_cells,
+                           "es_sondes": [{"code": "X", "lat": 51.0, "lon": 12.0, "foes": 10.5, "time": "2026-06-20T11:50:00Z"}]}})
     out.append({"name": "nowcast", "lat": OSLO[0], "lon": OSLO[1], "tlat": 40.71, "tlon": -74.0, "start": "2026-10-11T05:00:00Z",
                 "hours": 12, "sfi": 145.0, "kp": 2.0, "stations": stations})
     # Kalibrering: +12 dB på 20 og 15 m for DX-stier om natta (soltid 0–6), −8 dB på 30 m ellers.

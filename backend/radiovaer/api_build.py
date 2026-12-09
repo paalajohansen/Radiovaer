@@ -114,6 +114,8 @@ class Inputs:
         self.events = {"xray": (ix.get("xray") or {}).get("flux"), "protons": (ix.get("protons") or {}).get("flux")}
         if (ix.get("es") or {}).get("cells"):
             self.events["es"] = ix["es"]["cells"]
+        if (ix.get("es") or {}).get("sondes"):
+            self.events["es_sondes"] = ix["es"]["sondes"]
         self.ovation = _read(data_dir / "ovation.json")
         if self.ovation:
             self.events["ovation"] = self.ovation
@@ -158,6 +160,10 @@ def _step(s: dict) -> dict:
         es = [b.name for b in model.BANDS if bands[b.name].get("es")]
         if es:
             out["es"] = es
+        # Sjansen for sporadisk E i % per bånd (17–6 m; bare Europa-avstanden og målet).
+        es_p = {b.name: bands[b.name]["es_p"] for b in model.BANDS if "es_p" in bands[b.name]}
+        if es_p:
+            out["es_p"] = es_p
         wspr = {b.name: bands[b.name]["wspr"] for b in model.BANDS if bands[b.name].get("wspr")}
         if wspr:
             out["wspr"] = wspr

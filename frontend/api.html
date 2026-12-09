@@ -141,7 +141,8 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
         <tr><th>ratings</th><td>Rating per bånd, i samme rekkefølge som <code>bands</code>: 0 stengt, 1 svakt (CW og FT8), 2 godt, 3 meget godt (god SSB). Gjelder 100 W og enkel antenne.</td></tr>
         <tr><th>confidence, p_open</th><td>Hvor sikker ratingen er, i prosent, i samme rekkefølge som <code>bands</code>: <code>confidence</code> er sjansen for at det blir akkurat den ratingen, <code>p_open</code> sjansen for at båndet går i det hele tatt (svakt eller bedre). Lært av historikken (se <a href="#sikkerhet">under</a>).</td></tr>
         <tr><th>muf, luf</th><td>Høyeste og laveste brukbare frekvens i MHz for avstandsklassen.</td></tr>
-        <tr><th>es</th><td>Bånd der ratingen skyldes mulig sporadisk E. Feltet er med bare når listen ikke er tom.</td></tr>
+        <tr><th>es</th><td>Bånd der ratingen skyldes sporadisk E (båndet går ikke via F2). Feltet er med bare når listen ikke er tom.</td></tr>
+        <tr><th>es_p</th><td>Sjansen i prosent for åpning via sporadisk E på 17–6 m, for eksempel <code>{"17m": 12, "15m": 12, "12m": 12, "10m": 11, "6m": 6}</code>. Bare for <code>eu</code> (og <code>paths.target</code> når stien er ett hopp på 500–2500 km). Bygger på klimatologi, spotter på 500–2300 km og foEs fra ionosonder; se <a href="#es">sporadisk E</a>.</td></tr>
         <tr><th>wspr</th><td>Bånd der ratingen er flyttet etter faktiske spotter siste time, med hvor mange trinn (for eksempel <code>{"20m": -1}</code>). Navnet er historisk: spottene kommer fra WSPR, Reverse Beacon Network og DX-cluster (og PSKReporter i <code>forecast.php</code>). Feltet er med bare når noe er flyttet.</td></tr>
         <tr><th>grayline</th><td>I steget: stedet ligger i gråsonen rundt soloppgang (<code>sunrise</code>) eller solnedgang (<code>sunset</code>), med solhøyden i grader (<code>elev</code>). Gråsonen regnes fra 6° under til 3° over horisonten mens sola stiger eller synker. I en avstandsklasse: båndene på 160–40 m som er hevet ett trinn for gråsone-forsterkning (bare <code>eu</code> og <code>dx</code>, bare under MUF og ikke ved nordlysforhold). Feltene er med bare i gråsonen.</td></tr>
         <tr><th>absorb</th><td>Ekstra D-lagsdempning langs banen fra nordlys, polkalott (PCA) og solutbrudd. <code>k</code> er åtte tall, ett per retning (N, NØ, Ø, SØ, S, SV, V, NV), i dB·MHz² for hele banen: en frekvens f mister <code>k / f²</code> dB, så 600 gir 3 dB på 20 m og 12 dB på 40 m. For <code>nvis</code> er alle åtte like. I <code>paths.target</code> er <code>k</code> ett tall, for banen mot målet. <code>cause</code> lister årsakene: <code>aurora</code>, <code>pca</code> og <code>flare</code>. Ratingen følger medianen av retningene, så polare baner kan være dempet selv om ratingen ser grei ut. Feltet er med bare når minst én retning har <code>k</code> på 30 eller mer.</td></tr>
@@ -385,6 +386,14 @@ curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>angle.php?l
     </table></div>
   </section>
 
+  <section id="es">
+    <h2>Sporadisk E</h2>
+    <p>For 17, 15, 12, 10 og 6 m regnes sjansen for åpning via sporadisk E (se <a href="modell.html#es">forklaringen</a>). Den står som <code>es_p</code> (prosent): per avstand i de statiske filene, og per bånd i <code>forecast.php</code> (<code>hours[].paths.eu.bands["10m"].es_p</code>, og i <code>paths.target</code> når målet er ett hopp unna). Den er også <code>p_open</code> for bånd som bare går via Es (<code>es</code> er sann), og den teller med i <code>rel</code>.</p>
+    <p><code>forecast.php</code> har i tillegg feltet <code>es</code> med det sjansen bygger på nå: <code>sources</code> er antall Es-celler (midtpunkter på 2° × 2° per bånd) per kilde (<code>wspr</code>, <code>pskr</code>, <code>rbn</code>, <code>dxc</code>), med tid og om de kom fra timesjobben (<code>hourly</code>), ble hentet nå (<code>live</code>) eller fra spotparene (<code>spots</code>). <code>sondes</code> er ionosondene inntil 2000 km fra stedet med fersk foEs (høyst to timer gammel): <code>foes</code> i MHz, avstanden <code>km</code> og <code>muf_es</code>, hvor høyt Es-skyen reflekterer på et 1300 km-hopp (foEs × 4,8). Timesjobbens Es-celler og ionosonder ligger i <code>data/indices.json</code> under <code>es</code> (<code>cells</code> og <code>sondes</code>).</p>
+<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;step=60&amp;steps=3" \
+  | jq '.es, [.hours[].paths.eu.bands["10m"] | {rating, es, es_p, p_open}]'</code></pre>
+  </section>
+
   <section id="qso">
     <h2>Sjanse for QSO (circuit reliability)</h2>
     <p>Med en motstasjon (<code>to</code>) får hvert bånd i <code>paths.target</code> i <code>forecast.php</code> feltet <code>rel</code>, og <code>link</code> i <code>angle.php</code> feltet <code>reliability</code>: sjansen i prosent for at du får gjennomført en QSO med motstasjonen på det båndet, i det tidsrommet. Den regnes for <code>mode</code>, <code>power</code> og antennen (<code>gain</code>/<code>antenna</code>) i begge ender, og bygger på alt modellen bruker: VOACAP for retningen og avstanden, MUF justert mot ionosonder og TEC, kalibreringen mot WSPR, nordlys og PCA, grålinje, sporadisk E, spottene nå og historikken for hvor ofte prognosen traff.</p>
@@ -398,7 +407,7 @@ curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>angle.php?l
         <tr><th>Historisk</th><td><code>p_open</code>: hvor ofte båndet faktisk gikk (minst «svakt») når prognosen hadde denne ratingen, for avstanden, båndet, ledetiden og Kp, og dratt mot det spottene mellom dere viser nå (se <a href="#sikkerhet">hvor sikker prognosen er</a>).</td></tr>
       </tbody>
     </table></div>
-    <p>Sporadisk E bruker bare det historiske anslaget. Bånd uten SNR fra VOACAP (160 m og 6 m, eller når tabellene for retningen mangler) bruker det historiske ganget med MUF-leddet. Prosenten er aldri under 1 eller over 99. Uten <code>to</code> (bare <code>km</code> i <code>angle.php</code>) brukes avstandsklassen, og <code>reliability</code> er <code>p_open</code> ganget med MUF-leddet.</p>
+    <p>Bånd som bare går via sporadisk E, bruker sjansen for Es (<code>es_p</code>, se <a href="#es">sporadisk E</a>). Bånd uten SNR fra VOACAP (160 m og 6 m, eller når tabellene for retningen mangler) bruker det historiske ganget med MUF-leddet. Prosenten er aldri under 1 eller over 99. Uten <code>to</code> (bare <code>km</code> i <code>angle.php</code>) brukes avstandsklassen, og <code>reliability</code> er <code>p_open</code> ganget med MUF-leddet.</p>
   </section>
 
   <section>

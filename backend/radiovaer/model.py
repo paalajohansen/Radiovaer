@@ -141,39 +141,130 @@ def rate(f: float, muf: float, luf: float) -> int:
     return 3
 
 
-def es_possible(lat: float, lon: float, t: datetime, p: PathClass, f: float) -> bool:
-    """Grovt sesong- og tidsflagg for sporadisk E på de høye båndene."""
-    if p.id != "eu" or f < 24:
-        return False
-    m = t.month
-    season = (5 <= m <= 8) if lat >= 0 else (m == 12 or m <= 2)
-    solar_hour = (t.hour + t.minute / 60 + lon / 15) % 24
-    return season and 25 <= abs(lat) <= 65 and 8 <= solar_hour <= 22
+# ---------- Sporadisk E ----------
+#
+# Sporadisk E (Es) er tynne, tette skyer i E-laget (95–125 km) som kommer og går på
+# minutter til et par timer, mest om sommeren på dagtid. De kan reflektere 17–6 m på
+# 500–2300 km i ett hopp også når F2-laget ikke rekker opp. Modellen regner en
+# sannsynlighet for Es-åpning per bånd (`es_prob`): en klimatologi (`es_climate`)
+# for årstid, tid på døgnet, breddegrad og frekvens, som flyttes av det som er målt
+# nå: ferske spotter på 500–2300 km med midtpunkt nær refleksjonspunktene (`es.py`,
+# fra WSPR, PSKReporter, RBN og DX-cluster) og foEs målt av ionosonder i nærheten.
+# Målingene klinger av mot klimatologien med ES_TAU_H, siden en Es-sky sjelden lever
+# mer enn en time eller to. Sannsynligheten gir ratingen (ES_RATING_P) og står som
+# "es_p" (prosent) på båndene, og den er "p_open" i `apply_confidence`.
+ES_MIN_MHZ = 18.0  # 17 m og opp
+ES_HEIGHT_KM = 105.0
+EARTH_KM = 6371.0
+# Hvor ofte Es forekommer per måned (nordlige halvkule, juni = 1); sørlige er forskjøvet et halvt år.
+# Det er en liten topp rundt nyttår i tillegg til sommeren.
+ES_SEASON = (0.15, 0.08, 0.05, 0.15, 0.6, 1.0, 0.9, 0.5, 0.15, 0.05, 0.05, 0.2)
+# Døgnet (lokal soltid): en bred topp før middag og en mindre om kvelden.
+ES_DAY_PEAKS = ((11.0, 4.0, 1.0), (19.0, 2.5, 0.8))  # (time, bredde, høyde)
+ES_NIGHT = 0.15
+# Sjansen for åpning på toppen av sesongen og døgnet, ved ES_REF_MHZ; høyere bånd sjeldnere.
+ES_PEAK_P = 0.6
+ES_REF_MHZ = 28.0
+ES_FREQ_EXP = 1.2
+ES_EU_KM = 2 * 650.0  # Europa-hoppet (CONTROL_POINTS["eu"] er midtpunktene)
+ES_RADIUS_KM = 500.0  # en spot-celle teller når midtpunktet er så nær et refleksjonspunkt
+ES_TAU_H = 1.5
+ES_SEEN_P = (0.6, 0.9)  # én stasjon, ES_SEEN_FULL eller flere
+ES_SEEN_FULL = 4
+ES_UPBAND = 0.3  # spotter på et lavere Es-bånd sier litt om høyere bånd
+ES_SONDE_KM = 400.0  # en ionosonde ser Es-skyen rett over seg
+ES_SONDE_P = 0.85  # foEs × skråfaktor når opp til båndet
+ES_SONDE_NEAR = (0.8, 0.4)  # når opp til 80 % av båndet: skyen er flekkete, så kanskje
+ES_SONDE_MISS = 0.7  # foEs målt, men for lavt: så mye lavere enn klimatologien
+ES_RATING_P = (0.25, 0.6)  # svakt fra 25 %, godt fra 60 %
 
 
-# Sporadisk E sett i ferske spotter (`es.py`): en celle med midtpunkter teller
-# for Europa-avstanden når den ligger nær et av refleksjonspunktene, og for alle
-# bånd opp til båndet den ble sett på. Es varer sjelden mer enn en time eller to.
-ES_RADIUS_KM = 500.0
-ES_HOLD_H = (1.0, 2.0)  # «godt» så lenge, deretter «svakt»
+def es_climate(lat: float, lon: float, t: datetime, f: float) -> float:
+    """Sannsynligheten for Es-åpning på frekvensen f uten målinger (klimatologi), 0–1."""
+    if f < ES_MIN_MHZ:
+        return 0.0
+    m = t.month - 1 if lat >= 0 else (t.month + 5) % 12
+    h = (t.hour + t.minute / 60 + lon / 15) % 24
+    day = max(a * math.exp(-(((h - c + 12) % 24 - 12) / w) ** 2) for c, w, a in ES_DAY_PEAKS)
+    d = ES_NIGHT + (1 - ES_NIGHT) * day
+    a = abs(lat)
+    lat_f = 0.6 if a < 25 else 1.0 if a <= 60 else max(0.2, 1 - (a - 60) / 15)
+    pmax = min(ES_PEAK_P, ES_PEAK_P * (ES_REF_MHZ / f) ** ES_FREQ_EXP)
+    return pmax * ES_SEASON[m] * d * lat_f
 
 
-def es_observed(lat: float, lon: float, t: datetime, f: float, cells: list[dict]) -> int:
-    """Rating sporadisk E fra spotter gir for Europa-avstanden ved frekvensen f og tiden t."""
-    best = 0
-    pts = None
-    for c in cells:
+def es_obliquity(km: float) -> float:
+    """Skråfaktoren sec φ for ett hopp via E-laget over km: MUF(Es) = foEs × denne."""
+    th = km / (2 * EARTH_KM)
+    x = EARTH_KM * math.sin(th)
+    y = ES_HEIGHT_KM + EARTH_KM * (1 - math.cos(th))
+    return math.hypot(x, y) / y
+
+
+def _hours_since(t: datetime, iso_time: str) -> float:
+    tc = datetime.fromisoformat(iso_time.replace("Z", "+00:00"))
+    return max(0.0, (t - tc).total_seconds() / 3600)
+
+
+def es_prob(pts: list[tuple[float, float]], t: datetime, f: float, km: float, clim: float,
+            cells: list[dict] | None, sondes: list[dict] | None) -> float:
+    """Sannsynligheten for Es-åpning på f ved tiden t, for refleksjonspunktene pts på en sti på km.
+
+    `clim` er klimatologien (`es_climate`). `cells` er Es-cellene fra spotter (`es.py`):
+    {"mhz", "lat", "lon", "n", "time"}. `sondes` er ionosonder med foEs:
+    {"lat", "lon", "foes", "time"}. Det sterkeste positive tegnet vinner; finnes ingen,
+    trekker en ionosonde som måler for lav foEs sannsynligheten ned.
+    """
+    if f < ES_MIN_MHZ:
+        return 0.0
+    best, miss = clim, 0.0
+    for c in cells or ():
+        if c["mhz"] < ES_MIN_MHZ - 0.5:
+            continue
+        w = math.exp(-_hours_since(t, c["time"]) / ES_TAU_H)
+        if w < 0.05:
+            continue
+        s = ES_SEEN_P[0] + (ES_SEEN_P[1] - ES_SEEN_P[0]) * min(1.0, (c["n"] - 1) / (ES_SEEN_FULL - 1))
         if c["mhz"] < f - 0.5:
+            s *= ES_UPBAND
+        p = clim + max(0.0, s - clim) * w
+        if p > best and any(distance_km(a, b, c["lat"], c["lon"]) <= ES_RADIUS_KM for a, b in pts):
+            best = p
+    sec = es_obliquity(km)
+    for s in sondes or ():
+        if s.get("foes") is None:
             continue
-        tc = datetime.fromisoformat(c["time"].replace("Z", "+00:00"))
-        age = (t - tc).total_seconds() / 3600
-        r = 2 if age <= ES_HOLD_H[0] else 1 if age <= ES_HOLD_H[1] else 0
-        if r <= best:
+        w = math.exp(-_hours_since(t, s["time"]) / ES_TAU_H)
+        if w < 0.05 or not any(distance_km(a, b, s["lat"], s["lon"]) <= ES_SONDE_KM for a, b in pts):
             continue
-        pts = pts or control_points(lat, lon, "eu")
-        if any(distance_km(plat, plon, c["lat"], c["lon"]) <= ES_RADIUS_KM for plat, plon in pts):
-            best = r
-    return best
+        q = s["foes"] * sec / f
+        if q >= 1 or q >= ES_SONDE_NEAR[0]:
+            sp = ES_SONDE_P if q >= 1 else ES_SONDE_NEAR[1]
+            best = max(best, clim + max(0.0, sp - clim) * w)
+        else:
+            miss = max(miss, ES_SONDE_MISS * w)
+    return best if best > clim else clim * (1 - miss)
+
+
+def es_rating(p: float) -> int:
+    return 2 if p >= ES_RATING_P[1] else 1 if p >= ES_RATING_P[0] else 0
+
+
+def apply_es(pd: dict, pts: list[tuple[float, float]], t: datetime, km: float, clim_at: tuple[float, float],
+             ev: dict) -> dict:
+    """Åpner 17–6 m via sporadisk E der sannsynligheten (`es_prob`) er høy nok, og
+    legger "es_p" (prosent) på disse båndene. "es" er sann når båndet bare går via Es."""
+    for b in BANDS:
+        if b.mhz < ES_MIN_MHZ:
+            continue
+        clim = es_climate(clim_at[0], clim_at[1], t, b.mhz)
+        p = es_prob(pts, t, b.mhz, km, clim, ev.get("es"), ev.get("es_sondes"))
+        old = pd["bands"][b.name]
+        r = es_rating(p)
+        if r > old["rating"]:
+            old = {"rating": r, "es": old["rating"] == 0 or b.mhz > pd["muf"]}
+        pd["bands"][b.name] = {**old, "es_p": _pct(p)}
+    return pd
 
 
 # ---------- Gråsone (sol-terminatoren) ----------
@@ -864,7 +955,7 @@ def apply_absorption(pd: dict, k: float, passes: float) -> dict:
         if drop:
             old = pd["bands"][b.name]
             r = max(0, old["rating"] - drop)
-            pd["bands"][b.name] = {"rating": r, "es": old["es"] and r > 0}
+            pd["bands"][b.name] = {**old, "rating": r, "es": old["es"] and r > 0}
     pd["luf"] = round(min(max(pd["luf"], math.sqrt(passes * k / 3)), pd["muf"]), 2)
     return pd
 
@@ -898,8 +989,9 @@ def forecast(
     som klinger av utover i prognosen. `events["ovation"]` er NOAAs nordlysvarsel
     (`ovation.py`); uten det regnes nordlysovalen ut fra Kp. Dempningen regnes der
     strålen går gjennom D-laget i åtte retninger, og ratingen følger medianretningen;
-    retningene står i `absorb` når dempningen er merkbar. `events["es"]` er cellene fra `es.py`; de
-    åpner 12–6 m for Europa-avstanden noen timer der sporadisk E er sett.
+    retningene står i `absorb` når dempningen er merkbar. `events["es"]` er Es-cellene fra spotter (`es.py`)
+    og `events["es_sondes"]` ionosonder med foEs; sammen med klimatologien gir de
+    sjansen for sporadisk E på 17–6 m for Europa-avstanden (`apply_es`).
     `measured` er avstandsklassene der `correction` bygger på ionosonder i nærheten;
     for dem i ANCHORED_PATHS festes VOACAP-MUF til målt foF2 den første timen,
     og festet klinger av mot tabellene med samme tidskonstant.
@@ -917,6 +1009,7 @@ def forecast(
     ev = events or {}
     geo = absorption_geometry(lat, lon)
     ov = ovation_usable(ev.get("ovation"), start)
+    es_pts = control_points(lat, lon, "eu")
     for i in range(hours):
         t = start + timedelta(minutes=i * step_minutes)
         ahead = i * step_minutes / 60
@@ -957,14 +1050,8 @@ def forecast(
             k = _median(ks)
             if gl and p.id in GRAYLINE_PATHS:
                 pd = apply_grayline(pd, k >= ABSORB_REPORT_K)
-            for b in BANDS:
-                if pd["bands"][b.name]["rating"] < 1 and es_possible(lat, lon, t, p, b.mhz):
-                    pd["bands"][b.name] = {"rating": 1, "es": True}
-            if events and events.get("es") and p.id == "eu":
-                for b in BANDS:
-                    r = es_observed(lat, lon, t, b.mhz, events["es"]) if b.mhz >= 24 else 0
-                    if r > pd["bands"][b.name]["rating"]:
-                        pd["bands"][b.name] = {"rating": r, "es": b.mhz > pd["muf"]}
+            if p.id == "eu":
+                pd = apply_es(pd, es_pts, t, ES_EU_KM, (lat, lon), ev)
             pd = apply_absorption(pd, k, 1.0)
             if max(ks) >= ABSORB_REPORT_K:
                 peak = max(parts.values())
@@ -1291,7 +1378,7 @@ def apply_wspr(hours: list[dict], obs: dict, obs_time: datetime) -> list[dict]:
                 old = h["paths"][pid]["bands"][band]
                 r = int(_clamp(old["rating"] + d, 0, 3))
                 if r != old["rating"]:
-                    h["paths"][pid]["bands"][band] = {"rating": r, "es": old["es"] and r > 0,
+                    h["paths"][pid]["bands"][band] = {**old, "rating": r, "es": old["es"] and r > 0,
                                                       "wspr": r - old["rating"]}
     return hours
 
@@ -1551,14 +1638,7 @@ def add_target(
         mid = hop_pts[0]
         es_ok = path["hops"] == 1 and TARGET_ES_KM[0] <= path["km"] <= TARGET_ES_KM[1]
         if es_ok:
-            for b in BANDS:
-                if pd["bands"][b.name]["rating"] < 1 and es_possible(mid[0], mid[1], t, PATHS[1], b.mhz):
-                    pd["bands"][b.name] = {"rating": 1, "es": True}
-            if events and events.get("es"):
-                for b in BANDS:
-                    r = _es_seen_at(mid, t, b.mhz, events["es"]) if b.mhz >= 24 else 0
-                    if r > pd["bands"][b.name]["rating"]:
-                        pd["bands"][b.name] = {"rating": r, "es": b.mhz > pd["muf"]}
+            pd = apply_es(pd, [mid], t, path["km"], mid, ev)
         pd = apply_absorption(pd, k, 1.0)
         if k >= ABSORB_REPORT_K:
             peak = max(parts.values())
@@ -1672,20 +1752,6 @@ def target_grayline(lat: float, lon: float, tlat: float, tlon: float, t: datetim
     return out
 
 
-def _es_seen_at(pt: tuple[float, float], t: datetime, f: float, cells: list[dict]) -> int:
-    """Som `es_observed`, men for celler nær ett bestemt refleksjonspunkt."""
-    best = 0
-    for c in cells:
-        if c["mhz"] < f - 0.5:
-            continue
-        tc = datetime.fromisoformat(c["time"].replace("Z", "+00:00"))
-        age = (t - tc).total_seconds() / 3600
-        r = 2 if age <= ES_HOLD_H[0] else 1 if age <= ES_HOLD_H[1] else 0
-        if r > best and distance_km(pt[0], pt[1], c["lat"], c["lon"]) <= ES_RADIUS_KM:
-            best = r
-    return best
-
-
 # ---------- Hvor sikker prognosen er ----------
 
 # Hver rating får en sannsynlighetsfordeling over hva det faktisk blir (stengt,
@@ -1705,9 +1771,9 @@ CONF_STORM_FACTOR = 0.75
 # (vektet) gir full vekt. Vekten klinger av som WSPR-justeringen (WSPR_TAU_H).
 CONF_SPOT_HIT = 0.8
 CONF_SPOT_FULL_ST = 4.0
-# Sporadisk E kommer og går på minutter: åpningen er alltid usikker.
-CONF_ES_CLOSED = 0.55
-CONF_ES_HIT = 0.35
+# Sporadisk E: sjansen for at båndet går er "es_p" (se `es_prob`); av den er så mye
+# på akkurat den ratingen modellen gir, og resten på nabotrinnene.
+CONF_ES_HIT = 0.7
 
 
 def _peaked(center: int, hit: float) -> list[float]:
@@ -1763,8 +1829,8 @@ def apply_confidence(hours: list[dict], calibration: dict | None = None, obs: di
     Fordelingen kommer fra historikken i `calibration["conf"]` (eller startverdiene).
     `obs` er spottene rundt stedet nå (`wspr_nowcast`, og for målet `target_spots` under
     nøkkelen "target") fra `obs_time`: der de sier noe om et bånd, trekkes fordelingen
-    mot det de viser, mest de første timene. Bånd med
-    sporadisk E er alltid usikre. `target_class` er avstandsklassen for målet (fra
+    mot det de viser, mest de første timene. For 17–6 m er sjansen for sporadisk E
+    ("es_p") med: bånd som bare går via Es, går med den sannsynligheten. `target_class` er avstandsklassen for målet (fra
     `target_path`), som bestemmer hvilken historikk paths["target"] bruker.
     Kjøres til slutt, etter `apply_wspr`.
     """
@@ -1782,14 +1848,19 @@ def apply_confidence(hours: list[dict], calibration: dict | None = None, obs: di
             for b in BANDS:
                 c = pd["bands"][b.name]
                 r = c["rating"]
-                if c["es"] and r > 0:
-                    d = [CONF_ES_CLOSED] + [0.0] * 3
-                    d[r] = CONF_ES_HIT
+                pes = c["es_p"] / 100 if c.get("es_p") is not None else None
+                if c["es"] and r > 0 and pes is not None:
+                    d = [1 - pes] + [0.0] * 3
+                    d[r] = pes * CONF_ES_HIT
                     rest = [k for k in (r - 1, r + 1) if 1 <= k <= 3]
                     for k in rest:
-                        d[k] = (1 - CONF_ES_CLOSED - CONF_ES_HIT) / len(rest)
+                        d[k] = pes * (1 - CONF_ES_HIT) / len(rest)
                 else:
                     d = confidence_dist(calibration, cls, b.name, ahead, h["kp"], r)
+                    if r == 0 and pes:
+                        # Stengt for F2, men Es kan åpne det.
+                        d[1] += d[0] * pes
+                        d[0] *= 1 - pes
                 o = (po or {}).get(b.name)
                 if o and obs_time is not None and (o["obs"] is not None or o.get("open")):
                     age = max(0.0, (t - obs_time).total_seconds() / 3600)
