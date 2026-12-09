@@ -92,6 +92,12 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
   </section>
 
   <section class="panel">
+    <h2>Per strekning, siste 14 døgn</h2>
+    <div class="scroll" id="distTable"></div>
+    <p class="muted">WSPR-grupper delt etter avstand, sammenlignet med VOACAP for akkurat den avstanden. Kolonnene viser snitt SNR-avvik (absolutt) uten kalibrering, med bare korreksjonen for avstandsklassen, og med tillegget for strekningen som brukes i prognosen mot et mål (<a href="modell.html#kalibrering">slik regnes det</a>). Tallene er for data kalibreringen er regnet fra, så de viser hvor mye oppdelingen forklarer, ikke en test på nye data.</p>
+  </section>
+
+  <section class="panel">
     <h2>Etter hvor langt fram, siste 14 døgn</h2>
     <div class="scroll" id="leadTable"></div>
     <p class="muted">Prognosen lagres 0–24 timer før og gjøres opp mot WSPR når timen kommer. En sender som er hørt godt på båndet, men ikke på Europa- eller DX-avstand, teller som stengt der. «Går når varslet åpent» er andelen der båndet faktisk gikk når prognosen sa svakt eller bedre. Det er dette sannsynlighetene i tabellen bygger på (<a href="modell.html#sikkerhet">slik regnes det</a>).</p>
@@ -250,6 +256,14 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
       return "<tr><td>" + (l.lead_h ? l.lead_h + " t" : "Nå") + "</td><td>" + l.outcomes.toLocaleString("nb-NO") + "</td><td>" + pct(l.hit) + "</td><td>" + pct(l.within1) +
         "</td><td>" + pct(l.open_when_forecast_open) + "</td></tr>";
     }).join("");
+    var CLS = { eu: "Europa", dx: "DX" };
+    var drows = (a.by_distance || []).filter(function (d) { return d.groups; }).map(function (d) {
+      return "<tr><td>" + d.km[0].toLocaleString("nb-NO") + "–" + d.km[1].toLocaleString("nb-NO") + " km (" + esc(CLS[d.path] || d.path) + ")</td><td>" +
+        d.groups.toLocaleString("nb-NO") + "</td><td>" + db(d.mae_raw) + "</td><td>" + db(d.mae_class) + "</td><td>" + db(d.mae_dist) +
+        "</td><td>" + db(d.err_class, true) + "</td><td>" + db(d.err_dist, true) + "</td></tr>";
+    }).join("");
+    $("distTable").innerHTML = drows ? "<table><thead><tr><th>Avstand</th><th>Grupper</th><th>Avvik alene</th><th>Med klassens korreksjon</th><th>Med strekningen</th><th>Snitt, klassen</th><th>Snitt, strekningen</th></tr></thead><tbody>" + drows + "</tbody></table>"
+      : '<p class="muted">Ingen data ennå.</p>';
     $("leadTable").innerHTML = lrows ? "<table><thead><tr><th>Fram</th><th>Utfall</th><th>Treff</th><th>±1</th><th>Går når varslet åpent</th></tr></thead><tbody>" + lrows + "</tbody></table>"
       : '<p class="muted">Ingen data ennå.</p>';
     $("srcTable").innerHTML = srows ? "<table><thead><tr><th>Kilde</th><th>Grupper</th><th>Spotter</th><th>Treff alene</th><th>Treff kalibrert</th><th>±1 kalibrert</th><th>Grupper med SNR</th><th>SNR-avvik kalibrert</th></tr></thead><tbody>" + srows + "</tbody></table>"
