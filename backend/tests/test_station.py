@@ -141,7 +141,8 @@ process.stdout.write(JSON.stringify(out));
     py = model.apply_wspr(py, wn, WSPR_TIME)
     assert js["wn"] == json.loads(json.dumps(wn))
     for got, want in ((js["simple"], simple), (js["fc"], py)):
-        for a, b in zip(want, got, strict=True):
+        assert len(want) == len(got)
+        for a, b in zip(want, got):
             for pid in a["paths"]:
                 assert a["paths"][pid]["bands"] == b["paths"][pid]["bands"], (a["time"], pid)
                 assert abs(a["paths"][pid]["luf"] - b["paths"][pid]["luf"]) < 0.02

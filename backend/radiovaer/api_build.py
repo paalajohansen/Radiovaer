@@ -24,6 +24,7 @@ from __future__ import annotations
 import inspect
 import json
 import math
+import multiprocessing
 import os
 import sys
 import unicodedata
@@ -254,33 +255,60 @@ def spaceweather_doc(inp: Inputs) -> dict:
 
 
 def _write(path: Path, data) -> None:
+    """Skriver via en midlertidig fil og bytter den inn, så en leser aldri ser en halvskrevet fil
+    (timesjobben på serveren skriver rett inn i mappen nettsiden serverer)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+# Dataene og målmappen for arbeiderprosessene (arves ved fork, så de leses bare én gang).
+_INP: Inputs | None = None
+_OUT: Path | None = None
+
+
+def _job(job: tuple) -> int:
+    kind, name, lat, lon = job
+    if kind == "grid":
+        place = {"type": "grid", "lat": lat, "lon": lon, "locator": locator(lat, lon)[:4]}
+        _write(_OUT / "forecast" / f"{grid_key(lat, lon)}.json", forecast_doc(_INP, lat, lon, place))
+    else:
+        place = {"type": "place", "id": slug(name), "name": name, "lat": lat, "lon": lon, "locator": locator(lat, lon)}
+        _write(_OUT / "places" / f"{slug(name)}.json", forecast_doc(_INP, lat, lon, place))
+    return 1
+
+
+def default_jobs() -> int:
+    """Antall prosesser: RADIOVAER_JOBS, ellers antall kjerner, høyst 8 (serveren deles med andre sider)."""
+    env = os.environ.get("RADIOVAER_JOBS", "").strip()
+    if env.isdigit() and int(env) > 0:
+        return int(env)
+    return max(1, min(8, os.cpu_count() or 1))
 
 
 def build(data_dir: Path, out: Path, now: datetime | None = None,
-          lats: list[int] = GRID_LATS, lons: list[int] = GRID_LONS) -> int:
+          lats: list[int] = GRID_LATS, lons: list[int] = GRID_LONS, jobs: int = 1) -> int:
+    global _INP, _OUT
     inp = Inputs(data_dir, now or datetime.now(timezone.utc))
     _write(out / "index.json", index_doc(inp))
     _write(out / "spaceweather.json", spaceweather_doc(inp))
-    n = 0
-    for lat in lats:
-        for lon in lons:
-            place = {"type": "grid", "lat": lat, "lon": lon, "locator": locator(lat, lon)[:4]}
-            _write(out / "forecast" / f"{grid_key(lat, lon)}.json", forecast_doc(inp, lat, lon, place))
-            n += 1
-    for name, lat, lon in PLACES:
-        place = {"type": "place", "id": slug(name), "name": name, "lat": lat, "lon": lon, "locator": locator(lat, lon)}
-        _write(out / "places" / f"{slug(name)}.json", forecast_doc(inp, lat, lon, place))
-        n += 1
-    return n
+    work = [("grid", None, lat, lon) for lat in lats for lon in lons] + [("place", n, la, lo) for n, la, lo in PLACES]
+    _INP, _OUT = inp, out
+    try:
+        if jobs > 1 and "fork" in multiprocessing.get_all_start_methods():
+            with multiprocessing.get_context("fork").Pool(jobs) as pool:
+                return sum(pool.imap_unordered(_job, work, chunksize=8))
+        return sum(_job(j) for j in work)
+    finally:
+        _INP = _OUT = None
 
 
 def main(argv: list[str]) -> int:
     if len(argv) != 3:
         print("Bruk: python -m radiovaer.api_build <datamappe> <api-mappe>", file=sys.stderr)
         return 2
-    n = build(Path(argv[1]), Path(argv[2]))
+    n = build(Path(argv[1]), Path(argv[2]), jobs=default_jobs())
     print(f"Skrev lese-API: {n} prognoser i {argv[2]}")
     return 0
 

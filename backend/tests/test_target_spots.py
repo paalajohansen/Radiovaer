@@ -142,7 +142,8 @@ def python(job):
 
 def _compare(py, other, name):
     assert other["obs"] == json.loads(json.dumps(py["obs"])), name
-    for a, b in zip(py["hours"], other["hours"], strict=True):
+    assert len(py["hours"]) == len(other["hours"])
+    for a, b in zip(py["hours"], other["hours"]):
         assert a["paths"]["target"]["bands"] == b["paths"]["target"]["bands"], (name, a["time"])
 
 

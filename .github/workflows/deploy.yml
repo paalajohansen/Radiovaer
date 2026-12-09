@@ -1,6 +1,8 @@
 name: deploy
 # Publiserer den statiske siden til egen server, når main endres og hver time
-# (for ferske romværdata). Krever DEPLOY_HOST, DEPLOY_USER og DEPLOY_DIR, lagt inn
+# (for ferske romværdata). Med repo-variabelen DATA_ON_SERVER=true henter serveren dataene selv
+# (timesjobben i server/timesjobb.sh og backend/radiovaer/serverjobb.py), og da legger denne
+# bare ut koden, uten å røre data/ eller lese-API-filene. VOACAP-tabellene lages da av voacap.yml. Krever DEPLOY_HOST, DEPLOY_USER og DEPLOY_DIR, lagt inn
 # enten som repo-variabler eller som secrets.
 # DEPLOY_METHOD velger opplasting: "ftp" (standard, hemmelighet DEPLOY_PASSWORD)
 # eller "ssh" (hemmelighet DEPLOY_SSH_KEY). Uten DEPLOY_HOST hoppes publiseringen over.
@@ -17,6 +19,8 @@ concurrency:
 
 jobs:
   deploy:
+    # Når serveren henter dataene selv, trengs ingen kjøring hver time.
+    if: github.event_name != 'schedule' || vars.DATA_ON_SERVER != 'true'
     runs-on: ubuntu-latest
     env:
       HOST: ${{ secrets.DEPLOY_HOST || vars.DEPLOY_HOST }}
@@ -25,6 +29,7 @@ jobs:
       METHOD: ${{ secrets.DEPLOY_METHOD || vars.DEPLOY_METHOD || 'ftp' }}
       # Offentlig adresse; WSPR-sjekken og ionosondene henter forrige historikk herfra.
       SITE_URL: ${{ vars.SITE_URL || 'https://lb7pj.no/radiovaer' }}
+      DATA_ON_SERVER: ${{ vars.DATA_ON_SERVER == 'true' }}
     steps:
       - name: Sjekk oppsettet
         id: config
@@ -35,6 +40,12 @@ jobs:
             exit 0
           fi
           echo "enabled=true" >> "$GITHUB_OUTPUT"
+          if [ "$DATA_ON_SERVER" = "true" ]; then
+            echo "Serveren henter dataene selv (DATA_ON_SERVER), så bare koden legges ut."
+            echo "data=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "data=true" >> "$GITHUB_OUTPUT"
+          fi
           # Opplastingen sletter filer i målmappen, og skal bare kunne rydde i Radiovær sin egen undermappe.
           case "$DIR" in
             *radiovaer|*radiovaer/) ;;
@@ -53,7 +64,7 @@ jobs:
       # sende videre til et annet vertsnavn over HTTP). Med SSH, eller hvis dette feiler,
       # brukes SITE_URL.
       - name: Hent forrige historikk
-        if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ftp'
+        if: steps.config.outputs.data == 'true' && env.METHOD == 'ftp'
         continue-on-error: true
         env:
           LFTP_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
@@ -73,8 +84,10 @@ jobs:
 
       # Ionosondenes døgnprofil trenger målingene fra de siste døgnene: forrige historikk
       # fylles på med det som er kommet siden (se backend/radiovaer/ionosondes.py).
+      # Uten dette steget (DATA_ON_SERVER) hoppes alle datastegene under over, og opplastingen
+      # lar data/ og lese-API-filene på serveren være i fred.
       - name: Hent romvær fra NOAA
-        if: steps.config.outputs.enabled == 'true'
+        if: steps.config.outputs.data == 'true'
         id: data
         continue-on-error: true
         working-directory: backend
@@ -203,6 +216,17 @@ jobs:
           if [ -z "$REPORT_TOKEN" ]; then echo "Ingen RADIOVAER_REPORT_TOKEN; skrive-API-et for ringqso er av."; exit 0; fi
           php -r 'file_put_contents("frontend/api/v1/lib/report_token.php", "<?php\n// Skrevet av publiseringen fra GitHub-secret RADIOVAER_REPORT_TOKEN. Ikke rediger her.\nreturn " . var_export(getenv("REPORT_TOKEN"), true) . ";\n");'
           echo "Nøkkel for ringqso-rapporter skrevet."
+
+      # Timesjobben på serveren: Python-koden og skriptet cron kjører (server/timesjobb.sh).
+      # _jobb/ er stengt for nettlesere med .htaccess, som api/v1/lib/.
+      - name: Legg timesjobben for serveren i _jobb/
+        if: steps.config.outputs.enabled == 'true'
+        run: |
+          mkdir -p frontend/_jobb
+          cp -r backend/radiovaer frontend/_jobb/
+          find frontend/_jobb -name __pycache__ -prune -exec rm -rf {} +
+          cp server/timesjobb.sh frontend/_jobb/
+          echo "Require all denied" > frontend/_jobb/.htaccess
 
       - name: Last opp med FTP
         if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ftp'

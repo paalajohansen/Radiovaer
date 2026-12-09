@@ -136,3 +136,16 @@ def test_ovation_and_absorb_reach_the_api(tmp_path):
     assert "aurora" in ab["cause"] and len(ab["k"]) == 8
     # Uten varsel: feltet er null, og prognosen bruker Kp-ovalen.
     assert read(build(tmp_path / "uten") / "index.json") and read(tmp_path / "uten" / "api" / "places" / "oslo.json")["model"]["ovation"] is None
+
+
+def test_parallel_build_writes_the_same_files(tmp_path):
+    """Med flere prosesser (som på serveren) blir filene de samme som med én."""
+    d = data_dir(tmp_path)
+    one, many = tmp_path / "en", tmp_path / "flere"
+    n1 = api_build.build(d, one, now=NOW, lats=[55, 60], lons=[0, 10])
+    n2 = api_build.build(d, many, now=NOW, lats=[55, 60], lons=[0, 10], jobs=3)
+    assert n1 == n2 == 4 + len(api_build.PLACES)
+    files = sorted(p.relative_to(one) for p in one.rglob("*.json"))
+    assert files == sorted(p.relative_to(many) for p in many.rglob("*.json"))
+    assert all((one / f).read_bytes() == (many / f).read_bytes() for f in files)
+    assert not list(many.rglob("*.tmp"))
