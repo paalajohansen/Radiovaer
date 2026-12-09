@@ -84,6 +84,10 @@ button { padding: 10px 16px; border-radius: 8px; border: 1px solid var(--ink); b
 .target input { width: 15em; }
 .target .tclear { background: transparent; color: var(--ink); border: 1px solid var(--line); font-weight: 400; }
 .target .tinfo { flex-basis: 100%; margin: 0; }
+.station { border-top: 1px solid var(--line); padding-top: 10px; }
+.station .st-title { flex-basis: 100%; margin: 0; font-family: var(--f-display); font-size: 1.2rem; font-weight: 600; }
+.station input { width: 7em; }
+.station [hidden] { display: none; }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 0 10px; display: grid; gap: 10px; min-width: 0; }
 .panel-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; padding-inline: 14px; align-items: center; }
 .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.8rem; color: var(--muted); }
@@ -205,6 +209,37 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
     <button type="button" class="tclear" id="targetClear" hidden>Fjern mål</button>
     <p class="src tinfo" id="targetInfo"></p>
   </form>
+  <form class="target station" id="stationForm" autocomplete="off" aria-label="Din stasjon">
+    <p class="st-title">Din stasjon</p>
+    <label>Modus
+      <select id="stMode">
+        <option value="">Standard (blandet)</option>
+        <option value="ft8">FT8 og andre digitale</option>
+        <option value="cw">CW</option>
+        <option value="ssb">SSB</option>
+      </select>
+    </label>
+    <label>Effekt (W)
+      <input type="number" id="stPower" min="0.1" max="1500" step="any" inputmode="decimal" placeholder="100">
+    </label>
+    <label>Antenne
+      <select id="stAnt">
+        <option value="">Dipol eller endefødet (2 dBi)</option>
+        <option value="-10">Innendørs, balkong eller mobil (−10 dBi)</option>
+        <option value="-4">Forkortet vertikal uten gode radialer (−4 dBi)</option>
+        <option value="0">Vertikal med radialer (0 dBi)</option>
+        <option value="5">Hexbeam eller 2-elements yagi (5 dBi)</option>
+        <option value="7">3-elements yagi (7 dBi)</option>
+        <option value="10">Stor yagi, 5 elementer eller mer (10 dBi)</option>
+        <option value="custom">Egen gevinst …</option>
+      </select>
+    </label>
+    <label id="stGainWrap" hidden>Gevinst (dBi)
+      <input type="number" id="stGain" min="-20" max="20" step="0.5" inputmode="decimal">
+    </label>
+    <button type="button" class="tclear" id="stReset" hidden>Tilbake til standard</button>
+    <p class="src tinfo" id="stInfo"></p>
+  </form>
 
   <div class="tabs" role="tablist" id="tabs"></div>
 
@@ -269,7 +304,7 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
 
   <section class="notes">
     <h2>Om prognosen</h2>
-    <p>Prognosen bygger på VOACAP for en tenkt stasjon med 100 W SSB og enkel antenne, og justeres time for time etter romvær fra NOAA, målinger fra ionosonder og faktiske spotter fra siste time (WSPR, PSKReporter, Reverse Beacon Network og DX-cluster). <a href="modell.html">Les hvordan modellen virker</a>, med datakilder og forklaring av hvert ledd.</p>
+    <p>Prognosen bygger på VOACAP for en tenkt stasjon med 100 W og enkel antenne (eller din egen stasjon, hvis du har lagt den inn over), og justeres time for time etter romvær fra NOAA, målinger fra ionosonder og faktiske spotter fra siste time (WSPR, PSKReporter, Reverse Beacon Network og DX-cluster). <a href="modell.html">Les hvordan modellen virker</a>, med datakilder og forklaring av hvert ledd.</p>
   </section>
 
   <footer class="notes">

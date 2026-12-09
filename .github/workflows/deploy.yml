@@ -68,6 +68,7 @@ jobs:
             open --env-password -u \"$LOGIN\" -p $FTP_PORT \"$HOST\"
             get \"$DIR/data/validation.json\" -o \"$RUNNER_TEMP/validation.json\"
             get \"$DIR/data/ionosonde_history.json\" -o \"$RUNNER_TEMP/ionosonde_history.json\"
+            get \"$DIR/data/calib/stations.json\" -o \"$RUNNER_TEMP/stations.json\"
           "
 
       # Ionosondenes døgnprofil trenger målingene fra de siste døgnene: forrige historikk
@@ -81,6 +82,10 @@ jobs:
           pip install -q -r requirements.txt
           PREV="$SITE_URL/data/ionosonde_history.json"
           if [ -s "$RUNNER_TEMP/ionosonde_history.json" ]; then PREV="$RUNNER_TEMP/ionosonde_history.json"; fi
+          # Stasjonsnivåene serveren har lært (api/v1/lib/stations.php), så RBN-spottene normaliseres.
+          mkdir -p ../frontend/data/calib
+          if [ -s "$RUNNER_TEMP/stations.json" ]; then cp "$RUNNER_TEMP/stations.json" ../frontend/data/calib/stations.json
+          else curl -fsSL "$SITE_URL/data/calib/stations.json" -o ../frontend/data/calib/stations.json || rm -f ../frontend/data/calib/stations.json; fi
           python -m radiovaer.static_build ../frontend/data "$PREV"
 
       # VOACAP-tabellene avhenger bare av måned og solflekktall (rundet til nærmeste 5),

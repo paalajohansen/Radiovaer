@@ -24,16 +24,23 @@ har hørt hverandre, til prognosen mot et valgt mål.
 
     data/spots.json  ←  fetch_spots()
 
+Når hver stasjons typiske nivå er kjent (data/calib/stations.json, lært på
+serveren av frontend/api/v1/lib/stations.php), trekkes senderens og mottakerens
+nivå fra SNR før cellene bygges, og cellen får `nrm`: antall rapporter der minst
+én av stasjonene var kjent.
+
 Serveren (frontend/api/v1/lib/spots.php) gjør det samme live for stedet som
 spørres om, med PSKReporter for lokatorruten stedet ligger i.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
 
@@ -95,17 +102,56 @@ def _r(x: float, nd: int) -> float:
     return math.copysign(math.floor(abs(x) * f + 0.5), x) / f
 
 
-def build_cells(reports: list[tuple], src: str) -> list[dict]:
-    """Celler som i wsprnow.cells, fra rapporter (bånd, lat1, lon1, kall1, lat2, lon2, kall2, dB-Hz eller None)."""
+def load_stations(path: Path | str) -> dict | None:
+    """Stasjonsnivåene fra stations.json (feltet "sources"), eller None."""
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return d.get("sources") if isinstance(d, dict) and isinstance(d.get("sources"), dict) else None
+
+
+def station_offset(stations: dict | None, src: str, role: str, call: str, band: str) -> float | None:
+    """Nivået til en stasjon (rolle "t" sender, "r" mottaker) på et bånd, eller None når den ikke er kjent."""
+    e = ((stations or {}).get(src) or {}).get(role, {}).get(call.strip().upper()[:16])
+    if not isinstance(e, dict):
+        return None
+    return float(e.get(band, e["*"]))
+
+
+def normalize(stations: dict | None, src: str, band: str, tx: str, rx: str, snr: float) -> tuple[float, bool]:
+    """SNR med senderens og mottakerens kjente nivå trukket fra, og om minst én av dem var kjent."""
+    ot = station_offset(stations, src, "t", tx, band)
+    orx = station_offset(stations, src, "r", rx, band)
+    return _r(snr - (ot or 0.0) - (orx or 0.0), 1), ot is not None or orx is not None
+
+
+def normalize_reports(reports: list[tuple], src: str, stations: dict | None) -> list[tuple]:
+    """Rapportene med normalisert SNR (som i build_cells), til build_links."""
+    if stations is None:
+        return reports
+    return [(*r[:7], None if r[7] is None else normalize(stations, src, r[0], r[3], r[6], float(r[7]))[0])
+            for r in reports]
+
+
+def build_cells(reports: list[tuple], src: str, stations: dict | None = None) -> list[dict]:
+    """Celler som i wsprnow.cells, fra rapporter (bånd, lat1, lon1, kall1, lat2, lon2, kall2, dB-Hz eller None).
+
+    Med `stations` (stations.json) normaliseres SNR, og cellen får "nrm".
+    """
     acc: dict[tuple, dict] = {}
     for band, la1, lo1, k1, la2, lo2, k2, snr in reports:
         p = path_of(distance_km(la1, lo1, la2, lo2))
+        known = False
+        if stations is not None and snr is not None:
+            snr, known = normalize(stations, src, band, k1, k2, float(snr))
         for la, lo, k in ((la1, lo1, k1), (la2, lo2, k2)):
             key = (band, math.floor(la / CELL_DEG[0]), math.floor(lo / CELL_DEG[1]))
-            c = acc.setdefault(key, {"band": band, "lat": 0.0, "lon": 0.0, "n": 0, "act": set(), "p": {}})
+            c = acc.setdefault(key, {"band": band, "lat": 0.0, "lon": 0.0, "n": 0, "nrm": 0, "act": set(), "p": {}})
             c["lat"] += la
             c["lon"] += lo
             c["n"] += 1
+            c["nrm"] += known
             c["act"].add(k)
             if p:
                 q = c["p"].setdefault(p, {"st": set(), "snr": []})
@@ -119,6 +165,8 @@ def build_cells(reports: list[tuple], src: str) -> list[dict]:
         for p, q in c["p"].items():
             s = sorted(q["snr"])
             cell[p] = [len(q["st"]), float(s[len(s) // 2]) if s else None]
+        if stations is not None:
+            cell["nrm"] = c["nrm"]
         out.append(cell)
     return sorted(out, key=lambda c: (c["band"], -c["act"], c["lat"], c["lon"]))
 
@@ -220,15 +268,15 @@ def dxc_reports(data: dict, since: datetime, until: datetime | None = None) -> l
     return out
 
 
-def fetch_rbn(client: httpx.Client, now: datetime) -> dict:
+def fetch_rbn(client: httpx.Client, now: datetime, stations: dict | None = None) -> dict:
     r = client.get(RBN_URL, params={"maxAge": RBN_WINDOW_S, "modes": "CW", "include": "locations"})
     r.raise_for_status()
     reps = rbn_reports(r.json())
-    return {"time": _iso(now), "window_min": RBN_WINDOW_S // 60, "cells": build_cells(reps, "rbn"),
-            "links": build_links(reps, "rbn")}
+    return {"time": _iso(now), "window_min": RBN_WINDOW_S // 60, "cells": build_cells(reps, "rbn", stations),
+            "links": build_links(normalize_reports(reps, "rbn", stations), "rbn")}
 
 
-def fetch_dxc(client: httpx.Client, now: datetime) -> dict:
+def fetch_dxc(client: httpx.Client, now: datetime, stations: dict | None = None) -> dict:
     r = client.get(DXC_URL, params={"limit": 200, "include": "locations"})
     r.raise_for_status()
     since = datetime.fromtimestamp(now.timestamp() - DXC_WINDOW_S, timezone.utc)
@@ -241,19 +289,26 @@ def _iso(t: datetime) -> str:
     return t.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def fetch_spots(client: httpx.Client | None = None, now: datetime | None = None) -> dict:
-    """RBN og DX-cluster for hele verden (PSKReporter hentes bare live per lokatorrute på serveren)."""
+def fetch_spots(client: httpx.Client | None = None, now: datetime | None = None,
+                stations: dict | None = None) -> dict:
+    """RBN og DX-cluster for hele verden (PSKReporter hentes bare live per lokatorrute på serveren).
+
+    `stations` er stasjonsnivåene fra stations.json (se load_stations), som normaliserer RBN.
+    """
     client = client or httpx.Client(timeout=60, headers={"User-Agent": UA})
     now = now or datetime.now(timezone.utc)
     sources, cells, links = {}, [], []
     for name, fetch in (("rbn", fetch_rbn), ("dxc", fetch_dxc)):
         try:
-            d = fetch(client, now)
+            d = fetch(client, now, stations)
         except Exception as e:  # noqa: BLE001 - de andre kildene kan fortsatt brukes
             print(f"Fikk ikke hentet {name}: {e}", file=sys.stderr)
             continue
         sources[name] = {"time": d["time"], "window_min": d["window_min"], "cells": len(d["cells"]),
                          "links": len(d["links"])}
+        nrm = sum(c.get("nrm", 0) for c in d["cells"])
+        if nrm:
+            sources[name]["normalized"] = nrm
         cells += d["cells"]
         links += d["links"]
     return {"time": _iso(now), "source": "Reverse Beacon Network og DX-cluster via HamQTH",

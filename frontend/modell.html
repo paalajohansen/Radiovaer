@@ -132,6 +132,7 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
       </tbody>
     </table></div>
     <p>Bånd over median-MUF åpner mindre enn halvparten av dagene og vises høyst som svake. Ruter som er justert etter WSPR-spotter, er merket ↑ eller ↓.</p>
+    <p>Grensene over gjelder standardstasjonen. Legger du inn din egen stasjon, følger grensene modusen du velger; se <a href="#stasjon">Din egen stasjon</a>.</p>
   </section>
 
   <section class="topic" id="halvtimer">
@@ -211,8 +212,8 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
     <h2>Flere spotkilder: PSKReporter, RBN og DX-cluster</h2>
     <p>WSPR er presist, men det er få WSPR-stasjoner, og på mange bånd og steder er det for få spotter til å si noe. Derfor brukes også tre andre kilder i den samme korreksjonen. Alle telles på samme måte som WSPR: hver spot hos både sender og mottaker, stasjoner inntil 500 km fra stedet, og avstandsklassene nær, Europa og DX.</p>
     <ul>
-      <li><b>PSKReporter</b> samler FT8-mottak fra tusenvis av stasjoner. Serveren henter de siste 15 minuttene for lokatorruten (4 tegn) stedet ligger i, høyst hvert tiende minutt per rute. FT8-SNR i 2500 Hz regnes om til dB-Hz som for WSPR, og effekten antas å være 100 W siden den ikke er kjent.</li>
-      <li><b>Reverse Beacon Network</b> er CW-skimmere som automatisk hører alle som kaller CQ på CW, med posisjon for både skimmer og hørt stasjon (via HamQTH.com). Skimmer-SNR er målt i smalere båndbredde, og de som kaller CQ på CW er ofte sterkere enn 100 W og enkel antenne, så SNR + 22 brukes som dB-Hz ved 100 W. Siste 15 minutter.</li>
+      <li><b>PSKReporter</b> samler FT8-mottak fra tusenvis av stasjoner. Serveren henter de siste 15 minuttene for lokatorruten (4 tegn) stedet ligger i, høyst hvert tiende minutt per rute. FT8-SNR i 2500 Hz regnes om til dB-Hz som for WSPR, og effekten antas å være 100 W siden den ikke er kjent. Stasjoner modellen har lært å kjenne, får sitt eget nivå trukket fra (se <a href="#stasjonsniva">stasjonenes nivå</a>).</li>
+      <li><b>Reverse Beacon Network</b> er CW-skimmere som automatisk hører alle som kaller CQ på CW, med posisjon for både skimmer og hørt stasjon (via HamQTH.com). Skimmer-SNR er målt i smalere båndbredde, og de som kaller CQ på CW er ofte sterkere enn 100 W og enkel antenne, så SNR + 22 brukes som dB-Hz ved 100 W. Siste 15 minutter. Også her trekkes kjente skimmeres og senderes eget nivå fra.</li>
       <li><b>DX-cluster</b> er spotter folk legger inn selv, også på SSB. De har ingen SNR, så de sier bare at båndet går, og hver stasjon teller halvt, siden folk helst melder det sjeldne. Siste time.</li>
     </ul>
     <p>SNR fra kildene som har det, slås sammen vektet etter antall stasjoner og avstand. Har bare DX-cluster sett et bånd, flyttes et stengt bånd til svakt, men et bånd som allerede går, beholdes. Stillhet teller fra alle kildene med aktivitet: er mange stasjoner aktive på et bånd rundt deg, men ingen er hørt på Europa- eller DX-avstand, vises den avstanden høyst som svak.</p>
@@ -258,6 +259,30 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
     </ul>
   </section>
 
+  <section class="topic" id="stasjon">
+    <h2>Din egen stasjon</h2>
+    <p>VOACAP-tabellene er regnet for en tenkt stasjon med 100 W og en antenne med 2 dBi (omtrent en dipol) i begge ender. Under «Din stasjon» på forsiden kan du legge inn modus, effekt og antenne. Valgene lagres bare i nettleseren din.</p>
+    <h3>Effekt og antenne</h3>
+    <p>Signal/støy flyttes med forskjellen fra standardstasjonen i dB. Effekten gir <code>10 · log10(W / 100)</code>, så 10 W er −10 dB og 5 W er −13 dB. Antennen gir gevinsten minus 2 dBi. Motstasjonen antas å være som standardstasjonen.</p>
+    <p>En forbindelse går begge veier, og den svakeste retningen avgjør. Når du sender, teller både effekten og antennen. Når du lytter, teller bare antennen, siden motstasjonen sender med sine 100 W. Prognosen bruker den svakeste av de to. Mer enn 100 W gjør derfor ingen forskjell på prognosen: motstasjonen hører deg bedre, men du hører ikke dem bedre. Mindre effekt trekker ned, og en bedre antenne hjelper begge veier.</p>
+    <p>Antennevalgene er typiske gevinster over en dipol i samme høyde (−10 dBi innendørs eller mobilt, 0 dBi for en vertikal med radialer, 5–10 dBi for beam). Gevinsten regnes lik på alle bånd og i alle retninger. En beam gir den bare i retningen den peker, så bruk den helst sammen med prognosen mot et mål.</p>
+    <h3>Modus</h3>
+    <p>Hver modus har sine egne grenser for svakt, godt og meget godt (signal/støy i dB-Hz, altså per hertz båndbredde):</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Modus</th><th>Svakt</th><th>Godt</th><th>Meget godt</th></tr></thead>
+      <tbody>
+        <tr><td>Standard (blandet)</td><td>15</td><td>30</td><td>45</td></tr>
+        <tr><td>FT8</td><td>13 (−21 dB i 2500 Hz, dekodes så vidt)</td><td>23 (−11 dB)</td><td>33 (−1 dB)</td></tr>
+        <tr><td>CW</td><td>22 (så vidt lesbart)</td><td>32</td><td>42</td></tr>
+        <tr><td>SSB</td><td>37 (3 dB i 2400 Hz, så vidt forståelig)</td><td>45 (11 dB)</td><td>53 (19 dB)</td></tr>
+      </tbody>
+    </table></div>
+    <p>Derfor kan et bånd være svakt på SSB og godt på FT8 samtidig. LUF, den laveste brukbare frekvensen, følger også grensen for svakt i modusen du har valgt. MUF endres ikke, for den avhenger bare av ionosfæren.</p>
+    <h3>Resten av modellen</h3>
+    <p>Kalibreringen mot spotter over tid regnes for standardstasjonen og legges til før stasjonsjusteringen. Spotter fra siste time regnes om til din stasjon før de flytter ratingen. Et bånd der spottene viser at det går, blir aldri stengt. Der VOACAP-tabellene mangler og den enkle modellen brukes, flyttes bånd som går ett trinn per 12 dB, høyst to trinn.</p>
+    <p>Lese-API-et tar de samme valgene som parametre (<code>mode</code>, <code>power</code> og <code>gain</code>); se <a href="api.html#stasjon">API-dokumentasjonen</a>.</p>
+  </section>
+
   <section class="topic" id="treffsikkerhet">
     <h2>Treffsikkerhet</h2>
     <p>Hver time sjekkes prognosen for timen før mot spotter fra <a href="https://wspr.live/">WSPR</a> (WSPRnet-data via wspr.live). Spottene grupperes etter senderens lokator, bånd og avstand, SNR regnes om til dB-Hz ved 100 W, og den målte ratingen sammenlignes med det modellen sa for samme sted og time.</p>
@@ -268,7 +293,7 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
   <section class="topic" id="kalibrering">
     <h2>Kalibrering over tid</h2>
     <p>Justeringen etter WSPR-spotter siste time retter bare opp her og nå. I tillegg lærer modellen av sine egne feil over tid. Hver time lagres prognosen og de faktiske spottene fra WSPR, PSK Reporter og Reverse Beacon Network for hver gruppe (senderens lokator, bånd og avstand) i en database på serveren. Én gang i døgnet regnes avviket mellom målt og ventet SNR ut, delt opp etter avstand, bånd, lokal soltid (8 blokker à 3 timer), geomagnetisk breddegrad (under 40°, 40–55° og over 55°) og Kp (under og over 4). Avviket legges til VOACAP-tabellenes SNR før ratingen, så et bånd som systematisk går bedre eller dårligere enn tabellene sier, får riktigere rating også i timer uten ferske spotter og lenger fram i prognosen.</p>
-    <p>De siste to ukene teller mest, så kalibreringen følger årstiden. En oppdeling med lite data trekkes mot det grovere nivået over seg (for eksempel hele døgnet for samme bånd), så noen få grupper ikke flytter noe. Korreksjonen endrer seg høyst 2 dB per døgn og blir aldri større enn 15 dB. Grupper der modellen venter et signal nær det WSPR kan høre (omtrent −28 dB i 2500 Hz, omregnet etter senderens effekt), brukes ikke, siden de svake signalene som ikke ble hørt, ellers ville mangle og trekke snittet opp. Bare WSPR oppgir sendereffekten, så bare WSPR-spotter brukes til selve SNR-korreksjonen. PSK Reporter og RBN gir langt flere spotter og teller med i treffsikkerheten, men SNR-en deres avhenger av ukjent effekt og antenne. DX-cluster har ingen SNR og er ikke med ennå. 160 m og 6 m ligger utenfor VOACAP og kalibreres ikke direkte.</p>
+    <p>De siste to ukene teller mest, så kalibreringen følger årstiden. En oppdeling med lite data trekkes mot det grovere nivået over seg (for eksempel hele døgnet for samme bånd), så noen få grupper ikke flytter noe. Korreksjonen endrer seg høyst 2 dB per døgn og blir aldri større enn 15 dB. Grupper der modellen venter et signal nær det WSPR kan høre (omtrent −28 dB i 2500 Hz, omregnet etter senderens effekt), brukes ikke, siden de svake signalene som ikke ble hørt, ellers ville mangle og trekke snittet opp. Bare WSPR oppgir sendereffekten. PSK Reporter og RBN gir langt flere spotter, men SNR-en deres avhenger av ukjent effekt og antenne, så de brukes i SNR-korreksjonen først når stasjonene i spotten har fått et lært nivå, og da med halv vekt (se <a href="#stasjonsniva">under</a>). DX-cluster har ingen SNR og er ikke med ennå. 160 m og 6 m ligger utenfor VOACAP og kalibreres ikke direkte.</p>
     <p>Kalibreringen gjelder for siden, for prognosen på serveren og for lese-API-et. Hvor godt modellen treffer med og uten den, vises på <a href="treffsikkerhet.html">treffsikkerhetssiden</a>.</p>
   </section>
 
@@ -279,6 +304,14 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
     <p>Historikken er ny. Til den har nok data, brukes startverdier som er anslag: 50–70 % treff nå, fallende til 40–60 % et døgn fram, og lavere ved Kp 4 og høyere. Stengt og meget godt treffer oftere enn svakt og godt, fordi ytterpunktene har bare én nabo å bomme til. Bånd og avstander med lite data trekkes mot snittet for avstanden og videre mot startverdiene, så tabellen blir gradvis bedre uten store hopp.</p>
     <p>To ting justeres i tillegg her og nå. Spotter nær deg siste time trekker sannsynligheten mot det de viser: 80 % for ratingen spottene gir når fire eller flere stasjoner er hørt, og vekten klinger av med samme tidskonstant som justeringen etter spotter (2 timer). Bånd der ratingen skyldes sporadisk E, får alltid lav sikkerhet (35 % for ratingen og 45 % for at båndet går), siden Es kommer og går på minutter.</p>
     <p>Begrensninger: WSPR-sendere bruker noen få watt, og målingene regnes om til 100 W. Når et bånd er helt stengt for alle, blir ingen sender hørt, så slike timer kommer ikke med i tellingen. Prognosene som lagres, har ikke justeringen etter spotter, så de første timene på siden er trolig litt sikrere enn tabellen sier. Hvor ofte prognosen treffer etter ledetid, står på <a href="treffsikkerhet.html">treffsikkerhetssiden</a>.</p>
+  </section>
+
+  <section class="topic" id="stasjonsniva">
+    <h2>Stasjonenes nivå: PSKReporter og RBN i SNR-korreksjonen</h2>
+    <p>En FT8-spot fra PSKReporter eller en CW-spot fra RBN sier hvor sterkt én mottaker hørte én sender, men ikke med hvilken effekt og antenne. Noen sender med 5 W og en trådantenne, andre med 1 kW og en yagi, og noen mottakere bor stille på landet mens andre har mye støy i byen. Forskjellen er ofte 10–20 dB, mer enn feilen modellen prøver å rette. Derfor lærer serveren hver stasjons typiske nivå.</p>
+    <p>Hver time sammenlignes hver spot med det modellen venter for en gjennomsnittsstasjon samme sted, bånd og avstand (VOACAP-SNR pluss kalibreringen fra WSPR, der effekten er kjent). Avviket er senderens nivå + mottakerens nivå + forholdene akkurat den timen. Over mange timer og mange motstasjoner jevner forholdene seg ut, og stasjonens eget nivå står igjen. Det læres per kilde, rolle (sender eller mottaker), kallesignal og bånd. Når en spot brukes til å lære senderen, trekkes mottakerens kjente nivå fra først, og omvendt. De siste tre ukene teller mest. Med få spotter trekkes nivået mot 0, og et bånd med få spotter mot stasjonens snitt over alle bånd. Spotter der modellen venter et signal nær det kilden kan høre (omtrent −21 dB på FT8 og 3 dB på CW-skimmere, justert for stasjonene), brukes ikke, siden svake signaler som ikke ble hørt, ellers ville mangle.</p>
+    <p>Når både sender og mottaker har nok historikk (omtrent seks motstasjon-timer), regnes spotten om til <b>normalisert SNR</b>: målt SNR minus senderens og mottakerens nivå. Det svarer til en WSPR-spot omregnet til 100 W, og brukes i kalibreringen over tid med halv vekt. Halv vekt fordi stasjonsnivåene selv er lært mot modellen: et avvik som rammer alle timer likt, blir en del av stasjonenes nivå og kan bare WSPR avsløre. Det PSKReporter og RBN tilfører, er forskjellene mellom timer: tid på døgnet, Kp og breddegrad, der WSPR ofte har for få spotter.</p>
+    <p>De samme nivåene brukes i korreksjonen etter spotter siste time: SNR fra en kjent stasjon får nivået sitt trukket fra før den slås sammen med de andre. Ukjente stasjoner brukes som før. Nivåene ligger i <a href="api.html#stasjoner"><code>stations.json</code></a>.</p>
   </section>
 
   <footer class="muted">

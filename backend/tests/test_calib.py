@@ -246,3 +246,101 @@ def test_maybe_run_once_per_hour_with_php_config(tmp_path, monkeypatch):
     assert run(str(cfg), now=int(NOW.timestamp()) + 900)["msg"] is None  # samme time: ikke igjen
     nxt = run(str(cfg), now=int(NOW.timestamp()) + 3600)
     assert nxt["msg"] is not None and "logget 0 timer" in nxt["msg"]  # ny time (kilden har ikke mer)
+
+
+# ---------- Stasjonsnivåer (lib/stations.php) ----------
+
+TX = {"LA1AA": 8.0, "SM2BB": -6.0, "OH3CC": 0.0, "DL4DD": 12.0, "G5EE": -10.0}
+RX = {"LA9RX": 4.0, "SM8RX": -8.0, "OZ7RX": 0.0, "PA6RX": 6.0}
+
+
+def _learn_hours(n_hours, swing=4.0, start=None, noise_seed=1):
+    """Grupper der hvert par hører hverandre med sender + mottaker + forholdene (±swing annenhver time)."""
+    import random
+    rnd = random.Random(noise_seed)
+    start = start or int(NOW.timestamp()) - n_hours * 3600
+    hours = []
+    for h in range(n_hours):
+        cond = swing if h % 2 else -swing
+        pairs = [[tx, rx, round(40.0 + cond + ot + orx + rnd.gauss(0, 1.5), 1)]
+                 for tx, ot in TX.items() for rx, orx in RX.items()]
+        g = {"band": "20m", "loc": "JO59", "path": "eu", "snr_model": 40.0, "snr_off": 0.0, "pairs": pairs}
+        hours.append([start + h * 3600, [g]])
+    return hours
+
+
+def test_stations_learn_levels_and_normalizes():
+    out = php({"mode": "learn", "src": "pskr", "now": int(NOW.timestamp()), "hours": _learn_hours(120)})
+    lv = out["levels"]
+    # Hver kombinasjon sender + mottaker læres (delingen mellom dem er vilkårlig, summen ikke).
+    for tx, ot in TX.items():
+        for rx, orx in RX.items():
+            s = lv["t"][tx]["20m"] + lv["r"][rx]["20m"]
+            assert abs(s - (ot + orx)) < 1.5, (tx, rx, s)
+    assert lv["t"]["LA1AA"]["w"] > 6
+    # Den første timen er ingen stasjon kjent; til slutt er spottene normalisert, og det som står
+    # igjen er forholdene den timen (±4 dB rundt modellen).
+    first, last2 = out["hours"][0][0], out["hours"][-2:]
+    assert first["snr_norm"] is None and first["n_norm"] == 0
+    for (g,), cond in zip(last2, (-4.0, 4.0) if len(out["hours"]) % 2 == 0 else (4.0, -4.0)):
+        assert g["n_norm"] == len(TX) * len(RX)
+        assert abs(g["snr_norm"] - (40.0 + cond)) < 1.5, g["snr_norm"]
+
+
+def test_stations_learn_skips_weak_and_other_sources():
+    hours = _learn_hours(4)
+    for _, (g,) in hours:
+        g["snr_model"] = 15.0  # nær det FT8 kan høre (13 dB-Hz): sensurert
+    out = php({"mode": "learn", "src": "pskr", "now": int(NOW.timestamp()), "hours": hours})
+    assert out["levels"] == []
+    out = php({"mode": "learn", "src": "dxc", "now": int(NOW.timestamp()), "hours": _learn_hours(4)})
+    assert out["levels"] == [] and out["hours"][0][0]["snr_norm"] is None
+
+
+def test_compute_uses_normalized_spots_with_half_weight():
+    rows = obs(300, 6.0, pwr=None)
+    for r in rows:
+        r["snr_norm"] = r["snr_meas"]
+    cal = php({"mode": "compute", "obs": rows, "now": int(NOW.timestamp())})
+    assert cal["groups"] == 0 and cal["groups_spots"] == 300 and cal["spot_weight"] == 0.5
+    assert cell(cal) == 2.0 and cal["summary"]["eu"]["20m"]["weight"] < 160
+    # Uten normalisert SNR brukes de ikke.
+    plain = obs(300, 6.0, pwr=None)
+    assert php({"mode": "compute", "obs": plain, "now": int(NOW.timestamp())})["groups_spots"] == 0
+
+
+def test_run_learns_station_levels_and_writes_stations_json(tmp_path):
+    data = _site(tmp_path)
+    db = tmp_path / "calib.sqlite"
+    last = NOW.replace(minute=0) - timedelta(hours=1)
+    pairs = [[tx, rx, 40.0 + ot + orx] for tx, ot in TX.items() for rx, orx in RX.items()]
+    g = {"band": "20m", "loc": "JO59", "lat": 59.5, "lon": 10.9, "path": "eu", "n": len(pairs), "tx": 5, "rx": 4,
+         "snr": 40.0, "pwr": None, "km": 1200.0, "pairs": pairs}
+    hours = {str(int((last - timedelta(hours=k)).timestamp())): [g] for k in range(6)}
+    job = {"mode": "run", "dsn": f"sqlite:{db}", "data": str(data), "now": int(NOW.timestamp()),
+           "sources": {"pskr": hours}}
+    out = php(job)
+    assert "logget 6 timer" in out["msg"] and "stasjonsnivåer" in out["msg"]
+    assert {(s["src"], s["role"]) for s in out["stations"]} == {("pskr", "t"), ("pskr", "r")}
+    assert len(out["stations"]) == len(TX) + len(RX)
+    # Etter seks timer med 4–5 motstasjoner hver er alle kjent, og de siste timene er normalisert.
+    st = json.loads((data / "calib" / "stations.json").read_text())
+    assert st["stations"] == len(TX) + len(RX) and set(st["sources"]) == {"pskr", "rbn"}
+    assert st["sources"]["pskr"]["t"]["DL4DD"]["*"] > st["sources"]["pskr"]["t"]["G5EE"]["*"]
+    rows = out["rows"]
+    assert rows[0]["snr_norm"] is None and rows[-1]["snr_norm"] is not None and rows[-1]["n_norm"] == len(pairs)
+    acc = json.loads((data / "calib" / "accuracy.json").read_text())
+    assert acc["stations"]["pskr"]["tx"] == len(TX) and acc["last14"]["sources"]["pskr"]["snr_groups"] >= 1
+    # Eldre database uten de nye kolonnene får dem lagt til.
+    import sqlite3
+    old = tmp_path / "old.sqlite"
+    con = sqlite3.connect(old)
+    con.execute("CREATE TABLE calib_obs (ts INTEGER NOT NULL, src VARCHAR(8) NOT NULL, band VARCHAR(4) NOT NULL, "
+                "path VARCHAR(4) NOT NULL, loc VARCHAR(4) NOT NULL, lat REAL, lon REAL, km REAL, n INTEGER, tx INTEGER, "
+                "rx INTEGER, pwr REAL, snr_meas REAL, kp REAL, nc REAL, blk INTEGER, zone INTEGER, kpc INTEGER, "
+                "snr_model REAL NULL, snr_off REAL, muf REAL, r_meas INTEGER, r_model INTEGER, r_cal INTEGER, "
+                "PRIMARY KEY (ts, src, band, path, loc))")
+    con.commit()
+    con.close()
+    out = php({**job, "dsn": f"sqlite:{old}"})
+    assert "logget 6 timer" in out["msg"] and "snr_norm" in out["rows"][0]

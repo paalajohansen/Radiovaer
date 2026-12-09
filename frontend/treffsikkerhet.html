@@ -69,7 +69,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
 
   <section class="panel">
     <h2>SNR-avvik per døgn</h2>
-    <p class="muted">Snittavstand mellom målt og ventet SNR i dB (lavere er bedre), for grupper der signalet ventes godt over det WSPR kan høre.</p>
+    <p class="muted">Snittavstand mellom målt og ventet SNR i dB (lavere er bedre), for WSPR-grupper der signalet ventes godt over det WSPR kan høre, og for PSKReporter- og RBN-grupper med normalisert SNR.</p>
     <div class="legend"><span><i style="background:var(--s-raw)"></i>Modellen alene</span><span><i style="background:var(--s-cal)"></i>Med kalibrering</span></div>
     <div class="chart" id="maeChart"></div>
   </section>
@@ -102,7 +102,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
   <section class="panel">
     <h2>Slik virker det</h2>
     <p>Hver time hentes spotter fra timen før: WSPR (via <a href="https://wspr.live/">wspr.live</a>), <a href="https://pskreporter.info/">PSK Reporter</a> (FT8 og andre digitale moduser) og <a href="https://www.reversebeacon.net/">Reverse Beacon Network</a> (CW). Spottene grupperes etter senderens lokator, bånd og avstand (nær 50–400 km, Europa 500–2500 km, DX 3000–10 000 km). For hver gruppe regnes prognosen ut for samme sted og time, både uten og med kalibreringen, og alt lagres i en database. Spotter fra DX-cluster har ingen SNR og er ikke med ennå.</p>
-    <p>Bare WSPR oppgir senderens effekt, så bare WSPR-spotter kan regnes om til 100 W og brukes til selve SNR-korreksjonen. PSK Reporter og RBN gir mange flere spotter og teller med i treffsikkerheten, men SNR-en deres avhenger av ukjent effekt og antenne.</p>
+    <p>Bare WSPR oppgir senderens effekt. PSK Reporter og RBN gir mange flere spotter, men SNR-en deres avhenger av ukjent effekt og antenne. Derfor lærer serveren hver stasjons typiske nivå, som sender og som mottaker, ut fra hvor mye sterkere eller svakere den pleier å være enn modellen venter. Når begge stasjonene i en spot er kjent, trekkes nivåene fra, og spotten brukes i SNR-avviket og kalibreringen med halv vekt. WSPR bestemmer fortsatt det absolutte nivået. Mer om dette på <a href="modell.html#stasjonsniva">modellsiden</a>.</p>
     <p>En gang i døgnet regnes kalibreringen ut på nytt: et vektet snitt av målt minus ventet SNR per avstand og bånd, delt opp etter lokal soltid (8 blokker à 3 timer), geomagnetisk breddegrad (under 40°, 40–55° og over 55°) og Kp (under og over 4). De siste to ukene teller mest, så kalibreringen følger årstiden. En oppdeling med lite data trekkes mot det grovere nivået over seg. Korreksjonen flytter seg høyst 2 dB per døgn og aldri mer enn 15 dB, så modellen ikke overreagerer på noen få rare dager.</p>
     <p>WSPR hører bare signaler ned til omtrent −28 dB, og svake signaler som ikke ble hørt, mangler i målingene. Grupper der modellen venter et signal nær den grensen, brukes derfor ikke til korreksjonen. Kalibreringen som vises for hver time, er den som gjaldt da timen ble logget, så tallene for «med kalibrering» er en ærlig test på data kalibreringen ikke har sett.</p>
   </section>
@@ -174,6 +174,20 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
 
   function tile(k, v, s) { return '<div class="tile"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div><div class="s">' + esc(s) + "</div></div>"; }
 
+  // Stasjoner med lært nivå (PSKReporter og RBN), og hvor mange normaliserte grupper kalibreringen bruker.
+  function stationTile(st, cal) {
+    if (!st) return "";
+    var n = 0, parts = [];
+    [["pskr", "PSKReporter"], ["rbn", "RBN"]].forEach(function (k) {
+      var x = st[k[0]];
+      if (!x) return;
+      n += x.tx + x.rx;
+      parts.push(k[1] + " " + x.tx.toLocaleString("nb-NO") + " sendere, " + x.rx.toLocaleString("nb-NO") + " mottakere");
+    });
+    var used = cal && cal.groups_spots ? " · " + cal.groups_spots.toLocaleString("nb-NO") + " normaliserte grupper i kalibreringen" : "";
+    return tile("Stasjoner med kjent nivå", n.toLocaleString("nb-NO"), (parts.join(" · ") || "ingen ennå") + used);
+  }
+
   function render(a) {
     var t = a.last14.all, cal = a.calibration;
     var since = a.first_hour ? new Intl.DateTimeFormat("nb-NO", { day: "numeric", month: "long", year: "numeric" }).format(new Date(a.first_hour)) : "–";
@@ -185,7 +199,8 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
       tile("SNR-avvik, modellen alene", db(t.mae_raw), "siste 14 døgn, " + t.snr_groups + " grupper") +
       tile("SNR-avvik, med kalibrering", db(t.mae_cal), "lavere er bedre") +
       tile("Riktig rating, modellen alene", pct(t.hit_raw), "høyst ett trinn unna: " + pct(t.within1_raw)) +
-      tile("Riktig rating, med kalibrering", pct(t.hit_cal), "høyst ett trinn unna: " + pct(t.within1_cal));
+      tile("Riktig rating, med kalibrering", pct(t.hit_cal), "høyst ett trinn unna: " + pct(t.within1_cal)) +
+      stationTile(a.stations, cal);
     lineChart($("maeChart"), a.days, "mae_raw", "mae_cal", function (v, axis) { return v == null ? "–" : axis ? Math.round(v) + " dB" : db(v); }, 0, null);
     lineChart($("hitChart"), a.days, "hit_raw", "hit_cal", function (v) { return pct(v); }, 0, 1);
     $("dayTable").innerHTML = "<table><thead><tr><th>Døgn (UTC)</th><th>Grupper</th><th>Avvik alene</th><th>Avvik kalibrert</th><th>Treff alene</th><th>Treff kalibrert</th></tr></thead><tbody>" +
@@ -208,7 +223,8 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
     var srcs = a.last14.sources || {}, srows = Object.keys(srcs).map(function (k) {
       var s = srcs[k];
       return "<tr><td>" + esc(SRC[k] || k) + "</td><td>" + s.groups.toLocaleString("nb-NO") + "</td><td>" + (s.spots || 0).toLocaleString("nb-NO") +
-        "</td><td>" + pct(s.hit_raw) + "</td><td>" + pct(s.hit_cal) + "</td><td>" + pct(s.within1_cal) + "</td></tr>";
+        "</td><td>" + pct(s.hit_raw) + "</td><td>" + pct(s.hit_cal) + "</td><td>" + pct(s.within1_cal) +
+        "</td><td>" + (s.snr_groups ? s.snr_groups.toLocaleString("nb-NO") : "–") + "</td><td>" + db(s.mae_cal) + "</td></tr>";
     }).join("");
     var lrows = (a.by_lead || []).map(function (l) {
       return "<tr><td>" + (l.lead_h ? l.lead_h + " t" : "Nå") + "</td><td>" + l.outcomes.toLocaleString("nb-NO") + "</td><td>" + pct(l.hit) + "</td><td>" + pct(l.within1) +
@@ -216,7 +232,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
     }).join("");
     $("leadTable").innerHTML = lrows ? "<table><thead><tr><th>Fram</th><th>Utfall</th><th>Treff</th><th>±1</th><th>Går når varslet åpent</th></tr></thead><tbody>" + lrows + "</tbody></table>"
       : '<p class="muted">Ingen data ennå.</p>';
-    $("srcTable").innerHTML = srows ? "<table><thead><tr><th>Kilde</th><th>Grupper</th><th>Spotter</th><th>Treff alene</th><th>Treff kalibrert</th><th>±1 kalibrert</th></tr></thead><tbody>" + srows + "</tbody></table>"
+    $("srcTable").innerHTML = srows ? "<table><thead><tr><th>Kilde</th><th>Grupper</th><th>Spotter</th><th>Treff alene</th><th>Treff kalibrert</th><th>±1 kalibrert</th><th>Grupper med SNR</th><th>SNR-avvik kalibrert</th></tr></thead><tbody>" + srows + "</tbody></table>"
       : '<p class="muted">Ingen data ennå.</p>';
     $("bandTable").innerHTML = rows ? "<table><thead><tr><th>Avstand og bånd</th><th>Grupper</th><th>Treff alene</th><th>Treff kalibrert</th><th>SNR-avvik alene</th><th>SNR-avvik kalibrert</th><th>Avvik (snitt)</th><th>Korreksjon nå</th></tr></thead><tbody>" + rows + "</tbody></table>"
       : '<p class="muted">Ingen data ennå.</p>';
