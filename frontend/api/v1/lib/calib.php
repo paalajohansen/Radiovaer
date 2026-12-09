@@ -14,8 +14,10 @@
  * (8 blokker), geomagnetisk sone (3) og Kp (rolig/urolig). Den regnes som et
  * vektet snitt av (målt − modellert SNR), der nyere dager teller mest
  * (CALIB_TAU_D), og hver finere oppdeling trekkes mot den grovere når den har
- * lite data (CALIB_SHRINK). Den flytter seg høyst CALIB_MAX_STEP dB per døgn og
- * aldri mer enn CALIB_MAX_DB fra modellen.
+ * lite data (CALIB_SHRINK). Den flytter seg høyst calib_step() dB per døgn: CALIB_MAX_STEP
+ * med lite data, opp mot CALIB_FAST_STEP når avstanden og båndet har mye (målet er da et
+ * glidende snitt over uker, så det hopper ikke fra dag til dag), og aldri mer enn
+ * CALIB_MAX_DB fra modellen.
  *
  * WSPR ser bare signaler som kom gjennom (ned til −28 dB i 2500 Hz). Grupper der
  * modellen venter et signal nær den grensen, brukes derfor ikke til å regne ut
@@ -42,7 +44,9 @@ const CALIB_LAG_S = 8 * 60;      // spotter kommer inn noen minutter etter timen
 const CALIB_WINDOW_D = 42;       // dager som brukes til korreksjonen
 const CALIB_TAU_D = 14.0;        // vekt exp(−alder/τ): siste par uker teller mest (følger årstiden)
 const CALIB_SHRINK = 8.0;        // «grupper» som trekker en celle mot nivået over
-const CALIB_MAX_STEP = 2.0;      // dB endring per døgn
+const CALIB_MAX_STEP = 2.0;      // dB endring per døgn med lite data
+const CALIB_FAST_STEP = 8.0;     // ... og med mye data (vekten for avstand og bånd)
+const CALIB_FAST_W = 20.0;       // halvveis mellom dem ved så mye vekt
 const CALIB_MAX_DB = 15.0;       // største korreksjon
 const CALIB_RESID_MAX = 25.0;    // enkeltavvik kuttes her, så én rar gruppe ikke drar
 const CALIB_FLOOR_DB = -28.0;    // WSPR-dekoding, dB i 2500 Hz
@@ -323,6 +327,12 @@ function calib_prev_offset(?array $prev, string $path, string $band, int $blk, i
     return (float)($prev['snr'][$path][$band][$blk][$zone][$kpc] ?? 0.0);
 }
 
+/** Største endring per døgn for en avstand og et bånd med vekt $w (vektede WSPR-grupper). */
+function calib_step(float $w): float
+{
+    return CALIB_MAX_STEP + (CALIB_FAST_STEP - CALIB_MAX_STEP) * $w / ($w + CALIB_FAST_W);
+}
+
 /** Ny kalibrering fra observasjonene. $obs gir rader med ts, path, band, blk, zone, kpc, pwr,
  * snr_meas, snr_model og eventuelt snr_norm. Rader med kjent effekt (WSPR) brukes med full
  * vekt; rader uten effekt, men med normalisert SNR (PSKReporter og RBN, se lib/stations.php),
@@ -370,6 +380,7 @@ function calib_compute(iterable $obs, ?array $prev, int $now): array
         foreach (voacap_bands() as $b) {
             $band = $b['name'];
             $e0 = $shrink(0.0, $acc[0]["$path|$band"] ?? null);
+            $step = calib_step($acc[0]["$path|$band"][0] ?? 0.0);
             $cells = [];
             $sum = 0.0;
             for ($blk = 0; $blk < $nb; $blk++) {
@@ -379,7 +390,7 @@ function calib_compute(iterable $obs, ?array $prev, int $now): array
                     for ($kpc = 0; $kpc < 2; $kpc++) {
                         $target = $shrink($e2, $acc[3]["$path|$band|$blk|$zone|$kpc"] ?? null);
                         $old = calib_prev_offset($prev, $path, $band, $blk, $zone, $kpc);
-                        $v = $old + clamp($target - $old, -CALIB_MAX_STEP, CALIB_MAX_STEP);
+                        $v = $old + clamp($target - $old, -$step, $step);
                         $v = round(clamp($v, -CALIB_MAX_DB, CALIB_MAX_DB), 1);
                         $cells[$blk][$zone][$kpc] = $v;
                         $sum += $v;
@@ -399,7 +410,8 @@ function calib_compute(iterable $obs, ?array $prev, int $now): array
             . 'stasjonenes typiske nivå (halv vekt), siste ' . CALIB_WINDOW_D . ' døgn',
         'groups' => $used, 'groups_spots' => $usedSpots, 'spot_weight' => CALIB_SPOT_WEIGHT, 'skipped_weak' => $skipped,
         'block_hours' => CALIB_BLOCK_H, 'zones' => CALIB_ZONES, 'kp_split' => CALIB_KP_SPLIT,
-        'max_step_db' => CALIB_MAX_STEP, 'max_db' => CALIB_MAX_DB,
+        'max_step_db' => CALIB_MAX_STEP, 'fast_step_db' => CALIB_FAST_STEP, 'fast_weight' => CALIB_FAST_W,
+        'max_db' => CALIB_MAX_DB,
         'summary' => $summary,
         // snr[avstand][bånd][soltidsblokk][sone][kp-klasse] i dB
         'snr' => $snr,
