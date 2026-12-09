@@ -208,8 +208,11 @@ def test_history_endpoint(tmp_path):
         assert len(runs) == 1
         cal = json.loads(get("?type=calibration&at=2026-12-08"))
         assert cal["snr"]["eu"]["20m"] and cal["groups"] == 6
+        conf = json.loads(get("?type=confidence&from=2026-12-01&to=2026-12-09&path=eu&band=20m&src=wspr"))["rows"]
+        assert sum(r["n"] for r in conf if r["lead_h"] == 0) == 3 and sum(r["n"] for r in conf if r["lead_h"] == 1) == 2
+        assert {r["lead_h"] for r in json.loads(get("?type=confidence&from=2026-12-01&to=2026-12-09&lead=1"))["rows"]} == {1}
         for bad in ("?type=obs&from=2026-11-01&to=2026-12-09", "?type=obs&band=2m", "?type=obs&from=x",
-                    "?type=nope", "?type=obs&loc=J'"):
+                    "?type=nope", "?type=obs&loc=J'", "?type=confidence&lead=5", "?type=confidence&lead=x"):
             with pytest.raises(urllib.error.HTTPError) as e:
                 get(bad)
             assert e.value.code == 400, bad

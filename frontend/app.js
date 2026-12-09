@@ -131,11 +131,15 @@
     if (wn) M.applyWspr(hours, wn, Date.parse(ws.time));
     // Stien mot målet flyttes mot det spotparene mellom stedet og målet viser (RBN og DX-cluster
     // fra timesjobben; serveren legger til WSPR og PSKReporter).
+    var cobs = wn ? Object.assign({}, wn) : null;
     if (tg && ws) {
       var tobs = M.targetSpots(p.lat, p.lon, tg.path, ws, sp);
       M.applyWspr(hours, tobs, Date.parse(ws.time));
       tg.spots = { time: ws.time, radius_km: Math.round(M.targetSpotRadius(tg.path.km)), obs: tobs.target || {} };
+      if (tobs.target) { cobs = cobs || {}; cobs.target = tobs.target; }
     }
+    // Hvor sikker hver rating er (p og p_open i %), fra historikken i kalibreringen og spottene nå.
+    M.applyConfidence(hours, state.calib, cobs, ws ? Date.parse(ws.time) : null, tg ? tg.path["class"] : null);
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
       locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc, voacap: !!vc,
@@ -569,7 +573,8 @@
       html += '<tr><th scope="row">' + bandLabel(b.name) + "</th>" + ps.map(function (pp) {
         var vv = vtab(pp.id), snr = vv && vi >= 0 ? num(vv.snr[hour][vi], 0) : "–", br = h0.paths[pp.id].bands[b.name];
         var gl = (h0.paths[pp.id].grayline || []).indexOf(b.name) >= 0;
-        return "<td>" + snr + "</td><td>" + br.rating + (br.es ? " Es" : "") + (gl ? " G" : "") + (br.wspr ? " W" + (br.wspr > 0 ? "+" : "") + br.wspr : "") + "</td>";
+        return "<td>" + snr + "</td><td>" + br.rating + (br.es ? " Es" : "") + (gl ? " G" : "") + (br.wspr ? " W" + (br.wspr > 0 ? "+" : "") + br.wspr : "") +
+          (br.p != null ? " <small>" + br.p + " %</small>" : "") + "</td>";
       }).join("") + "</tr>";
     });
     $("raw").innerHTML = html + "</tbody></table>";
@@ -679,8 +684,18 @@
       if (max > 0) M.BANDS.forEach(function (b) { if (pd.bands[b.name].rating === max) best.push(bandLabel(b.name)); });
       return '<div class="now-card"><span class="lbl">' + esc(p.short) + ' nå</span>' +
         '<span class="best">' + (max ? listBands(best.slice(0, 3)) : "Stengt") + '</span>' +
-        '<span class="sub">' + (max ? RLABEL[max] + " · " : "") + 'MUF ' + pd.muf.toFixed(1) + ' MHz · LUF ' + pd.luf.toFixed(1) + ' MHz</span></div>';
+        '<span class="sub">' + (max ? RLABEL[max] + confText(firstBest(pd, max), true) + " · " : "") + 'MUF ' + pd.muf.toFixed(1) + ' MHz · LUF ' + pd.luf.toFixed(1) + ' MHz</span></div>';
     }).join("");
+  }
+  // Hvor sikker en rating er: «(80 %)», og i verktøytipset også sjansen for at båndet går i det hele tatt.
+  var LOW_CONF = 45;
+  function confText(c, short) {
+    if (!c || c.p == null) return "";
+    return " (" + c.p + " %" + (short || c.rating === 0 ? "" : ", går: " + c.p_open + " %") + ")";
+  }
+  function firstBest(pd, max) {
+    for (var i = 0; i < M.BANDS.length; i++) if (pd.bands[M.BANDS[i].name].rating === max) return pd.bands[M.BANDS[i].name];
+    return null;
   }
   // Avstandsklassene, og målet som en fjerde «avstand» når det er valgt.
   function shownPaths() {
@@ -777,7 +792,8 @@
       out += '<tr><th scope="row"><b>' + bandLabel(b.name) + '</b><i>' + (b.mhz < 10 ? b.mhz.toFixed(1) : Math.round(b.mhz)) + '</i></th>';
       d.hours.forEach(function (h, i) {
         var c = h.paths[state.path].bands[b.name], gl = (h.paths[state.path].grayline || []).indexOf(b.name) >= 0;
-        out += '<td' + cls(h, i, "r" + c.rating + (gl ? " gl" : "")) + ' title="' + bandLabel(b.name) + " kl. " + timeOf(h.time) + ": " + RLABEL[c.rating] + (c.es ? " (sporadisk E)" : "") +
+        var lc = c.p != null && c.p < LOW_CONF;
+        out += '<td' + cls(h, i, "r" + c.rating + (gl ? " gl" : "") + (lc ? " lc" : "")) + ' title="' + bandLabel(b.name) + " kl. " + timeOf(h.time) + ": " + RLABEL[c.rating] + confText(c) + (c.es ? " (sporadisk E)" : "") +
           (gl ? " (gråsone-forsterkning)" : "") +
           (c.wspr ? " (" + (c.wspr > 0 ? "hevet" : "senket") + " etter faktiske spotter)" : "") + '">' + (c.es ? "Es" : c.wspr ? (c.wspr > 0 ? "↑" : "↓") : "") + '</td>';
       });

@@ -105,6 +105,8 @@ class Inputs:
         # Kalibreringen mot spotter over tid, regnet ut på serveren (frontend/api/v1/lib/calib.php).
         cal = _read(data_dir / "calib" / "calibration.json")
         self.cal = cal if cal and cal.get("snr") else None
+        # Hvor sikker prognosen er: tabellen fra historikken (lib/confidence.php), ellers startverdiene.
+        self.conf_cal = cal if cal and cal.get("conf") else None
         ix = self.indices
         self.sfi = ix["sfi"]
         # Solvinden ved L1 hever Kp de nærmeste timene når en storm er på vei.
@@ -134,9 +136,13 @@ class Inputs:
             lat, lon, self.now, HOURS * 60 // self.step, self.sfi, self.kp_at,
             nc, voacap=vc, voacap_sfi=self.vsfi if vc else None,
             events=self.events, measured=[p for p, c in nc.items() if c["stations"] or c.get("tec")], calibration=self.cal, **kw)
+        obs = obs_time = None
         if self.use_wspr:
             obs = model.wspr_nowcast(lat, lon, self.spots["cells"])
-            model.apply_wspr(steps, obs, datetime.fromisoformat(self.spots["time"].replace("Z", "+00:00")))
+            obs_time = datetime.fromisoformat(self.spots["time"].replace("Z", "+00:00"))
+            model.apply_wspr(steps, obs, obs_time)
+        if hasattr(model, "apply_confidence"):
+            model.apply_confidence(steps, self.conf_cal, obs, obs_time)
         return steps, nc
 
 
@@ -145,6 +151,10 @@ def _step(s: dict) -> dict:
     for pid, pd in s["paths"].items():
         bands = pd["bands"]
         out = {"muf": pd["muf"], "luf": pd["luf"], "ratings": [bands[b.name]["rating"] for b in model.BANDS]}
+        if "p" in bands[model.BANDS[0].name]:
+            # Hvor sikker ratingen er, i %: akkurat denne ratingen, og at båndet går i det hele tatt.
+            out["confidence"] = [bands[b.name]["p"] for b in model.BANDS]
+            out["p_open"] = [bands[b.name]["p_open"] for b in model.BANDS]
         es = [b.name for b in model.BANDS if bands[b.name].get("es")]
         if es:
             out["es"] = es
@@ -187,6 +197,9 @@ def forecast_doc(inp: Inputs, lat: float, lon: float, place: dict) -> dict:
             "spot_sources": inp.spot_sources if inp.use_wspr else [],
             "calibration": {"generated_at": inp.cal.get("generated_at"), "groups": inp.cal.get("groups")}
             if inp.cal and inp.meta else None,
+            # Historikken bak `confidence` (null: startverdier, ingen historikk ennå).
+            "confidence": {"generated_at": inp.conf_cal["conf"].get("generated_at"),
+                           "outcomes": inp.conf_cal["conf"].get("outcomes")} if inp.conf_cal else None,
         },
         "forecast": [_step(s) for s in steps],
     }

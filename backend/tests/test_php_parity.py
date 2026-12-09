@@ -325,8 +325,11 @@ def test_forecast_endpoint_matches_python(tmp_path):
                         calibration=cal)
     merged = model.merge_spots([wspr, {"time": spots_file["time"], "cells": sc["rbn"]},
                                 {"time": spots_file["time"], "cells": sc["dxc"]}])
-    fc = model.apply_wspr(fc, model.wspr_nowcast(lat, lon, merged["cells"]),
-                          datetime.fromisoformat(merged["time"].replace("Z", "+00:00")))
+    wn = model.wspr_nowcast(lat, lon, merged["cells"])
+    mt = datetime.fromisoformat(merged["time"].replace("Z", "+00:00"))
+    fc = model.apply_wspr(fc, wn, mt)
+    fc = model.apply_confidence(fc, cal, wn, mt)
+    assert php["confidence"] == {"generated_at": None, "outcomes": 0}
     assert php["wspr"]["source"] == "hourly" and php["voacap"] is True and php["ionosondes"]["source"] == "hourly"
     assert php["spots"]["time"] == merged["time"]
     assert {k: v["from"] for k, v in php["spots"]["sources"].items()} == {"wspr": "hourly", "rbn": "hourly", "dxc": "hourly"}
@@ -357,6 +360,7 @@ def test_forecast_endpoint_matches_python(tmp_path):
                         calibration=cal, station=st)
     wn = model.wspr_nowcast(lat, lon, merged["cells"], st)
     fc = model.apply_wspr(fc, wn, datetime.fromisoformat(merged["time"].replace("Z", "+00:00")))
+    fc = model.apply_confidence(fc, cal, wn, datetime.fromisoformat(merged["time"].replace("Z", "+00:00")))
     assert php_st["spots"]["obs"] == json.loads(json.dumps(wn))
     for a, b in zip(fc, php_st["hours"]):
         for pid in a["paths"]:

@@ -1124,6 +1124,103 @@ function target_spots(float $lat, float $lon, array $path, ?array $spots, ?array
     return $out ? ['target' => $out] : [];
 }
 
+// ---------- Hvor sikker prognosen er (som apply_confidence i model.py) ----------
+const CONF_LEADS = [0, 1, 3, 6, 12, 24];
+const CONF_PRIOR_HIT = [[0.70, 0.60], [0.50, 0.40], [0.55, 0.42], [0.65, 0.50]];
+const CONF_PRIOR_TAU_H = 12.0;
+const CONF_STORM_FACTOR = 0.75;
+const CONF_SPOT_HIT = 0.8;
+const CONF_SPOT_FULL_ST = 4.0;
+const CONF_ES_CLOSED = 0.55;
+const CONF_ES_HIT = 0.35;
+
+function conf_peaked(int $center, float $hit): array
+{
+    $w = []; $s = 0.0;
+    for ($k = 0; $k < 4; $k++) { $w[$k] = $k === $center ? 0.0 : 1 / (($k - $center) ** 2); $s += $w[$k]; }
+    $out = [];
+    for ($k = 0; $k < 4; $k++) $out[$k] = $k === $center ? $hit : (1 - $hit) * $w[$k] / $s;
+    return $out;
+}
+
+function confidence_prior(float $lead, int $kpc, int $rating): array
+{
+    [$h0, $hinf] = CONF_PRIOR_HIT[$rating];
+    $hit = $hinf + ($h0 - $hinf) * exp(-$lead / CONF_PRIOR_TAU_H);
+    if ($kpc) $hit = 0.25 + ($hit - 0.25) * CONF_STORM_FACTOR;
+    return conf_peaked($rating, $hit);
+}
+
+function conf_lead_weights(array $leads, float $ahead): array
+{
+    if ($ahead <= $leads[0]) return [[0, 1.0]];
+    for ($i = 1; $i < count($leads); $i++) {
+        if ($ahead <= $leads[$i]) {
+            $f = ($ahead - $leads[$i - 1]) / ($leads[$i] - $leads[$i - 1]);
+            return [[$i - 1, 1 - $f], [$i, $f]];
+        }
+    }
+    return [[count($leads) - 1, 1.0]];
+}
+
+function confidence_dist(?array $cal, string $pid, string $band, float $ahead, float $kp, int $rating): array
+{
+    $conf = $cal['conf'] ?? [];
+    $leads = $conf['leads'] ?? CONF_LEADS;
+    $table = $conf['p'][$pid][$band] ?? null;
+    $kpc = $kp >= CALIB_KP_SPLIT ? 1 : 0;
+    $out = [0.0, 0.0, 0.0, 0.0];
+    foreach (conf_lead_weights($leads, $ahead) as [$i, $w]) {
+        $d = $table ? $table[$i][$kpc][$rating] : confidence_prior((float)$leads[$i], $kpc, $rating);
+        for ($k = 0; $k < 4; $k++) $out[$k] += $w * $d[$k];
+    }
+    return $out;
+}
+
+function conf_pct(float $x): int { return (int)floor($x * 100 + 0.5); }
+
+/** Legger "p" (sannsynlighet i % for akkurat denne ratingen) og "p_open" (i % for at båndet går)
+ * på hvert bånd. $obs er spottene rundt stedet (wspr_nowcast) fra $obsTime. Kjøres etter apply_wspr. */
+function apply_confidence(array $hours, ?array $cal = null, ?array $obs = null, ?float $obsTime = null, ?string $targetClass = null): array
+{
+    if (!$hours) return $hours;
+    $t0 = parse_time($hours[0]['time']);
+    foreach ($hours as $i => $h) {
+        $t = parse_time($h['time']);
+        $ahead = ($t - $t0) / 3600;
+        foreach ($h['paths'] as $pid => $pd) {
+            $cls = $pid === 'target' ? $targetClass : $pid;
+            if ($cls === null) continue;
+            $po = $obs[$pid] ?? null;
+            foreach (BANDS as $b) {
+                $name = $b['name'];
+                $c = $pd['bands'][$name];
+                $r = (int)$c['rating'];
+                if ($c['es'] && $r > 0) {
+                    $d = [CONF_ES_CLOSED, 0.0, 0.0, 0.0];
+                    $d[$r] = CONF_ES_HIT;
+                    $rest = array_values(array_filter([$r - 1, $r + 1], fn($k) => $k >= 1 && $k <= 3));
+                    foreach ($rest as $k) $d[$k] = (1 - CONF_ES_CLOSED - CONF_ES_HIT) / count($rest);
+                } else {
+                    $d = confidence_dist($cal, $cls, $name, $ahead, (float)$h['kp'], $r);
+                }
+                $o = $po[$name] ?? null;
+                if ($o && $obsTime !== null && ($o['obs'] !== null || !empty($o['open']))) {
+                    $age = max(0.0, ($t - $obsTime) / 3600);
+                    $n = $o['obs'] === 0 ? $o['act'] / 2 : $o['st'];
+                    $w = min(1.0, $n / CONF_SPOT_FULL_ST) * exp(-$age / WSPR_TAU_H);
+                    $sd = conf_peaked($o['obs'] !== null ? (int)$o['obs'] : max(1, $r), CONF_SPOT_HIT);
+                    for ($k = 0; $k < 4; $k++) $d[$k] = (1 - $w) * $d[$k] + $w * $sd[$k];
+                }
+                $c['p'] = conf_pct($d[$r]);
+                $c['p_open'] = conf_pct(1 - $d[0]);
+                $hours[$i]['paths'][$pid]['bands'][$name] = $c;
+            }
+        }
+    }
+    return $hours;
+}
+
 // ---------- Prognose mot et valgt mål (som target_path, voacap_target og add_target i model.py) ----------
 const TARGET_NVIS_KM = 400.0;
 const TARGET_HOP_KM = 4000.0;

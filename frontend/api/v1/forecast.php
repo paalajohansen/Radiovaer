@@ -17,7 +17,8 @@
  * gamle (WSPR, PSKReporter, Reverse Beacon Network og DX-cluster), ionosondemålinger som er høyst 5 minutter gamle (lib/ionosonde.php), solvind ved L1 som
  * er høyst 5 minutter gammel (lib/solarwind.php, hever Kp de nærmeste timene ved storm), det nyeste TEC-kartet fra GNSS (lib/tec.php) og
  * kalibreringen mot WSPR over tid (data/calib/calibration.json). Svaret har samme form
- * som prognosen i nettleseren (model.js).
+ * som prognosen i nettleseren (model.js). Hvert bånd har også "p" og "p_open": hvor sikker
+ * ratingen er, i prosent (se apply_confidence i model.py).
  */
 declare(strict_types=1);
 
@@ -182,17 +183,24 @@ if ($target && $tinfo['class'] !== 'nvis') {
 }
 $spots = M\merge_spots($sets);
 $wn = null;
+$cobs = null;
 if ($spots) {
     $wn = M\wspr_nowcast($lat, $lon, $spots['cells'], $station);
     $fc = M\apply_wspr($fc, $wn, M\parse_time($spots['time']));
+    $cobs = $wn;
     // Og stien mot målet mot det spotparene mellom stedet og målet viser.
     if ($target) {
         $tobs = M\target_spots($lat, $lon, $path, $spots, $station);
         $fc = M\apply_wspr($fc, $tobs, M\parse_time($spots['time']));
         $tinfo['spots'] = ['time' => $spots['time'], 'radius_km' => round(M\target_spot_radius((float)$path['km'])),
             'obs' => (object)($tobs['target'] ?? [])];
+        if (!empty($tobs['target'])) $cobs['target'] = $tobs['target'];
     }
 }
+
+// Hvor sikker hver rating er ("p" og "p_open" i %), fra historikken i kalibreringen (lib/confidence.php)
+// og spottene nå. Uten historikk brukes modellens startverdier.
+$fc = M\apply_confidence($fc, $cal, $cobs, $spots ? M\parse_time($spots['time']) : null, $target ? $path['class'] : null);
 
 header('Cache-Control: public, max-age=120');
 ob_start();
@@ -203,6 +211,8 @@ echo json_encode([
     'voacap' => $vc !== null, 'step_minutes' => $stepMin,
     'ovation' => $ovation['time'] ?? null,
     'calibration' => ($cal && $vc !== null) ? ['generated_at' => $cal['generated_at'] ?? null, 'groups' => $cal['groups'] ?? null] : null,
+    'confidence' => !empty($cal['conf']) ? ['generated_at' => $cal['conf']['generated_at'] ?? null, 'outcomes' => $cal['conf']['outcomes'] ?? 0]
+        : ['generated_at' => null, 'outcomes' => 0],
     'nowcast' => $nc,
     'target' => $tinfo,
     'station' => $station,
