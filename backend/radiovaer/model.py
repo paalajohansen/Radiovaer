@@ -401,8 +401,68 @@ VOACAP_BANDS: list[Band] = [b for b in BANDS if 2 <= b.mhz <= 30]
 SNR_LEVELS = (15.0, 30.0, 45.0)
 
 
-def snr_rate(snr: float) -> int:
-    return sum(1 for level in SNR_LEVELS if snr >= level)
+def snr_rate(snr: float, levels: tuple[float, ...] | list[float] = SNR_LEVELS) -> int:
+    return sum(1 for level in levels if snr >= level)
+
+
+# ---------- Din egen stasjon ----------
+
+# VOACAP-tabellene er regnet for 100 W og en antenne med 2 dBi i begge ender
+# (voacap.py). Med en annen stasjon flyttes SNR-en med forskjellen i dB, og
+# grensene for svakt, godt og meget godt følger modusen (dB-Hz):
+#   FT8: dekodes ned mot −21 dB i 2500 Hz (13 dB-Hz); −11 dB er godt, −1 dB meget godt.
+#   CW:  lesbart ved rundt 22 dB-Hz (fra lytting i 500 Hz); 10 og 20 dB mer er godt og meget godt.
+#   SSB: forståelig ved rundt 3 dB i 2400 Hz (37 dB-Hz), godt ved 11 dB, meget godt ved 19 dB.
+# Uten modus brukes standardgrensene (15/30/45), som blander dem.
+STATION_REF_W = 100.0
+STATION_REF_DBI = 2.0
+MODE_LEVELS = {"ft8": (13.0, 23.0, 33.0), "cw": (22.0, 32.0, 42.0), "ssb": (37.0, 45.0, 53.0)}
+STATION_POWER = (0.1, 1500.0)
+STATION_GAIN = (-20.0, 20.0)
+# Ett trinn i den enkle modellen (uten VOACAP) tilsvarer så mange dB.
+STATION_STEP_DB = 12.0
+
+
+def station_profile(mode: str | None = None, power_w: float | None = None,
+                    gain_dbi: float | None = None) -> dict | None:
+    """Din stasjon som justering av prognosen, eller None for standardstasjonen.
+
+    Motstasjonen antas å være som i VOACAP-tabellene (100 W, 2 dBi), og en
+    forbindelse er aldri bedre enn den svakeste retningen: mer effekt enn 100 W
+    hjelper motstasjonen å høre deg, men du hører ikke dem bedre. Mindre effekt
+    trekker ned. Antennegevinsten teller begge veier. Svarer med "tx" og "rx"
+    (dB i hver retning), "db" (den svakeste) og "levels" for modusen.
+    """
+    mode = (mode or "").lower() or None
+    if mode is not None and mode not in MODE_LEVELS:
+        raise ValueError(f"ukjent modus: {mode}")
+    if mode is None and power_w is None and gain_dbi is None:
+        return None
+    p = STATION_REF_W if power_w is None else _clamp(float(power_w), *STATION_POWER)
+    g = STATION_REF_DBI if gain_dbi is None else _clamp(float(gain_dbi), *STATION_GAIN)
+    tx = 10 * math.log10(p / STATION_REF_W) + g - STATION_REF_DBI
+    rx = g - STATION_REF_DBI
+    return {"mode": mode, "power": round(p, 1), "gain": round(g, 1), "tx": round(tx, 1), "rx": round(rx, 1),
+            "db": round(min(tx, rx), 1), "levels": list(MODE_LEVELS.get(mode, SNR_LEVELS))}
+
+
+def station_steps(station: dict | None) -> int:
+    """Hvor mange trinn stasjonen flytter ratingen i den enkle modellen (−2 til 2)."""
+    if not station:
+        return 0
+    margin = station["db"] - (station["levels"][1] - SNR_LEVELS[1])
+    return int(_clamp(_round_away(margin / STATION_STEP_DB), -2, 2))
+
+
+def apply_station_simple(pd: dict, station: dict | None) -> dict:
+    """Flytter båndene som går i den enkle modellen med `station_steps`."""
+    s = station_steps(station)
+    if s:
+        for name, b in pd["bands"].items():
+            if b["rating"] > 0:
+                r = int(_clamp(b["rating"] + s, 0, 3))
+                pd["bands"][name] = {"rating": r, "es": b["es"] and r > 0}
+    return pd
 
 
 def voacap_at(lat: float, lon: float, rows: list[dict]) -> dict:
@@ -459,7 +519,7 @@ def voacap_hour(vp: dict, t: datetime) -> dict:
 
 
 def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
-                offsets: dict | None = None, trace: bool = False) -> dict:
+                offsets: dict | None = None, trace: bool = False, station: dict | None = None) -> dict:
     """Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene.
 
     `ratio` er foF2 justert for Kp og ionosonder delt på foF2 en rolig dag; den
@@ -471,6 +531,8 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
     `offsets` er {bånd: dB} fra kalibreringen mot WSPR (`calibration_offsets`); de
     legges til SNR-en før ratingen. Med `trace` får svaret også "snr": {bånd: dB}
     slik tabellene ga den, før kalibreringen (det er den som logges).
+    `station` er fra `station_profile`: SNR-en flyttes med "db", og ratingen og
+    LUF følger grensene for modusen.
     """
     order = sorted(range(len(VOACAP_BANDS)), key=lambda k: VOACAP_BANDS[k].mhz)
     freqs = [VOACAP_BANDS[k].mhz for k in order]
@@ -479,12 +541,14 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
     muf = vp["muf"][hour] * ratio
     bands = dict(simple["bands"])
     offsets = offsets or {}
-    cal = [offsets.get(VOACAP_BANDS[k].name, 0.0) for k in order]
+    gain = station["db"] if station else 0.0
+    levels = station["levels"] if station else SNR_LEVELS
+    cal = [offsets.get(VOACAP_BANDS[k].name, 0.0) + gain for k in order]
     raw = {}
     for k, f in enumerate(freqs):
         s = _snr_at(freqs, snr, max(freqs[peak], f / ratio)) if k > peak else snr[k]
         raw[VOACAP_BANDS[order[k]].name] = round(s, 1)
-        r = snr_rate(s + cal[k])
+        r = snr_rate(s + cal[k], levels)
         if f > muf:
             r = min(r, 1)
         bands[VOACAP_BANDS[order[k]].name] = {"rating": r, "es": False}
@@ -494,7 +558,7 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
             bands[b.name] = {"rating": min(bands[b.name]["rating"], bands[lo]["rating"]), "es": False}
         elif b.mhz > freqs[-1]:
             bands[b.name] = {"rating": bands[hi]["rating"] if b.mhz <= muf else 0, "es": False}
-    good = SNR_LEVELS[0]  # LUF: laveste frekvens med brukbar SNR (svakt eller bedre)
+    good = levels[0]  # LUF: laveste frekvens med brukbar SNR (svakt eller bedre)
     if any(cal):
         snr = [x + c for x, c in zip(snr, cal)]
         peak = max(range(len(snr)), key=lambda k: snr[k])
@@ -690,6 +754,7 @@ def forecast(
     step_minutes: int = 60,
     calibration: dict | None = None,
     trace: bool = False,
+    station: dict | None = None,
 ) -> list[dict]:
     """Prognose i steg på `step_minutes` (time for time som standard, 30 gir
     halvtimer). `hours` er antall steg. `kp_at` gir forventet Kp for et tidspunkt.
@@ -713,6 +778,7 @@ def forecast(
     "grayline" med fase og solhøyde, og avstandene listen over bånd som ble hevet.
     `calibration` er kalibreringen mot WSPR over tid (se `calibration_offsets`).
     Med `trace` får hver avstand også "snr": VOACAP-SNR per bånd før kalibreringen.
+    `station` er din stasjon fra `station_profile` (None er standardstasjonen).
     """
     start = start.astimezone(timezone.utc).replace(second=0, microsecond=0)
     start = start.replace(minute=start.minute - start.minute % step_minutes if step_minutes < 60 else 0)
@@ -749,11 +815,13 @@ def forecast(
                         a = muf / (vp["muf"][0] * ratio)
                         anchor[p.id] = _clamp(a, *ANCHOR_LIMITS)
                     ratio *= anchor[p.id] ** decay
-                pd = voacap_path(vp, 0, ratio, pd, offs.get(p.id), trace)
+                pd = voacap_path(vp, 0, ratio, pd, offs.get(p.id), trace, station)
                 if p.id in anchor and decay >= ANCHOR_CLOSED_MIN:
                     for b in BANDS:
                         if b.mhz > pd["muf"]:
                             pd["bands"][b.name] = {"rating": 0, "es": False}
+            else:
+                pd = apply_station_simple(pd, station)
             # Ekstra D-lagsdempning langs banen; merkbar dempning tar også bort gråsoneløftet.
             ks, parts = absorption_k(DLAYER_PASSES[p.id], geo[p.id], t, ahead, kp, ev, sub, w_ov)
             k = _median(ks)
@@ -991,7 +1059,7 @@ WSPR_MAX_AGE_H = 2.0
 SPOT_WEIGHT = {"wspr": 1.0, "pskr": 1.0, "rbn": 1.0, "dxc": 0.5}
 
 
-def wspr_nowcast(lat: float, lon: float, cells: list[dict]) -> dict:
+def wspr_nowcast(lat: float, lon: float, cells: list[dict], station: dict | None = None) -> dict:
     """Hva spottene rundt stedet sier om hvert bånd og hver avstand.
 
     Svarer med {avstand: {bånd: {"st", "act", "snr", "obs", "open", "src"}}}, der
@@ -999,7 +1067,11 @@ def wspr_nowcast(lat: float, lon: float, cells: list[dict]) -> dict:
     det er stille tross aktivitet) eller None når spottene ikke sier noe sikkert
     om styrken. `open` er sann når båndet går (også når bare DX-cluster uten SNR
     har sett det), og `src` er antall stasjoner med spotter per kilde.
+    Med `station` (`station_profile`) regnes `obs` for din stasjon og modus;
+    `snr` er fortsatt dB-Hz ved 100 W.
     """
+    gain = station["db"] if station else 0.0
+    levels = station["levels"] if station else SNR_LEVELS
     acc: dict[str, dict] = {}
     for c in cells:
         d = distance_km(lat, lon, c["lat"], c["lon"])
@@ -1026,7 +1098,7 @@ def wspr_nowcast(lat: float, lon: float, cells: list[dict]) -> dict:
             obs = None
             is_open = a["st"] >= WSPR_OPEN_MIN
             if is_open:
-                obs = None if snr is None else max(1, snr_rate(snr))
+                obs = None if snr is None else max(1, snr_rate(snr + gain, levels))
             elif pid in WSPR_CLOSED_PATHS and a["raw"] == 0 and a["act"] >= WSPR_ACTIVE_MIN:
                 obs = 0
             out.setdefault(pid, {})[band] = {"st": round(a["st"], 2), "act": round(a["act"], 2),
@@ -1281,6 +1353,7 @@ def add_target(
     voacap_sfi: float | None = None,
     events: dict | None = None,
     calibration: dict | None = None,
+    station: dict | None = None,
 ) -> list[dict]:
     """Legger prognosen mot målet inn som `paths["target"]` i hvert steg av `forecast`.
 
@@ -1295,6 +1368,7 @@ def add_target(
     Ekstra D-lagsdempning (nordlys med OVATION eller Kp, PCA, utbrudd) regnes der
     strålen krysser D-laget, som `absorption_k`; `absorb` har da `k` som ett tall. Er målet
     nærmere enn 400 km, er prognosen den samme som for nær-avstanden.
+    `station` er din stasjon fra `station_profile`, som i `forecast`.
     """
     if not hours:
         return hours
@@ -1337,7 +1411,9 @@ def add_target(
             q = best[0]
             base = iono(q[0], q[1], t, sfi if voacap_sfi is None else voacap_sfi, 0).fof2
             offs = calibration_offsets(calibration, lat, lon, t, kp).get(p.id)
-            pd = voacap_path(voacap_hour(vtarget, t), 0, best[1] / base, pd, offs)
+            pd = voacap_path(voacap_hour(vtarget, t), 0, best[1] / base, pd, offs, station=station)
+        else:
+            pd = apply_station_simple(pd, station)
         ends = target_grayline(lat, lon, path["lat"], path["lon"], t)
         if ends:
             pd = apply_grayline(pd, k >= ABSORB_REPORT_K)
@@ -1383,7 +1459,7 @@ def target_spot_radius(km: float) -> float:
     return _clamp(TARGET_SPOT_FAR[0] * km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2])
 
 
-def target_spots(lat: float, lon: float, path: dict, spots: dict | None) -> dict:
+def target_spots(lat: float, lon: float, path: dict, spots: dict | None, station: dict | None = None) -> dict:
     """Hva spottene mellom stedet og målet sier om hvert bånd mot målet.
 
     `path` er fra `target_path`, `spots` fra `merge_spots` (med "links": spotpar
@@ -1442,7 +1518,8 @@ def target_spots(lat: float, lon: float, path: dict, spots: dict | None) -> dict
         is_open = a["st"] >= TARGET_SPOT_OPEN_MIN
         obs = None
         if is_open:
-            obs = None if snr is None else max(1, snr_rate(snr))
+            obs = None if snr is None else max(1, snr_rate(snr + (station["db"] if station else 0.0),
+                                                           station["levels"] if station else SNR_LEVELS))
         elif a["raw"] == 0 and act >= WSPR_ACTIVE_MIN:
             obs = 0
         if a["raw"] == 0 and obs is None:

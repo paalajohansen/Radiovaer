@@ -2,11 +2,15 @@
 /* Prognose for ett sted, regnet på serveren.
  *
  *   GET forecast.php?lat=59.91&lon=10.75[&steps=96&step=30][&to=FN31pr | &to=40.7,-74.0]
+ *                   [&mode=ft8|cw|ssb][&power=W][&gain=dBi]
  *
  * step er minutter per steg (60 eller 30, standard 30) og steps antall steg (standard 48 timer).
  * to er et mål (lokator eller «lat,lon»); da får hvert steg også paths.target, prognosen
  * langs storsirkelen mot målet, og svaret får target med avstand, retning og hopp, og
  * target.spots med det spotparene mellom stedet og målet viser (som spots.obs, per bånd).
+ * mode, power og gain er din stasjon (modus, effekt i watt og antennegevinst i dBi); da
+ * regnes ratingene for den i stedet for standardstasjonen (100 W, 2 dBi, blandede krav),
+ * og svaret får station med justeringen (se station_profile i model.py).
  *
  * Bruker de samme dataene som nettsiden (data/indices.json, ionosondes.json og
  * VOACAP-tabellene fra timesjobben), men faktiske spotter som er høyst 10 minutter
@@ -75,6 +79,24 @@ if ($to !== null && $to !== false && $to !== '') {
     if (!$target) fail(400, 'to må være en lokator (for eksempel FN31pr) eller «lat,lon».');
 }
 
+// Din stasjon: modus, effekt og antenne. Uten noen av dem gjelder standardstasjonen.
+$station = null;
+$mode = filter_input(INPUT_GET, 'mode');
+$power = filter_input(INPUT_GET, 'power');
+$gain = filter_input(INPUT_GET, 'gain');
+$num = fn($v) => ($v === null || $v === false || $v === '') ? null : (is_numeric(str_replace(',', '.', (string)$v)) ? (float)str_replace(',', '.', (string)$v) : false);
+$mode = ($mode === null || $mode === false || $mode === '' || strtolower((string)$mode) === 'standard') ? null : strtolower((string)$mode);
+if ($mode !== null && !isset(M\MODE_LEVELS[$mode])) fail(400, 'mode må være ft8, cw eller ssb.');
+$powerW = $num($power);
+if ($powerW === false || ($powerW !== null && ($powerW < M\STATION_POWER[0] || $powerW > M\STATION_POWER[1]))) {
+    fail(400, 'power er effekt i watt (0,1–1500).');
+}
+$gainDbi = $num($gain);
+if ($gainDbi === false || ($gainDbi !== null && ($gainDbi < M\STATION_GAIN[0] || $gainDbi > M\STATION_GAIN[1]))) {
+    fail(400, 'gain er antennegevinst i dBi (−20–20).');
+}
+$station = M\station_profile($mode, $powerW, $gainDbi);
+
 $dataDir = realpath(__DIR__ . '/../../data') ?: __DIR__ . '/../../data';
 $live = read_json("$dataDir/indices.json");
 if (!$live) fail(503, 'Romværdata mangler.');
@@ -117,7 +139,7 @@ if ($meta) {
 
 // Kalibreringen mot WSPR over tid (lib/calib.php, regnes ut én gang i døgnet på serveren).
 $cal = read_json("$dataDir/calib/calibration.json");
-$fc = M\forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin, $cal);
+$fc = M\forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin, $cal, false, $station);
 
 // Mål: prognose langs storsirkelen mot målet, med ionosonder der stien reflekteres og
 // VOACAP-tabellene for den retningen og avstanden.
@@ -133,7 +155,7 @@ if ($target) {
         }
         if (!in_array(null, $corners, true)) $vt = M\voacap_target($lat, $lon, $corners, $path['az'], $path['km']);
     }
-    $fc = M\add_target($fc, $lat, $lon, $path, $sfi, $kpAt, $tnc, $vt, $vsfi, $events, $cal);
+    $fc = M\add_target($fc, $lat, $lon, $path, $sfi, $kpAt, $tnc, $vt, $vsfi, $events, $cal, $station);
     $tinfo = ['lat' => $target[0], 'lon' => $target[1], 'km' => $path['km'], 'az' => $path['az'], 'hops' => $path['hops'],
         'class' => $path['class'], 'points' => $path['points'], 'voacap' => $vt !== null, 'nowcast' => $tnc];
 }
@@ -157,11 +179,11 @@ if ($target && $tinfo['class'] !== 'nvis') {
 $spots = M\merge_spots($sets);
 $wn = null;
 if ($spots) {
-    $wn = M\wspr_nowcast($lat, $lon, $spots['cells']);
+    $wn = M\wspr_nowcast($lat, $lon, $spots['cells'], $station);
     $fc = M\apply_wspr($fc, $wn, M\parse_time($spots['time']));
     // Og stien mot målet mot det spotparene mellom stedet og målet viser.
     if ($target) {
-        $tobs = M\target_spots($lat, $lon, $path, $spots);
+        $tobs = M\target_spots($lat, $lon, $path, $spots, $station);
         $fc = M\apply_wspr($fc, $tobs, M\parse_time($spots['time']));
         $tinfo['spots'] = ['time' => $spots['time'], 'radius_km' => round(M\target_spot_radius((float)$path['km'])),
             'obs' => (object)($tobs['target'] ?? [])];
@@ -179,6 +201,7 @@ echo json_encode([
     'calibration' => ($cal && $vc !== null) ? ['generated_at' => $cal['generated_at'] ?? null, 'groups' => $cal['groups'] ?? null] : null,
     'nowcast' => $nc,
     'target' => $tinfo,
+    'station' => $station,
     'solar_wind' => $sw ? $sw + ['from' => $swsrc] : null,
     'ionosondes' => ['source' => $isrc, 'fetched_at' => $itime],
     // "spots" har alle kildene; "wspr" er med for bakoverkompatibilitet og har samme obs.

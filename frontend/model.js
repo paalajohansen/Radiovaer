@@ -224,7 +224,40 @@
   var VOACAP_BANDS = BANDS.filter(function (b) { return b.mhz >= 2 && b.mhz <= 30; });
   var SNR_LEVELS = [15, 30, 45];
 
-  function snrRate(snr) { return SNR_LEVELS.filter(function (l) { return snr >= l; }).length; }
+  function snrRate(snr, levels) { return (levels || SNR_LEVELS).filter(function (l) { return snr >= l; }).length; }
+
+  // ---------- Din egen stasjon (som station_profile i model.py) ----------
+  // Tabellene er regnet for 100 W og 2 dBi. Grensene for svakt/godt/meget godt per modus i dB-Hz.
+  var STATION_REF_W = 100, STATION_REF_DBI = 2, STATION_STEP_DB = 12;
+  var MODE_LEVELS = { ft8: [13, 23, 33], cw: [22, 32, 42], ssb: [37, 45, 53] };
+  var STATION_POWER = [0.1, 1500], STATION_GAIN = [-20, 20];
+  function round1(x) { return Math.round(x * 10) / 10; }
+
+  /* Din stasjon som justering, eller null for standardstasjonen. Forbindelsen er aldri bedre
+     enn den svakeste retningen: mer enn 100 W hjelper motstasjonen, ikke deg. */
+  function stationProfile(mode, powerW, gainDbi) {
+    mode = mode ? String(mode).toLowerCase() : null;
+    if (mode && !MODE_LEVELS[mode]) throw new Error("ukjent modus: " + mode);
+    if (!mode && powerW == null && gainDbi == null) return null;
+    var p = powerW == null ? STATION_REF_W : clamp(+powerW, STATION_POWER[0], STATION_POWER[1]);
+    var g = gainDbi == null ? STATION_REF_DBI : clamp(+gainDbi, STATION_GAIN[0], STATION_GAIN[1]);
+    var tx = 10 * Math.log10(p / STATION_REF_W) + g - STATION_REF_DBI, rx = g - STATION_REF_DBI;
+    return { mode: mode, power: round1(p), gain: round1(g), tx: round1(tx), rx: round1(rx), db: round1(Math.min(tx, rx)),
+      levels: (MODE_LEVELS[mode] || SNR_LEVELS).slice() };
+  }
+  function stationSteps(st) {
+    if (!st) return 0;
+    var m = st.db - (st.levels[1] - SNR_LEVELS[1]);
+    return clamp(roundAway(m / STATION_STEP_DB), -2, 2);
+  }
+  function applyStationSimple(pd, st) {
+    var s = stationSteps(st);
+    if (s) Object.keys(pd.bands).forEach(function (n) {
+      var b = pd.bands[n];
+      if (b.rating > 0) { var r = clamp(b.rating + s, 0, 3); pd.bands[n] = { rating: r, es: b.es && r > 0 }; }
+    });
+    return pd;
+  }
 
   function mix(a, b, f) {
     var out = {};
@@ -261,22 +294,23 @@
   }
 
   /* Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene (se model.py). */
-  function voacapPath(vp, hour, ratio, simple, offsets, trace) {
+  function voacapPath(vp, hour, ratio, simple, offsets, trace, station) {
     var order = VOACAP_BANDS.map(function (b, k) { return k; })
       .sort(function (a, b) { return VOACAP_BANDS[a].mhz - VOACAP_BANDS[b].mhz; });
     var freqs = order.map(function (k) { return VOACAP_BANDS[k].mhz; });
     var snr = order.map(function (k) { return vp.snr[hour][k]; });
     var peak = 0;
     snr.forEach(function (s, k) { if (s > snr[peak]) peak = k; });
-    var muf = vp.muf[hour] * ratio, good = SNR_LEVELS[0], luf, bands = {};
+    var levels = station ? station.levels : SNR_LEVELS, gain = station ? station.db : 0;
+    var muf = vp.muf[hour] * ratio, good = levels[0], luf, bands = {};
     Object.keys(simple.bands).forEach(function (n) { bands[n] = simple.bands[n]; });
-    var cal = order.map(function (k) { var v = offsets && offsets[VOACAP_BANDS[k].name]; return v == null ? 0 : v; });
+    var cal = order.map(function (k) { var v = offsets && offsets[VOACAP_BANDS[k].name]; return (v == null ? 0 : v) + gain; });
     var raw = {};
     freqs.forEach(function (f, k) {
       var name = VOACAP_BANDS[order[k]].name;
       var s = k > peak ? snrAt(freqs, snr, Math.max(freqs[peak], f / ratio)) : snr[k];
       raw[name] = Math.round(s * 10) / 10;
-      var r = snrRate(s + cal[k]);
+      var r = snrRate(s + cal[k], levels);
       if (f > muf) r = Math.min(r, 1);
       bands[name] = { rating: r, es: false };
     });
@@ -433,7 +467,7 @@
   }
 
   /* `steps` steg på `stepMin` minutter (60 som standard, 30 gir halvtimer). */
-  function forecast(lat, lon, startMs, steps, sfi, kpAt, correction, voacap, voacapSfi, events, measured, stepMin, calibration, trace) {
+  function forecast(lat, lon, startMs, steps, sfi, kpAt, correction, voacap, voacapSfi, events, measured, stepMin, calibration, trace, station) {
     var step = (stepMin || 60) * 60e3, start = Math.floor(startMs / step) * step, out = [], anchor = {};
     var ev = events || {}, geo = absorptionGeometry(lat, lon), ov = ovationUsable(ev.ovation, start);
     function corr(pid) {
@@ -456,11 +490,11 @@
             if (!(p.id in anchor)) anchor[p.id] = clamp(fr.muf / (vp.muf[0] * ratio), ANCHOR_LIMITS[0], ANCHOR_LIMITS[1]);
             ratio *= Math.pow(anchor[p.id], decay);
           }
-          pd = voacapPath(vp, 0, ratio, pd, offs[p.id], trace);
+          pd = voacapPath(vp, 0, ratio, pd, offs[p.id], trace, station);
           if (p.id in anchor && decay >= ANCHOR_CLOSED_MIN) {
             BANDS.forEach(function (b) { if (b.mhz > pd.muf) pd.bands[b.name] = { rating: 0, es: false }; });
           }
-        }
+        } else pd = applyStationSimple(pd, station);
         var ab = absorptionK(DLAYER_PASSES[p.id], geo[p.id], t, ahead, kp, ev, sub, wOv), kMed = median(ab.ks);
         if (gl && GRAYLINE_PATHS.indexOf(p.id) >= 0) pd = applyGrayline(pd, kMed >= ABSORB_REPORT_K);
         BANDS.forEach(function (b) {
@@ -627,8 +661,8 @@
   var WSPR_CLOSED_PATHS = ["eu", "dx"], WSPR_TAU_H = 2, WSPR_MAX_AGE_H = 2;
   var SPOT_WEIGHT = { wspr: 1, pskr: 1, rbn: 1, dxc: 0.5 };
 
-  function wsprNowcast(lat, lon, cells) {
-    var acc = {}, out = {};
+  function wsprNowcast(lat, lon, cells, station) {
+    var acc = {}, out = {}, gain = station ? station.db : 0, levels = station ? station.levels : SNR_LEVELS;
     (cells || []).forEach(function (c) {
       var d = distanceKm(lat, lon, c.lat, c.lon);
       if (d > WSPR_RADIUS_KM) return;
@@ -648,7 +682,7 @@
     Object.keys(acc).forEach(function (pid) {
       Object.keys(acc[pid]).forEach(function (band) {
         var a = acc[pid][band], snr = a.sw > 0 ? a.snr / a.sw : null, obs = null, open = a.st >= WSPR_OPEN_MIN;
-        if (open) obs = snr == null ? null : Math.max(1, snrRate(snr));
+        if (open) obs = snr == null ? null : Math.max(1, snrRate(snr + gain, levels));
         else if (WSPR_CLOSED_PATHS.indexOf(pid) >= 0 && a.raw === 0 && a.act >= WSPR_ACTIVE_MIN) obs = 0;
         out[pid] = out[pid] || {};
         out[pid][band] = { st: round2(a.st), act: round2(a.act), snr: snr == null ? null : Math.round(snr * 10) / 10, obs: obs, open: open, src: a.src };
@@ -813,7 +847,7 @@
   }
 
   /* Legger prognosen mot målet inn som paths.target i hvert steg (se add_target i model.py). */
-  function addTarget(hours, lat, lon, path, sfi, kpAt, correction, vtarget, voacapSfi, events, calibration) {
+  function addTarget(hours, lat, lon, path, sfi, kpAt, correction, vtarget, voacapSfi, events, calibration, station) {
     if (!hours || !hours.length) return hours;
     if (path["class"] === "nvis") {
       hours.forEach(function (h) {
@@ -844,8 +878,8 @@
       var pd = { muf: round2(muf), luf: round2(luf), bands: bands };
       if (vtarget) {
         var q = best[0], base = iono(q[0], q[1], t, voacapSfi == null ? sfi : voacapSfi, 0).fof2;
-        pd = voacapPath(voacapHour(vtarget, t), 0, best[1] / base, pd, calibrationOffsets(calibration, lat, lon, t, kp)[p.id]);
-      }
+        pd = voacapPath(voacapHour(vtarget, t), 0, best[1] / base, pd, calibrationOffsets(calibration, lat, lon, t, kp)[p.id], false, station);
+      } else pd = applyStationSimple(pd, station);
       var ends = targetGrayline(lat, lon, path.lat, path.lon, t);
       if (ends.length) { pd = applyGrayline(pd, k >= ABSORB_REPORT_K); pd.grayline_at = ends; }
       var mid = hopPts[0];
@@ -887,7 +921,7 @@
   function targetSpotRadius(km) { return clamp(TARGET_SPOT_FAR[0] * km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2]); }
 
   /* Spotpar mellom stedet og målet → {target: {bånd: {st, act, snr, obs, open, src}}} for applyWspr. */
-  function targetSpots(lat, lon, path, spots) {
+  function targetSpots(lat, lon, path, spots, station) {
     if (!spots) return {};
     if (path["class"] === "nvis") {
       var near = wsprNowcast(lat, lon, spots.cells || []).nvis;
@@ -919,7 +953,7 @@
     var out = {}, any = false;
     Object.keys(acc).forEach(function (band) {
       var a = acc[band], snr = a.sw > 0 ? a.snr / a.sw : null, act = Math.min(a.here, a.there), open = a.st >= TARGET_SPOT_OPEN_MIN, obs = null;
-      if (open) obs = snr == null ? null : Math.max(1, snrRate(snr));
+      if (open) obs = snr == null ? null : Math.max(1, snrRate(snr + (station ? station.db : 0), station ? station.levels : null));
       else if (a.raw === 0 && act >= WSPR_ACTIVE_MIN) obs = 0;
       if (a.raw === 0 && obs == null) return;
       out[band] = { st: round2(a.st), act: round2(act), snr: snr == null ? null : Math.round(snr * 10) / 10, obs: obs, open: open, src: a.src };
@@ -940,6 +974,7 @@
     AURORA_KP0: AURORA_KP0, OVATION_MIN: OVATION_MIN, OVATION_DB: OVATION_DB, ABSORB_REPORT_K: ABSORB_REPORT_K,
     sunElev: sunElev, grayline: grayline, GRAYLINE_MAX_MHZ: GRAYLINE_MAX_MHZ, GRAYLINE_PATHS: GRAYLINE_PATHS,
     calibrationCell: calibrationCell, calibrationOffsets: calibrationOffsets,
+    stationProfile: stationProfile, stationSteps: stationSteps, MODE_LEVELS: MODE_LEVELS, STATION_REF_W: STATION_REF_W, STATION_REF_DBI: STATION_REF_DBI,
     wsprNowcast: wsprNowcast, spotsNowcast: wsprNowcast, mergeSpots: mergeSpots, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM,
     bearing: bearing, targetPath: targetPath, targetCorners: targetCorners, voacapTarget: voacapTarget,
     nowcastTarget: nowcastTarget, addTarget: addTarget, TARGET_NVIS_KM: TARGET_NVIS_KM,

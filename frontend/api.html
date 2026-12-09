@@ -73,7 +73,7 @@ button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); ba
         <tr><td><code>index.json</code></td><td>Beskrivelse av API-et: bånd og frekvenser, avstandsklasser, hva ratingene betyr, rutenettet og listen over faste steder.</td></tr>
         <tr><td><code>places/{id}.json</code></td><td>Prognose for et fast sted, regnet for stedets eksakte koordinater. For eksempel <code>places/oslo.json</code>, <code>places/tromso.json</code>, <code>places/new-york.json</code>. Alle id-ene står i <code>index.json</code>.</td></tr>
         <tr><td><code>forecast/{lat}_{lon}.json</code></td><td>Prognose for et punkt i et rutenett over hele kloden, hver 5. breddegrad (−70 til 80) og hver 10. lengdegrad (−180 til 170). For eksempel <code>forecast/60_10.json</code> eller <code>forecast/-35_150.json</code>.</td></tr>
-        <tr><td><code>forecast.php?lat=…&amp;lon=…</code></td><td>Prognose for et hvilket som helst sted, regnet på serveren ved hvert kall, med ferske spotter (høyst ti minutter gamle) fra WSPR, PSKReporter, Reverse Beacon Network og DX-cluster. Se <a href="#live">under</a>. Med <code>&amp;to=…</code> også prognosen mot et mål, langs storsirkelen dit (se <a href="#maal">prognose mot et mål</a>).</td></tr>
+        <tr><td><code>forecast.php?lat=…&amp;lon=…</code></td><td>Prognose for et hvilket som helst sted, regnet på serveren ved hvert kall, med ferske spotter (høyst ti minutter gamle) fra WSPR, PSKReporter, Reverse Beacon Network og DX-cluster. Se <a href="#live">under</a>. Med <code>&amp;to=…</code> også prognosen mot et mål, langs storsirkelen dit (se <a href="#maal">prognose mot et mål</a>). Med <code>&amp;mode=…&amp;power=…&amp;gain=…</code> regnet for din egen stasjon (se <a href="#stasjon">din stasjon</a>).</td></tr>
         <tr><td><code>angle.php?km=…&amp;mhz=…</code></td><td>Utstrålingsvinkel: regner ut hvilken vinkel som treffer et punkt et gitt antall km unna på en gitt frekvens, med reell refleksjonshøyde og jordkrumning. Se <a href="#vinkel">under</a>.</td></tr>
         <tr><td><code>history.php?type=…</code></td><td>Historikk fra databasen: hver spottgruppe time for time med målt og ventet SNR og rating, treffsikkerhet per døgn, loggede timer og tidligere kalibreringer. Se <a href="#historikk">under</a>.</td></tr>
         <tr><td><code>../../data/calib/calibration.json</code></td><td>Kalibreringen modellen bruker: SNR-korreksjon i dB per avstand, bånd, lokal soltid, breddegradssone og Kp. Se <a href="#kalibrering">under</a>.</td></tr>
@@ -223,6 +223,7 @@ for step in d["forecast"][:12]:
         <tr><td><code>step</code></td><td>Minutter per steg, 30 eller 60. Standard 30.</td></tr>
         <tr><td><code>steps</code></td><td>Antall steg, høyst 72 timer. Standard 48 timer.</td></tr>
         <tr><td><code>to</code></td><td>Et mål, som Maidenhead-lokator (for eksempel <code>PM95</code>) eller <code>lat,lon</code>. Valgfritt; se <a href="#maal">prognose mot et mål</a>.</td></tr>
+        <tr><td><code>mode</code>, <code>power</code>, <code>gain</code></td><td>Din stasjon: modus (<code>ft8</code>, <code>cw</code> eller <code>ssb</code>), effekt i watt og antennegevinst i dBi. Valgfrie; se <a href="#stasjon">din stasjon</a>.</td></tr>
       </tbody>
     </table></div>
 <pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;step=60" | jq '.spots.sources, .spots.obs.dx["20m"]'</code></pre>
@@ -278,6 +279,28 @@ for step in d["forecast"][:12]:
       </tbody>
     </table></div>
     <p>Stien mot målet rettes etter spotparene mellom stedet og målet (<code>target.spots</code>), på samme måte som avstandsklassene rettes etter spottene rundt stedet: høyst ett trinn, avtagende over et par timer, og endrede bånd har <code>wspr</code>. Kalibreringen mot spotter brukes for den avstandsklassen stien ligner mest. Et ugyldig mål gir HTTP 400 med <code>{"error": "…"}</code>.</p>
+  </section>
+
+  <section id="stasjon">
+    <h2>Din stasjon</h2>
+    <p>Uten disse parametrene regnes prognosen for standardstasjonen (100 W, 2 dBi, blandede grenser 15/30/45 dB-Hz). Med dem regnes ratingene, LUF og den målte ratingen fra spotter (<code>spots.obs[…].obs</code> og <code>target.spots</code>) for din stasjon. Hver parameter kan oppgis alene; de andre får standardverdien. Gjelder både avstandsklassene og <code>paths.target</code>.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Parameter</th><th>Betydning</th></tr></thead>
+      <tbody>
+        <tr><td><code>mode</code></td><td><code>ft8</code>, <code>cw</code> eller <code>ssb</code>. Bestemmer grensene for svakt, godt og meget godt (se <a href="modell.html#stasjon">modellsiden</a>). <code>standard</code> eller tom er det samme som å utelate den.</td></tr>
+        <tr><td><code>power</code></td><td>Effekt i watt, 0,1–1500. Standard 100.</td></tr>
+        <tr><td><code>gain</code></td><td>Antennegevinst i dBi, −20–20. Standard 2 (dipol).</td></tr>
+      </tbody>
+    </table></div>
+<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;step=60&amp;mode=ft8&amp;power=10&amp;gain=0" \
+  | jq '.station, .hours[0].paths.dx.bands["20m"]'</code></pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Felt</th><th>Betydning</th></tr></thead>
+      <tbody>
+        <tr><th>station</th><td><code>null</code> for standardstasjonen. Ellers <code>mode</code> (eller <code>null</code>), <code>power</code> og <code>gain</code> slik de ble brukt, <code>tx</code> og <code>rx</code> (dB mot standardstasjonen når du sender og lytter), <code>db</code> (den svakeste av dem, som legges til signal/støy) og <code>levels</code> (grensene for svakt, godt og meget godt i dB-Hz).</td></tr>
+      </tbody>
+    </table></div>
+    <p><code>spots.obs[…].snr</code> er fortsatt dB-Hz ved 100 W, uansett stasjon. De statiske JSON-filene gjelder alltid standardstasjonen. Ugyldige verdier gir HTTP 400 med <code>{"error": "…"}</code>.</p>
   </section>
 
   <section id="vinkel">

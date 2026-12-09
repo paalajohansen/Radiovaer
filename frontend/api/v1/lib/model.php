@@ -271,11 +271,55 @@ function voacap_bands(): array
     return array_values(array_filter(BANDS, fn($b) => $b['mhz'] >= 2 && $b['mhz'] <= 30));
 }
 
-function snr_rate(float $snr): int
+function snr_rate(float $snr, ?array $levels = null): int
 {
     $n = 0;
-    foreach (SNR_LEVELS as $l) if ($snr >= $l) $n++;
+    foreach ($levels ?? SNR_LEVELS as $l) if ($snr >= $l) $n++;
     return $n;
+}
+
+// ---------- Din egen stasjon (som station_profile i model.py) ----------
+// Tabellene er regnet for 100 W og 2 dBi. Grensene for svakt/godt/meget godt per modus i dB-Hz.
+const STATION_REF_W = 100.0;
+const STATION_REF_DBI = 2.0;
+const MODE_LEVELS = ['ft8' => [13.0, 23.0, 33.0], 'cw' => [22.0, 32.0, 42.0], 'ssb' => [37.0, 45.0, 53.0]];
+const STATION_POWER = [0.1, 1500.0];
+const STATION_GAIN = [-20.0, 20.0];
+const STATION_STEP_DB = 12.0;
+
+/** Din stasjon som justering, eller null for standardstasjonen (se station_profile i model.py). */
+function station_profile(?string $mode = null, ?float $powerW = null, ?float $gainDbi = null): ?array
+{
+    $mode = $mode === null || $mode === '' ? null : strtolower($mode);
+    if ($mode !== null && !isset(MODE_LEVELS[$mode])) throw new \InvalidArgumentException("ukjent modus: $mode");
+    if ($mode === null && $powerW === null && $gainDbi === null) return null;
+    $p = $powerW === null ? STATION_REF_W : clamp($powerW, ...STATION_POWER);
+    $g = $gainDbi === null ? STATION_REF_DBI : clamp($gainDbi, ...STATION_GAIN);
+    $tx = 10 * log10($p / STATION_REF_W) + $g - STATION_REF_DBI;
+    $rx = $g - STATION_REF_DBI;
+    return ['mode' => $mode, 'power' => round($p, 1), 'gain' => round($g, 1), 'tx' => round($tx, 1), 'rx' => round($rx, 1),
+        'db' => round(min($tx, $rx), 1), 'levels' => MODE_LEVELS[$mode] ?? SNR_LEVELS];
+}
+
+function station_steps(?array $station): int
+{
+    if (!$station) return 0;
+    $m = $station['db'] - ($station['levels'][1] - SNR_LEVELS[1]);
+    return (int)clamp(round_away($m / STATION_STEP_DB), -2, 2);
+}
+
+function apply_station_simple(array $pd, ?array $station): array
+{
+    $s = station_steps($station);
+    if ($s) {
+        foreach ($pd['bands'] as $name => $b) {
+            if ($b['rating'] > 0) {
+                $r = (int)clamp($b['rating'] + $s, 0, 3);
+                $pd['bands'][$name] = ['rating' => $r, 'es' => $b['es'] && $r > 0];
+            }
+        }
+    }
+    return $pd;
 }
 
 function mix(array $a, array $b, float $f): array
@@ -335,8 +379,10 @@ function voacap_hour(array $vp, float $t): array
 /** Se voacap_path i model.py. $offsets er [bånd => dB] fra kalibreringen; med $trace får svaret
  * også 'snr' => [bånd => dB] før kalibreringen. */
 function voacap_path(array $vp, int $hour, float $ratio, array $simple,
-                     ?array $offsets = null, bool $trace = false): array
+                     ?array $offsets = null, bool $trace = false, ?array $station = null): array
 {
+    $gain = $station ? (float)$station['db'] : 0.0;
+    $levels = $station ? $station['levels'] : SNR_LEVELS;
     $vb = voacap_bands();
     $order = array_keys($vb);
     usort($order, fn($a, $b) => $vb[$a]['mhz'] <=> $vb[$b]['mhz']);
@@ -346,13 +392,13 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple,
     foreach ($snr as $k => $s) if ($s > $snr[$peak]) $peak = $k;
     $muf = $vp['muf'][$hour] * $ratio;
     $bands = $simple['bands'];
-    $cal = array_map(fn($k) => (float)($offsets[$vb[$k]['name']] ?? 0.0), $order);
+    $cal = array_map(fn($k) => (float)($offsets[$vb[$k]['name']] ?? 0.0) + $gain, $order);
     $raw = [];
     foreach ($freqs as $k => $f) {
         $name = $vb[$order[$k]]['name'];
         $s = $k > $peak ? snr_at($freqs, $snr, max($freqs[$peak], $f / $ratio)) : $snr[$k];
         $raw[$name] = round($s, 1);
-        $r = snr_rate($s + $cal[$k]);
+        $r = snr_rate($s + $cal[$k], $levels);
         if ($f > $muf) $r = min($r, 1);
         $bands[$name] = ['rating' => $r, 'es' => false];
     }
@@ -364,7 +410,7 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple,
             $bands[$b['name']] = ['rating' => $b['mhz'] <= $muf ? $bands[$hi]['rating'] : 0, 'es' => false];
         }
     }
-    $good = SNR_LEVELS[0];
+    $good = $levels[0];
     if (count(array_filter($cal, fn($c) => $c != 0.0)) > 0) {
         foreach ($snr as $k => $x) $snr[$k] = $x + $cal[$k];
         $peak = 0;
@@ -562,7 +608,7 @@ function apply_grayline(array $pd, bool $aurora): array
 function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, callable $kpAt,
                   $correction = 1.0, ?array $voacap = null, ?float $voacapSfi = null, ?array $events = null,
                   array $measured = [], int $stepMinutes = 60, ?array $calibration = null,
-                  bool $trace = false): array
+                  bool $trace = false, ?array $station = null): array
 {
     $step = $stepMinutes * 60;
     $start = floor($start / $step) * $step;
@@ -600,10 +646,12 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
                     }
                     $ratio *= $anchor[$p['id']] ** $decay;
                 }
-                $pd = voacap_path($vp, 0, $ratio, $pd, $offs[$p['id']] ?? null, $trace);
+                $pd = voacap_path($vp, 0, $ratio, $pd, $offs[$p['id']] ?? null, $trace, $station);
                 if (isset($anchor[$p['id']]) && $decay >= ANCHOR_CLOSED_MIN) {
                     foreach (BANDS as $b) if ($b['mhz'] > $pd['muf']) $pd['bands'][$b['name']] = ['rating' => 0, 'es' => false];
                 }
+            } else {
+                $pd = apply_station_simple($pd, $station);
             }
             [$ks, $parts] = absorption_k((float)DLAYER_PASSES[$p['id']], $geo[$p['id']], $t, $ahead, $kp, $ev, $sub, $wOv);
             $kMed = median($ks);
@@ -802,8 +850,10 @@ const WSPR_TAU_H = 2.0;
 const WSPR_MAX_AGE_H = 2.0;
 const SPOT_WEIGHT = ['wspr' => 1.0, 'pskr' => 1.0, 'rbn' => 1.0, 'dxc' => 0.5];
 
-function wspr_nowcast(float $lat, float $lon, array $cells): array
+function wspr_nowcast(float $lat, float $lon, array $cells, ?array $station = null): array
 {
+    $gain = $station ? (float)$station['db'] : 0.0;
+    $levels = $station ? $station['levels'] : SNR_LEVELS;
     $acc = [];
     foreach ($cells as $c) {
         $d = distance_km($lat, $lon, $c['lat'], $c['lon']);
@@ -832,7 +882,7 @@ function wspr_nowcast(float $lat, float $lon, array $cells): array
             $snr = $a['sw'] > 0 ? $a['snr'] / $a['sw'] : null;
             $obs = null;
             $open = $a['st'] >= WSPR_OPEN_MIN;
-            if ($open) $obs = $snr === null ? null : max(1, snr_rate($snr));
+            if ($open) $obs = $snr === null ? null : max(1, snr_rate($snr + $gain, $levels));
             elseif (in_array($pid, WSPR_CLOSED_PATHS, true) && $a['raw'] == 0 && $a['act'] >= WSPR_ACTIVE_MIN) $obs = 0;
             $out[$pid][$band] = ['st' => round2($a['st']), 'act' => round2($a['act']),
                 'snr' => $snr === null ? null : round($snr, 1), 'obs' => $obs, 'open' => $open, 'src' => (object)$a['src']];
@@ -906,7 +956,7 @@ function target_spot_radius(float $km): float
 }
 
 /** Spotpar mellom stedet og målet → ['target' => [bånd => st, act, snr, obs, open, src]] for apply_wspr. */
-function target_spots(float $lat, float $lon, array $path, ?array $spots): array
+function target_spots(float $lat, float $lon, array $path, ?array $spots, ?array $station = null): array
 {
     if (!$spots) return [];
     if ($path['class'] === 'nvis') {
@@ -960,7 +1010,7 @@ function target_spots(float $lat, float $lon, array $path, ?array $spots): array
         $act = min($a['here'], $a['there']);
         $open = $a['st'] >= TARGET_SPOT_OPEN_MIN;
         $obs = null;
-        if ($open) $obs = $snr === null ? null : max(1, snr_rate($snr));
+        if ($open) $obs = $snr === null ? null : max(1, snr_rate($snr + ($station ? (float)$station['db'] : 0.0), $station['levels'] ?? null));
         elseif ($a['raw'] == 0 && $act >= WSPR_ACTIVE_MIN) $obs = 0;
         if ($a['raw'] == 0 && $obs === null) continue;
         $out[$band] = ['st' => round2($a['st']), 'act' => round2($act), 'snr' => $snr === null ? null : round($snr, 1),
@@ -1113,7 +1163,8 @@ function es_seen_at(array $pt, float $t, float $f, array $cells): int
 
 /** Legger prognosen mot målet inn som paths.target i hvert steg (som add_target i model.py). */
 function add_target(array $hours, float $lat, float $lon, array $path, float $sfi, callable $kpAt, $correction = 1.0,
-                    ?array $vtarget = null, ?float $voacapSfi = null, ?array $events = null, ?array $calibration = null): array
+                    ?array $vtarget = null, ?float $voacapSfi = null, ?array $events = null, ?array $calibration = null,
+                    ?array $station = null): array
 {
     if (!$hours) return $hours;
     if ($path['class'] === 'nvis') {
@@ -1158,7 +1209,9 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
             $q = $best[0];
             $base = iono($q[0], $q[1], $t, $voacapSfi ?? $sfi, 0)['fof2'];
             $offs = calibration_offsets($calibration, $lat, $lon, $t, $kp)[$p['id']] ?? null;
-            $pd = voacap_path(voacap_hour($vtarget, $t), 0, $best[1] / $base, $pd, $offs);
+            $pd = voacap_path(voacap_hour($vtarget, $t), 0, $best[1] / $base, $pd, $offs, false, $station);
+        } else {
+            $pd = apply_station_simple($pd, $station);
         }
         $ends = target_grayline($lat, $lon, (float)$path['lat'], (float)$path['lon'], $t);
         if ($ends) { $pd = apply_grayline($pd, $k >= ABSORB_REPORT_K); $pd['grayline_at'] = $ends; }

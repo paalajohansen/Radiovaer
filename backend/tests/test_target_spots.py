@@ -118,16 +118,22 @@ def _jobs():
     out = []
     for name, tgt in (("new_york", NEW_YORK), ("tokyo", TOKYO), ("bergen", (60.39, 5.32)), ("roma", (41.9, 12.5))):
         out.append({"name": name, "tlat": tgt[0], "tlon": tgt[1], "sets": sets})
+    # Egen stasjon: QRP SSB og FT8 med beam mot New York.
+    out.append({**out[0], "name": "new_york_ssb_qrp", "station": {"mode": "ssb", "power": 5, "gain": 0}})
+    out.append({**out[0], "name": "new_york_ft8_beam", "station": {"mode": "ft8", "power": 100, "gain": 7}})
     return out
 
 
 def python(job):
     start = datetime(2026, 12, 8, 20, tzinfo=timezone.utc)
     kp = lambda _t: 2  # noqa: E731
+    s = job.get("station")
+    st = model.station_profile(s.get("mode"), s.get("power"), s.get("gain")) if s else None
     sp = model.merge_spots(job["sets"])
     path = model.target_path(*OSLO, job["tlat"], job["tlon"])
-    hours = model.add_target(model.forecast(*OSLO, start, 8, 150, kp, step_minutes=30), *OSLO, path, 150, kp)
-    obs = model.target_spots(*OSLO, path, sp)
+    hours = model.add_target(model.forecast(*OSLO, start, 8, 150, kp, step_minutes=30, station=st), *OSLO, path, 150, kp,
+                             station=st)
+    obs = model.target_spots(*OSLO, path, sp, st)
     model.apply_wspr(hours, obs, datetime.fromisoformat(sp["time"].replace("Z", "+00:00")))
     return {"obs": obs, "hours": hours}
 
@@ -145,9 +151,11 @@ def test_js_matches_python(job):
 const m = require({json.dumps(str(MODEL_JS))});
 const job = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const start = Date.parse("2026-12-08T20:00:00Z"), kp = () => 2;
+const st = job.station ? m.stationProfile(job.station.mode, job.station.power, job.station.gain) : null;
 const sp = m.mergeSpots(job.sets), path = m.targetPath({OSLO[0]}, {OSLO[1]}, job.tlat, job.tlon);
-const hours = m.addTarget(m.forecast({OSLO[0]}, {OSLO[1]}, start, 8, 150, kp, 1, null, null, null, [], 30), {OSLO[0]}, {OSLO[1]}, path, 150, kp);
-const obs = m.targetSpots({OSLO[0]}, {OSLO[1]}, path, sp);
+const hours = m.addTarget(m.forecast({OSLO[0]}, {OSLO[1]}, start, 8, 150, kp, 1, null, null, null, [], 30, null, false, st), {OSLO[0]}, {OSLO[1]}, path, 150, kp,
+  1, null, null, null, null, st);
+const obs = m.targetSpots({OSLO[0]}, {OSLO[1]}, path, sp, st);
 m.applyWspr(hours, obs, Date.parse(sp.time));
 process.stdout.write(JSON.stringify({{obs, hours}}));
 """

@@ -207,6 +207,12 @@ def _jobs():
                           "15m": [[[12.0, 12.0]] * 3 if b < 2 else [[0.0, 0.0]] * 3 for b in range(8)],
                           "30m": [[[-8.0, -8.0]] * 3 for _ in range(8)]}}}
     next(j for j in out if j["name"] == "tokyo")["cal"] = cal
+    # Egen stasjon: QRP FT8 med kompromissantenne mot New York, og CW med beam (enkel modell) mot Alaska.
+    ny = next(j for j in out if j["name"] == "new_york")
+    out.append({**ny, "name": "station_ft8_qrp", "station": {"mode": "ft8", "power": 5, "gain": -6}})
+    out.append({**next(j for j in out if j["name"] == "storm"), "name": "station_cw_beam",
+                "station": {"mode": "cw", "power": 400, "gain": 8}})
+    out.append({**ny, "name": "station_ssb", "cal": cal, "station": {"mode": "ssb"}})
     next(j for j in out if j["name"] == "new_york")["cal"] = cal
     for j in out:
         j["lats"], j["lons"] = voacap.LATS, voacap.LONS
@@ -216,9 +222,10 @@ def _jobs():
 def python(job):
     start = datetime.fromisoformat(job["start"].replace("Z", "+00:00"))
     kp_at = lambda _t: job["kp"]  # noqa: E731
+    st = model.station_profile(job["station"].get("mode"), job["station"].get("power"), job["station"].get("gain")) if "station" in job else None
     vc = model.voacap_at(job["lat"], job["lon"], job["rows"]) if "rows" in job else None
     fc = model.forecast(job["lat"], job["lon"], start, job["hours"], job["sfi"], kp_at, voacap=vc,
-                        voacap_sfi=job.get("vsfi"), events=job.get("events"), step_minutes=job.get("step", 60))
+                        voacap_sfi=job.get("vsfi"), events=job.get("events"), step_minutes=job.get("step", 60), station=st)
     path = model.target_path(job["lat"], job["lon"], job["tlat"], job["tlon"])
     nc, corr = None, 1.0
     if "stations" in job:
@@ -226,7 +233,7 @@ def python(job):
         corr = nc
     vt = model.voacap_target(job["lat"], job["lon"], job["corners"], path["az"], path["km"]) if "corners" in job else None
     fc = model.add_target(fc, job["lat"], job["lon"], path, job["sfi"], kp_at, corr, vt, job.get("vsfi"), job.get("events"),
-                          job.get("cal"))
+                          job.get("cal"), st)
     return {"path": path, "nc": nc, "corners": [list(c) for c in model.target_corners(job["lat"], job["lon"], job["lats"], job["lons"])],
             "fc": fc}
 
@@ -236,13 +243,14 @@ def run_js(job):
 const m = require({json.dumps(str(MODEL_JS))});
 const job = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const kpAt = () => job.kp, start = Date.parse(job.start);
+const st = job.station ? m.stationProfile(job.station.mode, job.station.power, job.station.gain) : null;
 const vc = job.rows ? m.voacapAt(job.lat, job.lon, job.rows) : null;
-let fc = m.forecast(job.lat, job.lon, start, job.hours, job.sfi, kpAt, 1, vc, job.vsfi == null ? null : job.vsfi, job.events || null, [], job.step || 60);
+let fc = m.forecast(job.lat, job.lon, start, job.hours, job.sfi, kpAt, 1, vc, job.vsfi == null ? null : job.vsfi, job.events || null, [], job.step || 60, null, false, st);
 const path = m.targetPath(job.lat, job.lon, job.tlat, job.tlon);
 let nc = null, corr = 1;
 if (job.stations) {{ nc = m.nowcastTarget(job.lat, job.lon, start, job.stations, job.sfi, kpAt, path); corr = nc; }}
 const vt = job.corners ? m.voacapTarget(job.lat, job.lon, job.corners, path.az, path.km) : null;
-fc = m.addTarget(fc, job.lat, job.lon, path, job.sfi, kpAt, corr, vt, job.vsfi == null ? null : job.vsfi, job.events || null, job.cal || null);
+fc = m.addTarget(fc, job.lat, job.lon, path, job.sfi, kpAt, corr, vt, job.vsfi == null ? null : job.vsfi, job.events || null, job.cal || null, st);
 process.stdout.write(JSON.stringify({{path, nc, corners: m.targetCorners(job.lat, job.lon, job.lats, job.lons), fc}}));
 """
     res = subprocess.run(["node", "-e", script], input=json.dumps(job), capture_output=True, text=True, check=True)
