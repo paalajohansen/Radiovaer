@@ -393,38 +393,112 @@ const STATION_GAIN = [-20.0, 20.0];
 const STATION_STEP_DB = 12.0;
 
 /** Din stasjon som justering, eller null for standardstasjonen (se station_profile i model.py). */
-function station_profile(?string $mode = null, ?float $powerW = null, ?float $gainDbi = null): ?array
+function station_profile(?string $mode = null, ?float $powerW = null, ?float $gainDbi = null, $noise = null): ?array
 {
     $mode = $mode === null || $mode === '' ? null : strtolower($mode);
     if ($mode !== null && !isset(MODE_LEVELS[$mode])) throw new \InvalidArgumentException("ukjent modus: $mode");
-    if ($mode === null && $powerW === null && $gainDbi === null) return null;
+    $noise = noise_value($noise);
+    if ($mode === null && $powerW === null && $gainDbi === null && $noise === null) return null;
     $p = $powerW === null ? STATION_REF_W : clamp($powerW, ...STATION_POWER);
     $g = $gainDbi === null ? STATION_REF_DBI : clamp($gainDbi, ...STATION_GAIN);
     $tx = 10 * log10($p / STATION_REF_W) + $g - STATION_REF_DBI;
     $rx = $g - STATION_REF_DBI;
     return ['mode' => $mode, 'power' => round($p, 1), 'gain' => round($g, 1), 'tx' => round($tx, 1), 'rx' => round($rx, 1),
-        'db' => round(min($tx, $rx), 1), 'levels' => MODE_LEVELS[$mode] ?? SNR_LEVELS];
+        'db' => round(min($tx, $rx), 1), 'levels' => MODE_LEVELS[$mode] ?? SNR_LEVELS, 'noise' => $noise];
 }
 
-function station_steps(?array $station): int
+function station_steps(?array $station, ?float $db = null): int
 {
     if (!$station) return 0;
-    $m = $station['db'] - ($station['levels'][1] - SNR_LEVELS[1]);
+    $m = ($db ?? $station['db']) - ($station['levels'][1] - SNR_LEVELS[1]);
     return (int)clamp(round_away($m / STATION_STEP_DB), -2, 2);
+}
+
+/** Stasjonsjusteringen i dB for ett bånd, med støyen hvis station_at har regnet den. */
+function station_band_db(?array $station, string $band): float
+{
+    if (!$station) return 0.0;
+    return (float)($station['bands_db'][$band] ?? $station['db']);
 }
 
 function apply_station_simple(array $pd, ?array $station): array
 {
-    $s = station_steps($station);
-    if ($s) {
-        foreach ($pd['bands'] as $name => $b) {
-            if ($b['rating'] > 0) {
-                $r = (int)clamp($b['rating'] + $s, 0, 3);
-                $pd['bands'][$name] = ['rating' => $r, 'es' => $b['es'] && $r > 0];
-            }
+    if (!$station) return $pd;
+    foreach ($pd['bands'] as $name => $b) {
+        $s = station_steps($station, station_band_db($station, $name));
+        if ($s && $b['rating'] > 0) {
+            $r = (int)clamp($b['rating'] + $s, 0, 3);
+            $pd['bands'][$name] = ['rating' => $r, 'es' => $b['es'] && $r > 0];
         }
     }
     return $pd;
+}
+
+// ---------- Støy der du bor (ITU-R P.372, som i model.py) ----------
+const NOISE_ENVS = ['city' => [76.8, 27.7], 'residential' => [72.5, 27.7], 'rural' => [67.2, 27.7], 'quiet' => [53.6, 28.6]];
+const NOISE_REF = 'residential';
+const NOISE_OFFSET = [-25.0, 25.0];
+const GALACTIC = [52.0, 23.0];
+const ATMOS_NIGHT = [95.0, 0.6, 6.0];
+const ATMOS_DAY_DB = 28.0;
+const ATMOS_SLOPE = [45.0, 30.0];
+const NOISE_SUMMER_DAY = 171.5;
+const YEAR_DAYS = 365.2422;
+
+/** Støymiljøet: nøkkel i NOISE_ENVS, tall (dB over boligstrøk) eller null. Se noise_value i model.py. */
+function noise_value($noise)
+{
+    if ($noise === null || $noise === '') return null;
+    if (is_string($noise)) {
+        $key = strtolower(trim($noise));
+        if (isset(NOISE_ENVS[$key])) return $key;
+        $key = str_replace(',', '.', $key);
+        if (!is_numeric($key)) throw new \InvalidArgumentException("ukjent støymiljø: $noise");
+        $noise = (float)$key;
+    }
+    return round(clamp((float)$noise, ...NOISE_OFFSET), 1);
+}
+
+function manmade_fa($noise, float $f): float
+{
+    [$c, $d] = is_string($noise) ? NOISE_ENVS[$noise] : [NOISE_ENVS[NOISE_REF][0] + (float)($noise ?? 0.0), NOISE_ENVS[NOISE_REF][1]];
+    return $c - $d * log10($f);
+}
+
+function atmos_fa(float $lat, float $lon, float $t, float $f): float
+{
+    $d = ($t - J2000) / 86400;
+    $summer = cos(2 * M_PI * ($d - NOISE_SUMMER_DAY) / YEAR_DAYS) * ($lat >= 0 ? 1 : -1);
+    $alat = abs($lat);
+    $night = ATMOS_NIGHT[0] - ATMOS_NIGHT[1] * $alat + ATMOS_NIGHT[2] * $summer * min(1.0, $alat / 20);
+    $w = clamp((sun_cos($lat, $lon, $t) + 0.1) / 0.3, 0, 1);
+    return $night - ATMOS_DAY_DB * $w - (ATMOS_SLOPE[0] + (ATMOS_SLOPE[1] - ATMOS_SLOPE[0]) * $w) * log10($f);
+}
+
+function noise_fa($noise, float $lat, float $lon, float $t, float $f): float
+{
+    $parts = [manmade_fa($noise, $f), atmos_fa($lat, $lon, $t, $f), GALACTIC[0] - GALACTIC[1] * log10($f)];
+    return 10 * log10(array_sum(array_map(fn($x) => 10 ** ($x / 10), $parts)));
+}
+
+/** [bånd => dB] som mottaket blir bedre (+) eller dårligere (−) enn i boligstrøk. */
+function noise_delta($noise, float $lat, float $lon, float $t): array
+{
+    $out = [];
+    foreach (BANDS as $b) {
+        $out[$b['name']] = round(noise_fa(NOISE_REF, $lat, $lon, $t, $b['mhz']) - noise_fa($noise, $lat, $lon, $t, $b['mhz']), 1);
+    }
+    return $out;
+}
+
+/** Stasjonen ved tidspunktet $t, med støyen på mottakssiden per bånd (se station_at i model.py). */
+function station_at(?array $station, float $lat, float $lon, float $t): ?array
+{
+    if (!$station || ($station['noise'] ?? null) === null || $station['noise'] === NOISE_REF) return $station;
+    $nd = noise_delta($station['noise'], $lat, $lon, $t);
+    $station['noise_db'] = $nd;
+    $station['bands_db'] = array_map(fn($x) => round(min($station['tx'], $station['rx'] + $x), 1), $nd);
+    return $station;
 }
 
 function mix(array $a, array $b, float $f): array
@@ -486,7 +560,6 @@ function voacap_hour(array $vp, float $t): array
 function voacap_path(array $vp, int $hour, float $ratio, array $simple,
                      ?array $offsets = null, bool $trace = false, ?array $station = null): array
 {
-    $gain = $station ? (float)$station['db'] : 0.0;
     $levels = $station ? $station['levels'] : SNR_LEVELS;
     $vb = voacap_bands();
     $order = array_keys($vb);
@@ -497,7 +570,7 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple,
     foreach ($snr as $k => $s) if ($s > $snr[$peak]) $peak = $k;
     $muf = $vp['muf'][$hour] * $ratio;
     $bands = $simple['bands'];
-    $cal = array_map(fn($k) => (float)($offsets[$vb[$k]['name']] ?? 0.0) + $gain, $order);
+    $cal = array_map(fn($k) => (float)($offsets[$vb[$k]['name']] ?? 0.0) + station_band_db($station, $vb[$k]['name']), $order);
     $raw = [];
     foreach ($freqs as $k => $f) {
         $name = $vb[$order[$k]]['name'];
@@ -764,6 +837,7 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
         $wOv = ovation_weight($ov, $t);
         $gl = grayline($lat, $lon, $t);
         $offs = $voacap ? calibration_offsets($calibration, $lat, $lon, $t, $kp) : [];
+        $st = station_at($station, $lat, $lon, $t);
         $paths = [];
         foreach (PATHS as $p) {
             $io = $raw;
@@ -782,12 +856,12 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
                     }
                     $ratio *= $anchor[$p['id']] ** $decay;
                 }
-                $pd = voacap_path($vp, 0, $ratio, $pd, $offs[$p['id']] ?? null, $trace, $station);
+                $pd = voacap_path($vp, 0, $ratio, $pd, $offs[$p['id']] ?? null, $trace, $st);
                 if (isset($anchor[$p['id']]) && $decay >= ANCHOR_CLOSED_MIN) {
                     foreach (BANDS as $b) if ($b['mhz'] > $pd['muf']) $pd['bands'][$b['name']] = ['rating' => 0, 'es' => false];
                 }
             } else {
-                $pd = apply_station_simple($pd, $station);
+                $pd = apply_station_simple($pd, $st);
             }
             [$ks, $parts] = absorption_k((float)DLAYER_PASSES[$p['id']], $geo[$p['id']], $t, $ahead, $kp, $ev, $sub, $wOv);
             $kMed = median($ks);
@@ -815,8 +889,10 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
             }
             $paths[$p['id']] = $pd;
         }
-        $out[] = ['time' => iso($t), 'kp' => $kp, 'fof2' => round2($raw['fof2'] * correction_at($corr('nvis'), $ahead, $t)),
+        $hour = ['time' => iso($t), 'kp' => $kp, 'fof2' => round2($raw['fof2'] * correction_at($corr('nvis'), $ahead, $t)),
             'sun_cos' => round($raw['sun_cos'], 3), 'grayline' => $gl, 'paths' => $paths];
+        if ($st && isset($st['noise_db'])) $hour['noise_db'] = $st['noise_db'];
+        $out[] = $hour;
     }
     return $out;
 }
@@ -1210,6 +1286,28 @@ function confidence_dist(?array $cal, string $pid, string $band, float $ahead, f
 
 function conf_pct(float $x): int { return (int)floor($x * 100 + 0.5); }
 
+// Etterjustering av prosentene (som recal_pct i model.py): calibration.json "recal" har
+// maps[slag][avstand][ledetidsgruppe] = [[prosent ut av modellen, prosent det faktisk ble], ...],
+// lært av hvor ofte prognosene slo til (lib/verify.php). Ledetidsgruppe 0 er de første
+// CONF_RECAL_NEAR_H timene (der spottene teller), 1 resten.
+const CONF_RECAL_NEAR_H = 3.0;
+
+function recal_pct(?array $cal, string $kind, string $cls, float $ahead, int $x): int
+{
+    $knots = $cal['recal']['maps'][$kind][$cls][$ahead <= CONF_RECAL_NEAR_H ? 0 : 1] ?? null;
+    if (!$knots) return $x;
+    $n = count($knots);
+    if ($x <= $knots[0][0]) $y = $x + $knots[0][1] - $knots[0][0];
+    elseif ($x >= $knots[$n - 1][0]) $y = $x + $knots[$n - 1][1] - $knots[$n - 1][0];
+    else {
+        $i = 1;
+        while ($knots[$i][0] < $x) $i++;
+        [$x0, $y0] = $knots[$i - 1]; [$x1, $y1] = $knots[$i];
+        $y = $x1 > $x0 ? $y0 + ($y1 - $y0) * ($x - $x0) / ($x1 - $x0) : $y1;
+    }
+    return (int)floor(clamp($y, 1.0, 99.0) + 0.5);
+}
+
 /** Legger "p" (sannsynlighet i % for akkurat denne ratingen) og "p_open" (i % for at båndet går)
  * på hvert bånd. $obs er spottene rundt stedet (wspr_nowcast) fra $obsTime. Kjøres etter apply_wspr. */
 function apply_confidence(array $hours, ?array $cal = null, ?array $obs = null, ?float $obsTime = null, ?string $targetClass = null): array
@@ -1243,8 +1341,12 @@ function apply_confidence(array $hours, ?array $cal = null, ?array $obs = null, 
                     $sd = conf_peaked($o['obs'] !== null ? (int)$o['obs'] : max(1, $r), CONF_SPOT_HIT);
                     for ($k = 0; $k < 4; $k++) $d[$k] = (1 - $w) * $d[$k] + $w * $sd[$k];
                 }
-                $c['p'] = conf_pct($d[$r]);
-                $c['p_open'] = conf_pct(1 - $d[0]);
+                // Til slutt etterjusteringen mot det som faktisk skjedde (tom tabell: uendret).
+                $open0 = conf_pct(1 - $d[0]);
+                $open = recal_pct($cal, 'open', $cls, $ahead, $open0);
+                if ($r === 0) $c['p'] = $open === $open0 ? conf_pct($d[0]) : 100 - $open;
+                else $c['p'] = min($open, recal_pct($cal, 'exact', $cls, $ahead, conf_pct($d[$r])));
+                $c['p_open'] = $open;
                 $hours[$i]['paths'][$pid]['bands'][$name] = $c;
             }
         }
@@ -1443,6 +1545,7 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
         // Ekstra D-lagsdempning (nordlys, PCA, utbrudd) der strålen krysser D-laget.
         [$ks, $parts] = absorption_k((float)$passes, $dpts, $t, $ahead, $kp, $ev, subsolar_mlon($t), ovation_weight($ov, $t));
         $k = $ks[0];
+        $st = station_at($station, $lat, $lon, $t);
         $bands = [];
         foreach (BANDS as $b) $bands[$b['name']] = ['rating' => rate($b['mhz'], $muf, $luf), 'es' => false];
         $pd = ['muf' => round2($muf), 'luf' => round2($luf), 'bands' => $bands];
@@ -1450,16 +1553,16 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
             $q = $best[0];
             $base = iono($q[0], $q[1], $t, $voacapSfi ?? $sfi, 0)['fof2'];
             $offs = calibration_target_offsets($calibration, $lat, $lon, $t, $kp, $p['id'], (float)$path['km']);
-            $pd = voacap_path(voacap_hour($vtarget, $t), 0, $best[1] / $base, $pd, $offs, $trace, $station);
+            $pd = voacap_path(voacap_hour($vtarget, $t), 0, $best[1] / $base, $pd, $offs, $trace, $st);
             if ($trace) {
                 // Bare i PHP-API-et: SNR fra VOACAP før kalibrering og ratingen før justeringene under,
                 // så lib/reliability.php kan regne sannsynligheten for QSO (fjernes før svaret sendes).
-                $pd['trace'] = ['snr' => $pd['snr'], 'offs' => $offs ?? [],
+                $pd['trace'] = ['snr' => $pd['snr'], 'offs' => $offs ?? [], 'db' => $st['bands_db'] ?? null,
                     'r0' => array_map(fn($x) => $x['rating'], $pd['bands'])];
                 unset($pd['snr']);
             }
         } else {
-            $pd = apply_station_simple($pd, $station);
+            $pd = apply_station_simple($pd, $st);
         }
         $ends = target_grayline($lat, $lon, (float)$path['lat'], (float)$path['lon'], $t);
         if ($ends) { $pd = apply_grayline($pd, $k >= ABSORB_REPORT_K); $pd['grayline_at'] = $ends; }

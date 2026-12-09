@@ -5,7 +5,8 @@
  * Samtidig gjør denne fila to ting:
  *   1. Lagrer prognosen for hver senderlokator som ble hørt, slik den så ut 0, 1, 3, 6,
  *      12 og 24 timer fram (tabell conf_pred), for alle tre avstandene og båndene
- *      senderen brukte.
+ *      senderen brukte. Prognosen er flyttet mot WSPR-spottene fra timen før, som på
+ *      nettsiden, og prosentene den ville vist lagres også (verify.php).
  *   2. Gjør opp prognosene som gjaldt timen som nettopp ble logget: hva sa prognosen,
  *      og hva viste spottene? En sender som ble hørt på båndet, men ikke på Europa-
  *      eller DX-avstand, teller som «stengt» der (det er mange mottakere på de
@@ -20,6 +21,7 @@ declare(strict_types=1);
 namespace Radiovaer;
 
 require_once __DIR__ . '/model.php';
+require_once __DIR__ . '/verify.php';
 
 const CONF_SILENT_MIN_N = 6;          // så mange spotter fra senderen på båndet før stillhet teller
 const CONF_SILENT_PATHS = ['eu', 'dx'];
@@ -38,6 +40,7 @@ function conf_schema(\PDO $db): void
         day_ts INTEGER NOT NULL, path VARCHAR(4) NOT NULL, band VARCHAR(4) NOT NULL, lead_h INTEGER NOT NULL,
         kpc INTEGER NOT NULL, r_pred INTEGER NOT NULL, r_meas INTEGER NOT NULL, n INTEGER NOT NULL,
         PRIMARY KEY (day_ts, path, band, lead_h, kpc, r_pred, r_meas))');
+    verify_schema($db); // prosentene i conf_pred.probs og tellingene i conf_prob (verify.php)
 }
 
 /** Lagrer prognosene fra timen $hour for senderne i $rows (fra calib_compare) og gjør opp timen.
@@ -52,8 +55,10 @@ function conf_log(\PDO $db, int $hour, array $rows, array &$in, ?array $cal): in
     }
     $t = (float)($hour + 1800); // midt i timen, som calib_compare
     $steps = 2 * max(CONF_LEADS) + 1;
+    // WSPR-spottene fra timen før, som nettsiden ville brukt da (verify.php).
+    $cells = verify_cells($hour);
     $db->beginTransaction();
-    $st = $db->prepare('REPLACE INTO conf_pred (ts_valid, loc, band, path, lead_h, ts_issue, kpc, r_pred) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    $st = $db->prepare('REPLACE INTO conf_pred (ts_valid, loc, band, path, lead_h, ts_issue, kpc, r_pred, probs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
     foreach ($locs as $loc => $l) {
         $vrows = calib_voacap($in, $l['lat']);
         $vc = $vrows ? voacap_at($l['lat'], $l['lon'], $vrows) : null;
@@ -61,14 +66,19 @@ function conf_log(\PDO $db, int $hour, array $rows, array &$in, ?array $cal): in
         $nc = nowcast_paths($l['lat'], $l['lon'], $t, $in['stations'], $in['sfi'], $in['kpAt'], $in['tec'] ?? null);
         $measured = array_keys(array_filter($nc, fn($n) => count($n['stations']) > 0 || !empty($n['tec'])));
         $fc = forecast($l['lat'], $l['lon'], $t, $steps, $in['sfi'], $in['kpAt'], $nc, $vc, $vc ? $in['vsfi'] : null,
-            $in['events'], $measured, 30, $cal);
+            $in['events'], $measured, 30, $cal, true);
+        // Som på nettsiden: flyttet mot spottene, og prosentene slik de ville blitt vist.
+        $obs = $cells ? wspr_nowcast($l['lat'], $l['lon'], $cells) : null;
+        if ($obs) $fc = apply_wspr($fc, $obs, (float)$hour);
+        $probs = verify_probs($fc, $l['lat'], $l['lon'], $cal, $obs ?: null, $obs ? (float)$hour : null);
         foreach (CONF_LEADS as $lead) {
             $h = $fc[2 * $lead];
             $kpc = $h['kp'] >= CALIB_KP_SPLIT ? 1 : 0;
             foreach (array_keys($l['bands']) as $band) {
                 foreach (PATHS as $p) {
                     $st->execute([$hour + $lead * 3600, $loc, $band, $p['id'], $lead, $hour, $kpc,
-                        $h['paths'][$p['id']]['bands'][$band]['rating']]);
+                        $h['paths'][$p['id']]['bands'][$band]['rating'],
+                        verify_pack($probs[2 * $lead][$p['id']][$band])]);
                 }
             }
         }
@@ -87,9 +97,10 @@ function conf_resolve(\PDO $db, int $hour): int
         $meas["{$r['loc']}|{$r['band']}|{$r['path']}"] = (int)$r['r_meas'];
         $act["{$r['loc']}|{$r['band']}"] = ($act["{$r['loc']}|{$r['band']}"] ?? 0) + (int)$r['n'];
     }
-    $st = $db->prepare('SELECT loc, band, path, lead_h, kpc, r_pred FROM conf_pred WHERE ts_valid = ?');
+    $st = $db->prepare('SELECT loc, band, path, lead_h, kpc, r_pred, probs FROM conf_pred WHERE ts_valid = ?');
     $st->execute([$hour]);
     $add = [];
+    $done = [];
     foreach ($st->fetchAll(\PDO::FETCH_ASSOC) as $p) {
         $lb = "{$p['loc']}|{$p['band']}";
         if (!isset($act[$lb])) continue; // senderen var ikke på lufta: sier ingenting
@@ -99,6 +110,7 @@ function conf_resolve(\PDO $db, int $hour): int
         else continue;
         $k = implode('|', [$p['path'], $p['band'], (int)$p['lead_h'], (int)$p['kpc'], (int)$p['r_pred'], $rm]);
         $add[$k] = ($add[$k] ?? 0) + 1;
+        $done[] = $p + ['r_meas' => $rm];
     }
     $day = $hour - $hour % 86400;
     $db->beginTransaction();
@@ -112,8 +124,10 @@ function conf_resolve(\PDO $db, int $hour): int
         $get->closeCursor();
         $put->execute(array_merge($key, [$old + $n]));
     }
-    $db->prepare('DELETE FROM conf_pred WHERE ts_valid = ? OR ts_valid < ?')->execute([$hour, $hour - CONF_PRED_KEEP_S]);
     $db->commit();
+    // Stemmer prosentene? Telles opp i conf_prob (verify.php).
+    verify_count($db, $hour, $done);
+    $db->prepare('DELETE FROM conf_pred WHERE ts_valid = ? OR ts_valid < ?')->execute([$hour, $hour - CONF_PRED_KEEP_S]);
     return array_sum($add);
 }
 
