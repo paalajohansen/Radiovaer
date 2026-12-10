@@ -21,6 +21,13 @@ Publiseringen skriver den til `api/v1/lib/report_token.php` (stengt med `.htacce
 Den samme nøkkelen legges inn i ringqso sitt oppsett på serveren. Flere nøkler kan skilles med komma,
 så en ny kan legges inn før den gamle tas ut. Uten secret svarer endepunktet 503.
 
+Går ikke headerne gjennom, kan nøkkelen også sendes som feltet `"token"` i kroppen.
+
+**Feilsøking:** `GET report.php?status` (åpen, viser ingen nøkler, lokatorer eller kallesignaler) viser
+om nøkkel og database er på plass, de siste 20 kallene med svarkode, feilmelding og hvor nøkkelen kom fra
+(`header`, `bearer`, `body` eller `none`), og de siste 15 rapportene med `used_now` (om de teller i
+prognosen akkurat nå).
+
 Kroppen er én rapport som JSON-objekt, en liste, eller `{"reports": [...]}` (høyst 50). Skjema
 (`application/x-www-form-urlencoded`) med de samme feltene går også.
 
@@ -34,9 +41,9 @@ Kroppen er én rapport som JSON-objekt, en liste, eller `{"reports": [...]}` (h�
 | `heard` | nei | `false` = ikke hørt (da trengs ikke `report`) |
 | `noise` | nei, men viktig | Ditt støygulv på S-meteret: `S5`, `S9+10` |
 | `band` eller `mhz`/`khz` | ja | `80m` (eller `80`), eller frekvens innenfor et amatørbånd 160–6 m |
-| `mode` | nei | `ssb` (standard), `cw` eller `ft8` |
+| `mode` | nei | `ssb` (standard; også `lsb`, `usb`, `am`, `fm`), `cw` eller `ft8` (også `ft4`). Ukjent modus regnes som SSB |
 | `bw` | nei | Båndbredden S-meteret måler i, Hz (standard ssb 2400, cw 500, ft8 2500) |
-| `time` | nei | Når rapporten ble notert: unix-sekunder eller ISO 8601. Standard: nå. Høyst 7 døgn gammel |
+| `time` | nei | Når rapporten ble notert: unix-sekunder (eller millisekunder), ISO 8601 med sone, eller dato og klokkeslett uten sone (`2026-12-10 16:05:00`), som da er norsk tid. Standard: nå. Høyst 7 døgn gammel og høyst 5 minutter fram |
 | `antenna` / `gain` | nei | Din antenne: type (`dipole`, `endfed`, `vertical`, `yagi3`, … som `antenna=` i forecast.php) eller dBi. Ukjent type lagres som tekst og regnes som 2 dBi |
 | `power` | nei | Din effekt i watt (lagres, brukes ikke i omregningen, siden du var mottaker) |
 | `to_antenna` / `to_gain`, `to_power` | nei | Motstasjonens antenne og effekt (standard 2 dBi, 100 W) |

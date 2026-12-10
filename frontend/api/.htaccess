@@ -8,3 +8,13 @@
   AddType application/json .json
   AddCharset utf-8 .json
 </IfModule>
+# Skrive-API-et for ringqso (v1/report.php): aldri mellomlagret, og Authorization-headeren sendes
+# videre til PHP (CGI/FastCGI fjerner den ellers). ringqso bruker helst X-Radiovaer-Token.
+<IfModule mod_headers.c>
+  <Files "report.php">
+    Header set Cache-Control "no-store"
+  </Files>
+</IfModule>
+<IfModule mod_setenvif.c>
+  SetEnvIf Authorization "(.+)" HTTP_AUTHORIZATION=$1
+</IfModule>
