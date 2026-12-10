@@ -102,7 +102,12 @@ def make_cal(scale: float = 1.0) -> dict:
         for bi, b in enumerate(model.VOACAP_BANDS):
             snr[pid][b.name] = [[[round(scale * (((pi * 7 + bi * 3 + blk * 5 + z * 2 + k) % 21) - 10), 1)
                                   for k in range(2)] for z in range(3)] for blk in range(NBLOCK)]
-    return {"version": 1, "generated_at": "2026-12-08T03:30:00Z", "groups": 1234, "snr": snr}
+    # Lært MUF-grense på kort hold (calib_muf.php): ulik per blokk, så interpolasjonen i soltid prøves.
+    muf = {b: {"extra": [round(scale * (0.1 + 0.37 * ((blk * 3 + i) % 8)), 2) for blk in range(NBLOCK)],
+               "sigma": [round(0.3 + 0.07 * ((blk + i) % 5), 2) for blk in range(NBLOCK)]}
+           for i, b in enumerate(("80m", "60m", "40m"))}
+    return {"version": 1, "generated_at": "2026-12-08T03:30:00Z", "groups": 1234, "snr": snr,
+            "muf": {"version": 1, "block_hours": model.CALIB_BLOCK_H, "bands": muf}}
 
 
 

@@ -525,11 +525,13 @@ function rqso_group_rel(array $row, ?array $cal): ?float
     $levels = MODE_LEVELS[$row['mode'] ?? 'ssb'] ?? SNR_LEVELS;
     $snr = (float)$row['snr_model'] + (float)$row['snr_off'];
     $nvis = $row['path'] === 'nvis' ? $band : null;
+    // Det lærte på kort hold for stedet og midt i timen (som prognosen ville brukt).
+    $mx = $nvis !== null ? nvis_muf_extra($cal, (float)($row['lon'] ?? 0.0), (float)$row['ts'] + 1800) : null;
     $r = snr_rate($snr, $levels);
-    if ($mhz > (float)$row['muf'] + ($nvis !== null ? nvis_extra($band)[0] : 0.0)) $r = min($r, 1);
+    if ($mhz > (float)$row['muf'] + ($nvis !== null ? nvis_extra($band, $mx)[0] : 0.0)) $r = min($r, 1);
     $d = confidence_dist($cal, $row['path'], $band, 0.0, (float)$row['kp'], $r);
     $open = recal_pct($cal, 'open', $row['path'], 0.0, conf_pct(1 - $d[0]), $band);
-    $parts = rel_parts(['rating' => $r, 'es' => false, 'p_open' => $open], $snr, $r, rel_muf((float)$row['muf'], $mhz, $nvis), $levels);
+    $parts = rel_parts(['rating' => $r, 'es' => false, 'p_open' => $open], $snr, $r, rel_muf((float)$row['muf'], $mhz, $nvis, $mx), $levels);
     return (float)recal_pct($cal, 'rel', $row['path'], 0.0, (int)round(100 * rel_mix($parts, rel_weight($cal))), $band);
 }
 

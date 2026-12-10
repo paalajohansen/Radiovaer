@@ -313,7 +313,7 @@ function angle_link($dataDir, $lat, $lon, $to, $az, $km, $mhz, $t, $now, $statio
     // Uten retning (bare km): sjansen er p_open ganget med sjansen for at frekvensen er under MUF.
     if (!isset($b['rel']) && isset($b['p_open'])) {
         $cls = $pid === 'target' ? ($fc['target']['class'] ?? null) : $pid;
-        $m = $b['es'] ? 1.0 : Radiovaer\rel_muf((float)$pd['muf'], (float)$mhz, $cls === 'nvis' ? $band : null);
+        $m = $b['es'] ? 1.0 : Radiovaer\rel_muf((float)$pd['muf'], (float)$mhz, $cls === 'nvis' ? $band : null, $pd['muf_extra'] ?? null);
         $b['rel'] = (int)round(clampf($b['p_open'] * $m, 1, 99));
     }
     return [

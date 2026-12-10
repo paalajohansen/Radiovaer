@@ -49,6 +49,7 @@ require_once __DIR__ . '/reliability.php'; // norm_cdf
 require_once __DIR__ . '/calib_dist.php';
 require_once __DIR__ . '/ringqso.php';    // rapportene fra ringqso som kilde (rqso_calib_fetch)
 require_once __DIR__ . '/spotstore.php';  // eget spottarkiv (spot_pairs, spot_long)
+require_once __DIR__ . '/calib_muf.php';  // MUF-grensen på kort hold (calibration.json "muf")
 
 const CALIB_VERSION = 1;
 const CALIB_MIN_SPOTS = 3;
@@ -643,7 +644,8 @@ function calib_accuracy(\PDO $db, int $now, ?array $cal): array
         'days' => $days,
         'last14' => ['all' => $total, 'paths' => $bands, 'sources' => $sources],
         'calibration' => $cal ? ['generated_at' => $cal['generated_at'], 'groups' => $cal['groups'],
-            'groups_spots' => $cal['groups_spots'] ?? 0, 'groups_silent' => $cal['groups_silent'] ?? 0, 'summary' => $cal['summary'] ?? null] : null,
+            'groups_spots' => $cal['groups_spots'] ?? 0, 'groups_silent' => $cal['groups_silent'] ?? 0, 'summary' => $cal['summary'] ?? null,
+            'muf' => isset($cal['muf']) ? ['bands' => $cal['muf']['bands'], 'summary' => $cal['muf']['summary'] ?? null] : null] : null,
         'stations' => calib_station_counts($db, $now),
     ];
 }
@@ -757,6 +759,8 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
         $new = calib_compute(calib_rows($db, $now - CALIB_WINDOW_D * 86400), $cal, $now);
         $new['conf'] = conf_table($db, $now); // hvor sikker prognosen er (confidence.php)
         $new['dist'] = calib_dist_compute(calib_dist_rows($db, $now - CALIB_WINDOW_D * 86400), $cal['dist'] ?? null, $new['snr'], $now);
+        // Hvor langt over MUF kort hold går, per bånd og soltid (calib_muf.php).
+        $new['muf'] = calib_muf_compute(calib_muf_rows($db, $now - CALIB_WINDOW_D * 86400), $cal['muf'] ?? null, $now);
         $new['recal'] = verify_recal($db, $now); // etterjustering av prosentene (verify.php)
         verify_prune($db, $now);
         calib_write($calFile, $new);
