@@ -147,6 +147,9 @@ def test_run_logs_hours_writes_calibration_and_accuracy(tmp_path):
 
     cal = json.loads((data / "calib" / "calibration.json").read_text())
     assert cal["groups"] == 6  # 20 m og 40 m fra WSPR i tre timer; 160 m og PSK uten effekt telles ikke
+    # MUF-grensen på kort hold (calib_muf.php): 40 m hørt på 250 km i tre timer.
+    assert set(cal["muf"]["bands"]) == set(model.NVIS_MUF_BANDS)
+    assert cal["muf"]["summary"]["40m"]["groups_heard"] == 3 and cal["muf"]["summary"]["60m"]["groups_heard"] == 0
     acc = json.loads((data / "calib" / "accuracy.json").read_text())
     assert acc["days"][0]["day"] == "2026-12-08" and acc["days"][0]["groups"] == 10
     assert set(acc["last14"]["sources"]) == {"wspr", "psk"} and acc["hours"] == 4

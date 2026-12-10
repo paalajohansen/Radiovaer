@@ -172,6 +172,9 @@ def _step(s: dict) -> dict:
             out["absorb"] = pd["absorb"]
         if pd.get("grayline"):
             out["grayline"] = pd["grayline"]
+        if pd.get("muf_extra"):
+            # Hvor langt over MUF kort hold går per bånd: [tillegg, σ] i MHz (lært per soltid).
+            out["muf_extra"] = pd["muf_extra"]
         paths[pid] = out
     step = {"time": s["time"], "kp": round(s["kp"], 2), "fof2": s["fof2"], "sun_cos": s["sun_cos"], "paths": paths}
     if s.get("grayline"):

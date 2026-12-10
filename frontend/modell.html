@@ -181,7 +181,7 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
     </ul>
     <p>Ionosonder inntil 2000 km fra et slikt punkt teller, mer jo nærmere, og der dekningen er tynn trekkes justeringen mot ren modell. Dataene kommer fra ionosondeoperatører verden over, distribuert gjennom GIRO og INGV og samlet av <a href="https://prop.kc2g.com/">prop.kc2g.com</a>. Justeringen mot ionosondene gjelder fullt ut nå.</p>
     <p>For nær-avstanden settes MUF den første timen rett etter målt foF2, ikke bare som en justering av medianen, fordi medianen ofte bommer på kvelden når foF2 faller raskt. Bånd godt over den målte MUF-en vises da som stengt på nær-avstand de første timene, siden signalet går rett gjennom ionosfæren.</p>
-    <p>Kort hold går likevel et stykke over MUF. MUF-en her er for den ordinære bølgen (foF2 × 1,05), men signalet deler seg i to i ionosfæren, og den ekstraordinære bølgen reflekteres opp til omtrent en halv gyrofrekvens høyere, rundt 0,6–0,7 MHz i Skandinavia. I tillegg ligger foF2 om natta ofte lavt i modellen. WSPR på 30–400 km fra 26. november til 10. desember 2026 (2261 timer med sendere som ble hørt eller ikke) viser at båndet går til omtrent MUF + 1,15 MHz på 160 og 80 m og MUF + 1,5 MHz på 40 m, med en spredning på 0,45–0,8 MHz. Med den gamle grensen ble 80 m vist som stengt i 175 av 189 kveld- og nattimer der det faktisk ble hørt. 60 m har lite WSPR-data, og erfaringene spriker: i oktober var 60 m stengt på kort hold ved MUF 4,7 MHz, mens 60 m-ringen 10. desember kl. 16 norsk tid hadde 11 QSO med 59 til 59+20 på 100–350 km ved MUF 4,6 MHz. Der regnes den ekstraordinære bølgen (+0,6 MHz) med en spredning på 0,6 MHz. Over 40 m er tillegget 0,45 MHz. På nær-avstanden vises et bånd over MUF pluss tillegget som høyst svakt, og først som stengt når det ligger mer enn én spredning over.</p>
+    <p>Kort hold går likevel et stykke over MUF. MUF-en her er for den ordinære bølgen (foF2 × 1,05), men signalet deler seg i to i ionosfæren, og den ekstraordinære bølgen reflekteres opp til omtrent en halv gyrofrekvens høyere, rundt 0,6–0,7 MHz i Skandinavia. I tillegg ligger foF2 om natta ofte lavt i modellen. WSPR på 30–400 km fra 26. november til 10. desember 2026 (2261 timer med sendere som ble hørt eller ikke) viser at båndet går til omtrent MUF + 1,15 MHz på 160 og 80 m og MUF + 1,5 MHz på 40 m, med en spredning på 0,45–0,8 MHz. Med den gamle grensen ble 80 m vist som stengt i 175 av 189 kveld- og nattimer der det faktisk ble hørt. 60 m har lite WSPR-data, og erfaringene spriker: i oktober var 60 m stengt på kort hold ved MUF 4,7 MHz, mens 60 m-ringen 10. desember kl. 16 norsk tid hadde 11 QSO med 59 til 59+20 på 100–350 km ved MUF 4,6 MHz. Der regnes den ekstraordinære bølgen (+0,6 MHz) med en spredning på 0,6 MHz. Over 40 m er tillegget 0,45 MHz. På nær-avstanden vises et bånd over MUF pluss tillegget som høyst svakt, og først som stengt når det ligger mer enn én spredning over. Tallene over er utgangspunktet. Serveren lærer nå tillegget og spredningen for hvert bånd og hver tid på døgnet av det som faktisk ble hørt, se <a href="#muf-kort-hold">MUF på kort hold</a>.</p>
     <p>De neste timene går justeringen over mot en døgnprofil: hvor mye modellen har bommet til samme halvtime på døgnet de siste fem døgnene, målt av de samme ionosondene. Modellen bommer nemlig på samme måte dag etter dag, for eksempel for lavt ved soloppgang og i nordlyssonen og for høyt om kvelden. Har ingen ionosonde i nærheten ferske målinger, brukes profilen alene.</p>
     <p>Hvor godt treffer det? I en tilbakeprøving over fire uker (10. november til 8. desember 2026) ble seks europeiske ionosonder spådd ut fra de andre. Feilen i foF2 var 36 % med ren modell, 24 % med justering nå og 26–28 % fra tre timer til et døgn fram. Uten døgnprofilen var den tilbake på 36 % etter et halvt døgn. For MUF(3000) falt feilen fra 41 % til 26–29 %. Nord i Norge er feilen større når Tromsø mangler, fordi nærmeste andre ionosonde ligger 1700 km unna.</p>
     <p>Ionosondedataene kommer fra GIRO (Reinisch og Galkin, <cite>Earth, Planets and Space</cite> 63, 377–381, 2011) og INGV. Takk til Tromsø geofysiske observatorium ved UiT Norges arktiske universitet for ionosonden i Tromsø, og til KC2G for å samle dataene.</p>
@@ -367,6 +367,14 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
     <h3>Per strekning</h3>
     <p>Avstandsklassene er brede: Europa er alt fra 500 til 2500 km og DX alt over 2500 km. En strekning på 800 km og en på 2300 km går ofte svært ulikt, og det samme gjør 3500 og 15 000 km. Derfor lærer serveren i tillegg hvor mye strekninger av ulik lengde avviker fra klassens korreksjon. WSPR-spottene grupperes da også i fem avstandsbøtter: 400–1000 og 1000–2500 km (Europa) og 2500–5000, 5000–10 000 og 10 000–20 000 km (DX). For hver gruppe regnes VOACAP for akkurat den avstanden (retningstabellene, snitt over 8 retninger), og avviket er målt SNR minus den, minus klassens korreksjon. Det gir et tillegg i dB per bøtte, bånd og soltidsblokk, med samme vekting, krymping, grense mot WSPR-gulvet og daglige makssteg som over.</p>
     <p>Tillegget brukes i <a href="#retning">prognosen mot et mål</a>, i sjansen for QSO og i <a href="#vinkel">utstrålingskalkulatoren</a> i API-et: korreksjonen for målets avstandsklasse pluss tillegget for avstanden, interpolert (logaritmisk) mellom midtpunktene i bøttene, men aldri over grensen mellom Europa og DX. Avstandsklassene på hovedsiden har samme korreksjon som før. Under 400 km er det ingen bøtter, siden nær-avstanden alt er én klasse. Hvor mye tillegget hjelper, vises per bøtte på <a href="treffsikkerhet.html">treffsikkerhetssiden</a>.</p>
+    <h3 id="muf-kort-hold">MUF på kort hold</h3>
+    <p>På kort hold (under 400 km) avgjør MUF-en om 80, 60 og 40 m går, og den er usikker. Modellen gir MUF for den ordinære bølgen, festet til målt foF2 fra ionosonder og TEC. Signalene går et stykke over den, men hvor langt varierer med tiden på døgnet: 10. desember ga 60 m 59 til 59+20 på 100–350 km kl. 16 norsk tid ved modell-MUF 4,6 MHz, mens 60 m var stengt ved 4,7 MHz en kveld i oktober. Derfor lærer serveren hvor langt over MUF hvert bånd faktisk går.</p>
+    <p>Grunnlaget er alle grupper på 50–400 km de siste seks ukene der båndet enten ble hørt eller var stille: WSPR-sendere som ble hørt, WSPR-sendere som var aktive, men ikke ble hørt av noen av minst tre mottakere som lyttet på avstanden, og QSO-rapporter fra <a href="#ringqso">ringqso</a> (en rapport om at motstasjonen ikke ble hørt, er stille). Hver gruppe sammenlignes med modellens MUF for den timen. Sjansen for at båndet høres er</p>
+    <p><code>P(hørt) = γ + (1 − λ − γ) · Φ((MUF + tillegg − f) / σ)</code></p>
+    <p>der <code>f</code> er båndets frekvens, <code>Φ</code> normalfordelingen, <code>σ</code> spredningen i MHz, <code>λ</code> andelen grupper som var stille selv godt under MUF (dempning og annet som ikke har med MUF å gjøre, målt der <code>f</code> er mer enn 1,5 MHz under MUF) og <code>γ</code> = 2 % hørt langt over (sporadisk E og spredning). Tillegget læres for 160, 80, 60, 40 og 30 m i hver av de 8 soltidsblokkene, med én felles spredning per bånd. QSO-rapportene teller dobbelt, som i resten av kalibreringen.</p>
+    <p>Med lite data holder de faste tallene fra <a href="#ionosonder">ionosondeavsnittet</a> igjen: tillegget for hele båndet trekkes mot dem (±0,6 MHz), og tillegget for en blokk trekkes mot båndets (±0,5 MHz). Tilpasningen flytter seg høyst 0,2 MHz i døgnet med lite data nær grensen og opp mot 1 MHz med mye (halvveis ved 30 grupper), og regnes ut én gang i døgnet sammen med resten av kalibreringen. Mellom blokkene interpoleres det i soltid, så grensen ikke hopper hver tredje time.</p>
+    <p>Det lærte tillegget brukes overalt der kort hold går over MUF: grensen for «høyst svakt» og «stengt» på nær-avstanden og mot mål under 400 km, sjansen for QSO, etterjusteringen av prosentene og <a href="#vinkel">utstrålingskalkulatoren</a>. I API-et står det for hver time under <code>paths.nvis.muf_extra</code> som <code>{bånd: [tillegg, σ]}</code> i MHz.</p>
+    <div class="scroll" id="muf-tabell"><p>Henter det lærte tillegget …</p></div>
     <p>Kalibreringen gjelder for siden, for prognosen på serveren og for lese-API-et. Hvor godt modellen treffer med og uten den, vises på <a href="treffsikkerhet.html">treffsikkerhetssiden</a>.</p>
   </section>
 
@@ -403,6 +411,27 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
   </footer>
 </div>
 <script>
+// Viser det lærte tillegget over MUF på kort hold (calibration.json "muf") som tabell.
+(function () {
+  var box = document.getElementById("muf-tabell");
+  if (!box) return;
+  function fmt(x) { return x == null ? "–" : x.toFixed(2).replace(".", ","); }
+  fetch("data/calib/calibration.json", { cache: "no-cache" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (cal) {
+    var m = cal && cal.muf;
+    if (!m || !m.bands) { box.innerHTML = "<p>Det lærte tillegget er ikke regnet ut ennå. Til da brukes de faste tallene.</p>"; return; }
+    var bh = m.block_hours || 3, nb = 24 / bh, head = "<tr><th>Bånd</th>";
+    for (var k = 0; k < nb; k++) head += "<th>" + String(k * bh).padStart(2, "0") + "–" + String((k + 1) * bh).padStart(2, "0") + "</th>";
+    head += "<th>σ</th><th>Grupper (hørt/stille)</th></tr>";
+    var body = "";
+    Object.keys(m.bands).forEach(function (b) {
+      var x = m.bands[b], su = (m.summary || {})[b] || {};
+      body += "<tr><td>" + b + "</td>" + x.extra.map(function (e) { return "<td>" + (e >= 0 ? "+" : "") + fmt(e) + "</td>"; }).join("") +
+        "<td>" + fmt(x.sigma[0]) + "</td><td>" + (su.groups_heard || 0) + "/" + (su.groups_silent || 0) + "</td></tr>";
+    });
+    box.innerHTML = "<table><caption>Lært tillegg over MUF i MHz per lokal soltid, regnet ut " +
+      new Date(m.generated_at).toLocaleString("nb-NO") + "</caption>" + head + body + "</table>";
+  }).catch(function () { box.innerHTML = "<p>Fikk ikke hentet det lærte tillegget.</p>"; });
+})();
 // Bygger innholdsfortegnelsen fra alle <section class="topic"> og legger til #-lenker på overskriftene.
 (function () {
   var toc = document.getElementById("toc");

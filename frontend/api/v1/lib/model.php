@@ -217,8 +217,38 @@ const ANCHOR_CLOSED_MIN = 0.5;
 const NVIS_MUF_EXTRA = ['160m' => [1.15, 0.45], '80m' => [1.15, 0.45], '60m' => [0.6, 0.6], '40m' => [1.5, 0.8]];
 const NVIS_MUF_EXTRA_DEFAULT = [0.45, 0.35];
 
-/** [ekstra MHz over MUF, σ i MHz] for kort hold på båndet. */
-function nvis_extra(string $band): array { return NVIS_MUF_EXTRA[$band] ?? NVIS_MUF_EXTRA_DEFAULT; }
+// Båndene der serveren lærer [ekstra, σ] per soltidsblokk (calibration.json "muf", lib/calib_muf.php).
+const NVIS_MUF_BANDS = ['160m', '80m', '60m', '40m', '30m'];
+
+/** [ekstra MHz over MUF, σ i MHz] for kort hold på båndet; $mx er fra nvis_muf_extra (lært). */
+function nvis_extra(string $band, ?array $mx = null): array
+{
+    return $mx[$band] ?? NVIS_MUF_EXTRA[$band] ?? NVIS_MUF_EXTRA_DEFAULT;
+}
+
+/** [bånd => [ekstra, σ]] for kort hold, interpolert i soltid mellom blokkene (se nvis_muf_extra i model.py). */
+function nvis_muf_extra(?array $cal, float $lon, float $t): array
+{
+    $learned = $cal['muf']['bands'] ?? [];
+    $nb = intdiv(24, CALIB_BLOCK_H);
+    $solar = fmod(fmod((int)gmdate('G', (int)$t) + (int)gmdate('i', (int)$t) / 60 + $lon / 15, 24) + 24, 24);
+    $u = $solar / CALIB_BLOCK_H - 0.5;
+    $i0 = (int)floor($u);
+    $w = $u - $i0;
+    $i1 = (($i0 + 1) % $nb + $nb) % $nb;
+    $i0 = ($i0 % $nb + $nb) % $nb;
+    $out = [];
+    foreach (NVIS_MUF_BANDS as $band) {
+        $lb = $learned[$band] ?? null;
+        if ($lb && count($lb['extra'] ?? []) === $nb && count($lb['sigma'] ?? []) === $nb) {
+            $out[$band] = [(1 - $w) * $lb['extra'][$i0] + $w * $lb['extra'][$i1],
+                (1 - $w) * $lb['sigma'][$i0] + $w * $lb['sigma'][$i1]];
+        } else {
+            $out[$band] = NVIS_MUF_EXTRA[$band] ?? NVIS_MUF_EXTRA_DEFAULT;
+        }
+    }
+    return $out;
+}
 
 function distance_km(float $lat1, float $lon1, float $lat2, float $lon2): float
 {
@@ -642,7 +672,8 @@ function voacap_hour(array $vp, float $t): array
 /** Se voacap_path i model.py. $offsets er [bånd => dB] fra kalibreringen; med $trace får svaret
  * også 'snr' => [bånd => dB] før kalibreringen. */
 function voacap_path(array $vp, int $hour, float $ratio, array $simple,
-                     ?array $offsets = null, bool $trace = false, ?array $station = null, bool $nvis = false): array
+                     ?array $offsets = null, bool $trace = false, ?array $station = null, bool $nvis = false,
+                     ?array $mx = null): array
 {
     $levels = $station ? $station['levels'] : SNR_LEVELS;
     $vb = voacap_bands();
@@ -661,7 +692,7 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple,
         $s = $k > $peak ? snr_at($freqs, $snr, max($freqs[$peak], $f / $ratio)) : $snr[$k];
         $raw[$name] = round($s, 1);
         $r = snr_rate($s + $cal[$k], $levels);
-        if ($f > $muf + ($nvis ? nvis_extra($name)[0] : 0.0)) $r = min($r, 1);
+        if ($f > $muf + ($nvis ? nvis_extra($name, $mx)[0] : 0.0)) $r = min($r, 1);
         $bands[$name] = ['rating' => $r, 'es' => false];
     }
     $lo = $vb[$order[0]]['name']; $hi = $vb[$order[count($order) - 1]]['name'];
@@ -922,6 +953,7 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
         $wOv = ovation_weight($ov, $t);
         $gl = grayline($lat, $lon, $t);
         $offs = $voacap ? calibration_offsets($calibration, $lat, $lon, $t, $kp) : [];
+        $mx = $voacap ? nvis_muf_extra($calibration, $lon, $t) : [];
         $st = station_at($station, $lat, $lon, $t);
         $paths = [];
         foreach (PATHS as $p) {
@@ -942,13 +974,14 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
                     $ratio *= $anchor[$p['id']] ** $decay;
                 }
                 $nv = $p['id'] === 'nvis';
-                $pd = voacap_path($vp, 0, $ratio, $pd, $offs[$p['id']] ?? null, $trace, $st, $nv);
+                $pd = voacap_path($vp, 0, $ratio, $pd, $offs[$p['id']] ?? null, $trace, $st, $nv, $mx);
                 if (isset($anchor[$p['id']]) && $decay >= ANCHOR_CLOSED_MIN) {
                     foreach (BANDS as $b) {
-                        $x = $nv ? nvis_extra($b['name']) : [0.0, 0.0];
+                        $x = $nv ? nvis_extra($b['name'], $mx) : [0.0, 0.0];
                         if ($b['mhz'] > $pd['muf'] + $x[0] + $x[1]) $pd['bands'][$b['name']] = ['rating' => 0, 'es' => false];
                     }
                 }
+                if ($nv) $pd['muf_extra'] = array_map(fn($x) => [round2($x[0]), round2($x[1])], $mx); // [bånd => [ekstra, σ]] MHz
             } else {
                 $pd = apply_station_simple($pd, $st);
             }
@@ -1578,6 +1611,7 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
         foreach ($hours as &$h) {
             $nv = $h['paths']['nvis'];
             $h['paths']['target'] = ['muf' => $nv['muf'], 'luf' => $nv['luf'], 'bands' => $nv['bands']];
+            if (isset($nv['muf_extra'])) $h['paths']['target']['muf_extra'] = $nv['muf_extra'];
             if ($trace && isset($nv['snr'])) {
                 // Se trace under; her fra forecast(..., trace: true) for nærstien.
                 $t = parse_time($h['time']);
