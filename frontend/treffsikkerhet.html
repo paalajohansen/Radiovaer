@@ -120,6 +120,18 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
       <p class="muted">Sjansen for QSO blander hvor ofte båndet har gått (p_open) med et fysisk anslag fra SNR og MUF. Serveren prøver fem vekter på de samme prognosene og bruker den med lavest Brier-score.</p></details>
   </section>
 
+  <section class="panel" id="ringqso">
+    <h2>Mot rapporter fra ringqso</h2>
+    <p class="muted">Rapportene fra ringqso.no er QSO-er der det faktisk ble sagt hvor sterkt motstasjonen kom inn, eller at den ikke ble hørt. Hver time sammenlignes de med sjansen for QSO modellen ga for samme bånd, avstand og modus (uten rapportene selv), og med ratingen. Ligger prikkene på den stiplede linjen, stemmer prosentene mot ringene.</p>
+    <div class="tiles" id="rqsoTiles"></div>
+    <div class="chart" id="rqsoRelChart" style="max-width:400px"></div>
+    <h3>Riktig rating per døgn</h3>
+    <div class="legend"><span><i style="background:var(--s-raw)"></i>Modellen alene</span><span><i style="background:var(--s-cal)"></i>Med kalibrering</span></div>
+    <div class="chart" id="rqsoHitChart"></div>
+    <div class="scroll" id="rqsoTable"></div>
+    <p class="muted">Rapportene brukes også i kalibreringen, med dobbel vekt mot en WSPR-gruppe og i de samme små stegene per døgn (<a href="modell.html#ringqso">slik virker det</a>). Tallene time for time: <code>history.php?type=rqso</code>.</p>
+  </section>
+
   <section class="panel">
     <h2>Per kilde, siste 14 døgn</h2>
     <div class="scroll" id="srcTable"></div>
@@ -351,6 +363,34 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
       "</tbody></table>" : '<p class="muted">Ingen data ennå.</p>';
   }
 
+  // ---------- Mot rapporter fra ringqso (accuracy.json → rqso, lib/ringqso.php) ----------
+  function renderRqso(q) {
+    var a = q && q.all;
+    if (!a || !a.reports) {
+      $("rqsoTiles").innerHTML = '<p class="muted">Ingen rapporter fra ringqso er gjort opp ennå.</p>';
+      return;
+    }
+    $("rqsoTiles").innerHTML =
+      tile("Rapporter", a.reports.toLocaleString("nb-NO"), "siste " + q.days_window + " døgn, " + a.groups + " grupper") +
+      tile("Snitt sjanse for QSO", num(a.mean_rel, 0) + " %", "hørt: " + num(a.observed, 0) + " %") +
+      tile("Riktig rating", pct(a.hit_cal), "modellen alene: " + pct(a.hit_raw)) +
+      tile("SNR-avvik i snitt", db(a.snr_err_cal, true), "rapportert − prognose, alene: " + db(a.snr_err_raw, true)) +
+      tile("Brier-score", num(a.brier, 3), "lavere er bedre");
+    relChart($("rqsoRelChart"), [{ name: "Sjanse for QSO", color: "var(--s-cal)", bins: a.bins }]);
+    lineChart($("rqsoHitChart"), q.days || [], "hit_raw", "hit_cal", function (v) { return pct(v); }, 0, 1);
+    var rows = "";
+    Object.keys(NAMES).forEach(function (p) {
+      var bs = (q.paths || {})[p] || {};
+      BANDS.forEach(function (b) {
+        var x = bs[b];
+        if (!x || !x.reports) return;
+        rows += "<tr><td>" + esc(NAMES[p]) + "</td><td>" + esc(b) + "</td><td>" + x.reports + "</td><td>" + num(x.observed, 0) + " %</td><td>" +
+          num(x.mean_rel, 0) + " %</td><td>" + pct(x.hit_cal) + "</td><td>" + db(x.snr_err_cal, true) + "</td></tr>";
+      });
+    });
+    $("rqsoTable").innerHTML = rows ? "<table><thead><tr><th>Avstand</th><th>Bånd</th><th>Rapporter</th><th>Hørt</th><th>Snitt sjanse</th><th>Riktig rating</th><th>SNR-avvik</th></tr></thead><tbody>" + rows + "</tbody></table>" : "";
+  }
+
   function setupReliability(rel) {
     var kind = "open";
     Array.prototype.forEach.call(document.querySelectorAll("#kindSeg button"), function (btn) {
@@ -366,7 +406,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
   fetch("data/calib/accuracy.json", { cache: "no-cache" }).then(function (r) {
     if (!r.ok) throw new Error("HTTP " + r.status);
     return r.json();
-  }).then(function (a) { render(a); setupReliability(a.reliability); }).catch(function () {
+  }).then(function (a) { render(a); setupReliability(a.reliability); renderRqso(a.rqso); }).catch(function () {
     $("status").textContent = "Ingen data ennå. Loggingen starter når timesjobben på serveren er satt opp.";
   });
 })();

@@ -2,6 +2,7 @@
 // Hjelpeskript for test_calib.py: leser en jobb som JSON på stdin og skriver svaret.
 declare(strict_types=1);
 require __DIR__ . '/../../../frontend/api/v1/lib/calib.php';
+require_once __DIR__ . '/../../../frontend/api/v1/lib/forecast_run.php'; // rqso_derive i testene
 use Radiovaer as M;
 putenv('RADIOVAER_NO_LIVE_WSPR=1'); // ingen nett i testene (verify_cells)
 
@@ -15,6 +16,9 @@ switch ($job['mode']) {
             'listen' => M\calib_listen_query($job['start'], $job['end']),
             'groups' => M\calib_silent($job['active'], $job['listen']),
             'kept' => M\calib_silent_for($job['heard'] ?? [], M\calib_silent($job['active'], $job['listen']))], JSON_PRESERVE_ZERO_FRACTION);
+        break;
+    case 'rqso_groups':
+        echo json_encode(M\rqso_hour_groups($job['rows']), JSON_PRESERVE_ZERO_FRACTION);
         break;
     case 'resid':
         echo json_encode(M\calib_silent_resid($job['model'], $job['off'], $job['floor']));
@@ -50,9 +54,22 @@ switch ($job['mode']) {
         foreach ($job['sources'] as $src => $byHour) {
             $sources[$src] = fn(int $h) => array_key_exists((string)$h, $byHour) ? $byHour[(string)$h] : null;
         }
+        // QSO-rapporter fra ringqso: rett inn i rqso_reports (som report.php), og kilden leser dem derfra.
+        if (isset($job['rqso'])) {
+            M\rqso_schema($db);
+            foreach ($job['rqso'] as $q) {
+                [$row, $err] = M\rqso_derive($q, (int)($q['received'] ?? $job['now']));
+                if ($err) throw new RuntimeException($err);
+                $row['received'] = (int)($q['received'] ?? $job['now']);
+                M\rqso_store($db, $row);
+            }
+            $sources['rqso'] = fn(int $h) => M\rqso_calib_fetch($h, $db);
+        }
         $msg = M\calib_run($db, $job['data'], $job['now'], $sources, $job['force'] ?? false);
         $rows = $db->query('SELECT * FROM calib_obs ORDER BY ts, src, band, path, loc')->fetchAll(PDO::FETCH_ASSOC);
+        $eval = [];
+        if (isset($job['rqso'])) { M\rqso_eval_schema($db); $eval = $db->query('SELECT * FROM rqso_eval ORDER BY ts, band, path, loc')->fetchAll(PDO::FETCH_ASSOC); }
         $stations = $db->query('SELECT * FROM calib_station ORDER BY src, role, callsign, band')->fetchAll(PDO::FETCH_ASSOC);
-        echo json_encode(['msg' => $msg, 'rows' => $rows, 'stations' => $stations], JSON_PRESERVE_ZERO_FRACTION);
+        echo json_encode(['msg' => $msg, 'rows' => $rows, 'stations' => $stations, 'rqso_eval' => $eval], JSON_PRESERVE_ZERO_FRACTION);
         break;
 }

@@ -264,6 +264,8 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
       <li>Flere rapporter på samme bånd og avstand slås sammen. Er det valgt et mål, brukes rapporter med én ende nær deg og den andre nær målet til prognosen mot målet.</li>
     </ul>
     <p>Ruter i prognosetabellen som er flyttet på denne måten, er merket <b>Q↑</b> eller <b>Q↓</b>. Holder du pekeren over ruta, ser du når den siste rapporten ble skrevet. Kortere enn 50 km er bakkebølge og brukes ikke. Kallesignaler og lokatorer fra rapportene vises ikke.</p>
+    <p><b>Over tid.</b> Alle rapportene lagres, og hver time blir de også en kilde i <a href="#kalibrering">kalibreringen</a>, på samme måte som WSPR. Rapportene slås sammen per bånd, avstand og lokatorrute midt mellom stasjonene, og signalet for standardstasjonen sammenlignes med modellen. En rapport om at motstasjonen ikke ble hørt, sier at signalet var under det modusen trenger, og teller som en stille WSPR-gruppe. Hver gruppe veier dobbelt så mye som en WSPR-gruppe, fordi det er ekte QSO-er med vanlige stasjoner. Korreksjonen flyttes i de samme små stegene som ellers, 2–8 dB i døgnet. Det betyr mest der WSPR er tynt, som på 60 m på kort hold. Kommer en rapport inn etter at timen er logget, tas timen på nytt (inntil 7 døgn tilbake).</p>
+    <p>Samtidig lagres sjansen for QSO modellen ga for gruppen, uten rapportene selv, og hvor mange av rapportene som ble hørt. Det er kurven <a href="treffsikkerhet.html#ringqso">mot ringqso</a> på treffsikkerhetssiden, og den kan hentes time for time med <code>history.php?type=rqso</code>.</p>
   </section>
 
   <section class="topic" id="retning">
