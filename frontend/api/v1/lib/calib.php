@@ -48,6 +48,7 @@ require_once __DIR__ . '/stations.php';
 require_once __DIR__ . '/reliability.php'; // norm_cdf
 require_once __DIR__ . '/calib_dist.php';
 require_once __DIR__ . '/ringqso.php';    // rapportene fra ringqso som kilde (rqso_calib_fetch)
+require_once __DIR__ . '/spotstore.php';  // eget spottarkiv (spot_pairs, spot_long)
 require_once __DIR__ . '/calib_muf.php';  // MUF-grensen på kort hold (calibration.json "muf")
 
 const CALIB_VERSION = 1;
@@ -127,6 +128,7 @@ function calib_schema(\PDO $db): void
         $db->exec('ALTER TABLE calib_obs ADD COLUMN silent INTEGER NULL');
     }
     stations_schema($db);
+    spotstore_schema($db);
     $db->exec('CREATE TABLE IF NOT EXISTS calib_hours (ts INTEGER NOT NULL, src VARCHAR(8) NOT NULL,
         groups INTEGER, done_at INTEGER, PRIMARY KEY (ts, src))');
     $db->exec('CREATE TABLE IF NOT EXISTS calib_runs (ts INTEGER NOT NULL PRIMARY KEY, groups INTEGER, body TEXT)');
@@ -269,7 +271,10 @@ function calib_sources(): array
     // Flere kilder (RBN, DX-cluster, PSK Reporter) fra lib/spots.php når den finnes.
     if (is_file(__DIR__ . '/spots.php')) {
         require_once __DIR__ . '/spots.php';
-        if (function_exists(__NAMESPACE__ . '\spots_calib_sources')) $sources += spots_calib_sources();
+        // Rapportene de henter, lagres også i spottarkivet (spotstore.php) etter kjøringen.
+        if (function_exists(__NAMESPACE__ . '\spots_calib_sources')) {
+            $sources += spots_calib_sources(null, fn(string $src, int $hour, array $reps) => spotstore_buffer($src, $hour, $reps));
+        }
     }
     // QSO-rapportene fra ringqso (lib/ringqso.php), med kjent SNR for standardstasjonen.
     $sources[RQSO_SRC] = fn(int $hour) => rqso_calib_fetch($hour);
@@ -411,6 +416,8 @@ function calib_log(\PDO $db, string $dataDir, int $now, ?array $cal, ?array $sou
         $acc = null;
         foreach ($hours as $hour) {
             $groups = $fetch($hour);
+            // wspr.live svarte ikke: bruk spottarkivet hvis timen er lagret der (spotstore_calib_groups).
+            if ($groups === null && $src === 'wspr') $groups = spotstore_calib_groups($db, $hour, CALIB_MIN_SPOTS, CALIB_MAX_GROUPS);
             if ($groups === null) continue; // kilden svarte ikke; prøves igjen neste time
             $inputs = $inputs ?? calib_inputs($dataDir);
             if (!$inputs) return $out;
@@ -727,8 +734,25 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
     // Kalibrering per strekning (calib_dist.php): WSPR gruppert etter avstand (i testene kilden 'wspr_dist').
     $distFetch = $sources === null ? null : ($sources[CALIB_DIST_SRC . '_dist'] ?? fn(int $h) => null);
     if ($sources !== null) unset($sources[CALIB_DIST_SRC . '_dist']);
+    // Spottarkivet (spotstore.php): WSPR først, så kalibreringen kan bruke det hvis wspr.live svikter
+    // underveis (i testene kilden 'wspr_store'), og rapportene fra de andre kildene etterpå.
+    $storeFetch = $sources === null ? null : ($sources['wspr_store'] ?? fn(int $h) => null);
+    if ($sources !== null) unset($sources['wspr_store']);
+    try {
+        $store = spotstore_log_wspr($db, $now, $storeFetch);
+    } catch (\Throwable $e) {
+        $store = 'spottarkiv feilet: ' . $e->getMessage();
+    }
     $logged = calib_log($db, $dataDir, $now, $cal, $sources);
+    try {
+        $other = spotstore_log_buffered($db, $now);
+        if ($other !== '') $store .= ", $other";
+        spotstore_prune($db, $now);
+    } catch (\Throwable $e) {
+        $store .= '; lagring av spotter feilet: ' . $e->getMessage();
+    }
     $msg = 'logget ' . count($logged) . ' timer (' . array_sum($logged) . ' grupper)';
+    $msg .= "; $store";
     $msg .= ', ' . calib_dist_log($db, $dataDir, $now, $distFetch) . ' timer per avstand';
     $age = $cal ? $now - (int)parse_time($cal['generated_at']) : PHP_INT_MAX;
     if ($force || $age >= CALIB_EVERY_S) {

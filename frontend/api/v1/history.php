@@ -23,6 +23,13 @@
  *       Rapportene fra ringqso gjort opp time for time (lib/ringqso.php): bånd, avstand, modus, antall
  *       rapporter og hvor mange som ble hørt, sjansen for QSO modellen ga (rel), rating og SNR fra modellen
  *       og målt. Uten lokatorer eller kallesignaler. Høyst 400 døgn.
+ *   GET history.php?type=spots&from=…&to=…[&band=20m&src=wspr&path=nvis&loc=JO59&format=csv]
+ *       Spottarkivet (lib/spotstore.php): par av 4-tegns lokatorer time for time, med antall spotter,
+ *       stasjoner, median SNR, effekt og avstand. loc treffer sender eller mottaker. Høyst 7 døgn og 20 000 rader.
+ *   GET history.php?type=spots_long&from=…&to=…[&band=…&src=…&path=…&loc=JO59&bin=3&format=csv]
+ *       Langtidsarkivet: per 3 timer, senderens lokator og avstandsbøtte. Høyst 31 døgn og 20 000 rader.
+ *   GET history.php?type=store
+ *       Hva spottarkivet inneholder: rader, tidsrom og timer siste døgn per kilde, og størrelsen.
  */
 declare(strict_types=1);
 
@@ -301,6 +308,72 @@ switch ($type) {
         hout(['type' => 'rqso', 'from' => M\iso($from), 'to' => M\iso($to), 'rows' => $rows], $format,
             ['time', 'band', 'path', 'mode', 'km', 'reports', 'heard', 'rel', 'r_model', 'r_cal', 'r_meas', 'snr_meas', 'snr_model', 'snr_off', 'muf']);
 
+    case 'spots':
+    case 'spots_long':
+        $long = $type === 'spots_long';
+        $to = htime($_GET['to'] ?? null, $now);
+        $from = htime($_GET['from'] ?? null, $to - ($long ? 7 : 1) * 86400);
+        if ($to <= $from) hfail(400, 'to må være etter from.');
+        $maxD = $long ? 31 : 7;
+        if ($to - $from > $maxD * 86400) hfail(400, "Høyst $maxD døgn per kall.");
+        // path er ikke en kolonne her: den blir et avstandsintervall.
+        $qw = []; $qa = [];
+        foreach ($where as $i => $w) {
+            if ($w === '1 = 1') continue;
+            if ($w === 'path = ?') {
+                [$lo, $hi] = M\WSPR_PATH_KM[array_shift($args)];
+                $qw[] = 'km BETWEEN ? AND ?';
+                array_push($qa, $lo, $hi);
+                continue;
+            }
+            $qw[] = $w;
+            $qa[] = array_shift($args);
+        }
+        if (isset($_GET['loc']) && $_GET['loc'] !== '') {
+            $loc = strtoupper($_GET['loc']);
+            if (!preg_match('/^[A-R]{2}([0-9]{2})?$/', $loc)) hfail(400, 'loc er 2 eller 4 tegn av en lokator, f.eks. JO eller JO59.');
+            if ($long) {
+                $qw[] = 'tx LIKE ?';
+                $qa[] = "$loc%";
+            } else {
+                $qw[] = '(tx LIKE ? OR rx LIKE ?)';
+                array_push($qa, "$loc%", "$loc%");
+            }
+        }
+        if ($long && isset($_GET['bin']) && $_GET['bin'] !== '') {
+            if (!ctype_digit((string)$_GET['bin']) || (int)$_GET['bin'] >= count(M\SPOT_BINS) - 1) hfail(400, 'Ugyldig bin.');
+            $qw[] = 'bin = ?';
+            $qa[] = (int)$_GET['bin'];
+        }
+        $cols = $long ? ['ts', 'src', 'band', 'tx', 'bin', 'n', 'ntx', 'nrx', 'npair', 'snr', 'pwr', 'km']
+            : ['ts', 'src', 'band', 'tx', 'rx', 'n', 'ntx', 'nrx', 'snr', 'pwr', 'km'];
+        $limit = 20000;
+        $st = $db->prepare('SELECT ' . implode(',', $cols) . ' FROM ' . ($long ? 'spot_long' : 'spot_pairs')
+            . ' WHERE ts >= ? AND ts < ?' . ($qw ? ' AND ' . implode(' AND ', $qw) : '')
+            . ' ORDER BY ts, src, band, tx, ' . ($long ? 'bin' : 'rx') . ' LIMIT ' . ($limit + 1));
+        $st->execute(array_merge([$from, $to], $qa));
+        $rows = [];
+        while ($r = $st->fetch(PDO::FETCH_ASSOC)) {
+            foreach (['ts', 'n', 'ntx', 'nrx', 'npair', 'km', 'bin'] as $c) if (array_key_exists($c, $r)) $r[$c] = (int)$r[$c];
+            foreach (['snr', 'pwr'] as $c) $r[$c] = $r[$c] === null ? null : round((float)$r[$c], 1);
+            if ($long) $r['km_bin'] = [M\SPOT_BINS[$r['bin']], M\SPOT_BINS[$r['bin'] + 1]];
+            $r = ['time' => M\iso($r['ts'])] + $r;
+            unset($r['ts']);
+            $rows[] = $r;
+        }
+        $more = count($rows) > $limit;
+        if ($more) array_pop($rows);
+        $outCols = array_merge(['time'], array_slice($cols, 1));
+        hout(['type' => $type, 'from' => M\iso($from), 'to' => M\iso($to), 'count' => count($rows), 'truncated' => $more]
+            + ($long ? ['bins' => M\SPOT_BINS, 'block_h' => M\SPOT_LONG_BLOCK_S / 3600] : []) + ['rows' => $rows], $format, $outCols);
+
+    case 'store':
+        header('Cache-Control: public, max-age=300');
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['type' => 'store', 'time' => M\iso($now)] + M\spotstore_status($db, $now),
+            JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
+        exit;
+
     default:
-        hfail(400, 'type må være obs, dist, daily, hours, calibration, confidence, reliability eller rqso.');
+        hfail(400, 'type må være obs, dist, daily, hours, calibration, confidence, reliability, rqso, spots, spots_long eller store.');
 }

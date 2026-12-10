@@ -406,23 +406,28 @@ function pskr_recent_squares(int $now, int $maxAgeS = 7200, int $max = 10): arra
  * med grupper for den timen, eller null hvis kilden ikke svarte. RBN og DX-cluster gir bare
  * de siste 60 minuttene, så de må kalles kort etter at timen er over (cron :05 dekker ~55 min).
  */
-function spots_calib_sources(?int $now = null): array
+function spots_calib_sources(?int $now = null, ?callable $keep = null): array
 {
+    $keep = $keep ?? fn(string $src, int $hour, array $reports) => null;
     return [
-        'rbn' => function (int $hour) use ($now): ?array {
+        'rbn' => function (int $hour) use ($now, $keep): ?array {
             $t = $now ?? time();
             $maxAge = min(3600, $t - $hour);
             if ($maxAge <= 0) return [];
             $d = json_get(RBN_URL . "?maxAge=$maxAge&modes=CW&include=locations", 30);
             if (!$d || !isset($d['spots'])) return null;
-            return spots_groups(rbn_reports($d, max(0, $t - ($hour + 3600))));
+            $reps = rbn_reports($d, max(0, $t - ($hour + 3600)));
+            $keep('rbn', $hour, $reps);
+            return spots_groups($reps);
         },
-        'dxc' => function (int $hour): ?array {
+        'dxc' => function (int $hour) use ($keep): ?array {
             $d = json_get(DXC_URL . '?limit=200&include=locations', 30);
             if (!$d || !isset($d['spots'])) return null;
-            return spots_groups(dxc_reports($d, (float)$hour, (float)($hour + 3600)));
+            $reps = dxc_reports($d, (float)$hour, (float)($hour + 3600));
+            $keep('dxc', $hour, $reps);
+            return spots_groups($reps);
         },
-        'pskr' => function (int $hour) use ($now): ?array {
+        'pskr' => function (int $hour) use ($now, $keep): ?array {
             $t = $now ?? time();
             $win = min(86400, $t - $hour);
             if ($win <= 0) return [];
@@ -431,7 +436,10 @@ function spots_calib_sources(?int $now = null): array
                 if ($i > 0) sleep(2);
                 $xml = http_get(pskr_url($sq, $win), 60);
                 if ($xml === null || strpos($xml, '<receptionReports') === false) return null;
-                foreach (spots_groups(pskr_reports($xml, $hour, $hour + 3600), $sq) as $g) $out[] = $g;
+                $reps = pskr_reports($xml, $hour, $hour + 3600);
+                // Til arkivet: bare rapporter der ruten selv er sender eller mottaker (den er komplett).
+                $keep('pskr', $hour, array_values(array_filter($reps, fn($r) => square_of($r[1], $r[2]) === $sq || square_of($r[4], $r[5]) === $sq)));
+                foreach (spots_groups($reps, $sq) as $g) $out[] = $g;
             }
             return $out;
         },
