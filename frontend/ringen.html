@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Siste fra ringen · Radiovær</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root {
+  --bg: #eef2f3; --surface: #ffffff; --ink: #13222c; --muted: #5a6b75; --line: #d3dcdf; --grid: #e6ecee;
+  --accent: #c2571a; --focus: #c2571a;
+  --s-raw: #257de0; --s-cal: #f47230;
+  --f-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1a20; --surface: #16242c; --ink: #e2ebee; --muted: #93a6ae; --line: #2a3b44; --grid: #22323a;
+          --accent: #f08a4b; --focus: #f08a4b; --s-raw: #338ced; --s-cal: #e76624; color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--f-body); font-size: 15px; line-height: 1.55; }
+.wrap { max-width: 960px; margin: 0 auto; padding: 20px 16px 56px; display: grid; gap: 18px; }
+h1, h2 { font-family: var(--f-display); font-weight: 600; letter-spacing: 0.01em; margin: 0; }
+h1 { font-size: 2.4rem; line-height: 1; }
+h2 { font-size: 1.5rem; }
+p { margin: 0; }
+a { color: var(--accent); }
+.lead, .muted { color: var(--muted); }
+.muted { font-size: 0.85rem; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: grid; gap: 10px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.tile .k { color: var(--muted); font-size: 0.8rem; }
+.tile .v { font-family: var(--f-display); font-size: 2rem; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.tile .s { color: var(--muted); font-size: 0.8rem; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 0.85rem; color: var(--muted); }
+.legend i { display: inline-block; width: 14px; height: 2px; border-radius: 1px; vertical-align: middle; margin-right: 6px; }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart text { font-family: var(--f-body); font-size: 11px; fill: var(--muted); }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+       padding: 6px 9px; font-size: 0.8rem; box-shadow: 0 2px 8px rgba(0,0,0,.12); white-space: nowrap; display: none; }
+.tip b { font-weight: 600; }
+.tip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+thead th { font-weight: 600; color: var(--muted); }
+tbody tr:last-child > * { border-bottom: 0; }
+.better { font-weight: 600; }
+details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.seg button { font: inherit; font-size: 0.85rem; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.b-80m { --c: #257de0; } .b-60m { --c: #f47230; } .b-40m { --c: #00b894; } .b-160m { --c: #6a4ce2; }
+.b-30m { --c: #f2a600; } .b-20m { --c: #ee7fac; } .b-17m { --c: #008a17; } .b-15m { --c: #ec4647; } .b-x { --c: #8a979d; }
+@media (prefers-color-scheme: dark) {
+  .b-80m { --c: #338ced; } .b-60m { --c: #e76624; } .b-40m { --c: #00a888; } .b-160m { --c: #9887ef; }
+  .b-30m { --c: #d28e05; } .b-20m { --c: #e24d8b; } .b-17m { --c: #0aac23; } .b-15m { --c: #eb6263; }
+}
+.legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--c); vertical-align: middle; margin-right: 6px; }
+.legend svg { vertical-align: middle; margin-right: 6px; overflow: visible; }
+.zone { fill: var(--ink); }
+.chart .zl { font-size: 10px; }
+td .sw { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c); margin-right: 6px; }
+td.neg { color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <p><a href="./">← Tilbake til Radiovær</a></p>
+    <h1>Siste fra ringen</h1>
+  </header>
+  <p class="lead">Rapportene deltakerne i ringene på <a href="https://ringqso.no/">ringqso.no</a> gir hverandre, sammenlignet med det modellen ventet for samme bånd, avstand og time. Uten kallesignaler og lokatorer.</p>
+
+  <div class="seg" id="winSeg" role="group" aria-label="Tidsrom">
+    <button type="button" data-h="6" aria-pressed="false">Siste 6 timer</button>
+    <button type="button" data-h="12" aria-pressed="true">Siste 12 timer</button>
+    <button type="button" data-h="24" aria-pressed="false">Siste døgn</button>
+    <button type="button" data-h="72" aria-pressed="false">Siste 3 døgn</button>
+  </div>
+  <div id="status" class="muted">Henter …</div>
+  <div class="tiles" id="tiles"></div>
+
+  <section class="panel">
+    <h2>Rapportert styrke mot prognose</h2>
+    <p class="muted">Hver prikk er en rapport, og streken fra den går til det modellen ventet. Prikk over streken: sterkere enn ventet. Styrken er regnet om til en standardstasjon (100 W, dipol, vanlig støy i boligstrøk) og vist som dB over støyen i en SSB-kanal, så rapporter med ulik effekt og antenne kan sammenlignes. Feltene viser ratingen i SSB.</p>
+    <div class="legend" id="legend"></div>
+    <div class="chart" id="chart"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Rapportene</h2>
+    <div class="scroll" id="table"></div>
+    <p class="muted">Avstanden er rundet til 10 km. «Ventet» er modellens rating og sjanse for QSO for gruppen, uten rapportene selv. Avvik er rapportert minus ventet styrke for standardstasjonen; for en stasjon som ikke ble hørt, er det en øvre grense. Timer som ikke er gjort opp av timesjobben ennå, regnes ut med en gang. Samme data som JSON: <a href="api.html#rapporter"><code>reports.php</code></a>. Over lengre tid: <a href="treffsikkerhet.html#ringqso">treffsikkerhet mot ringqso</a>.</p>
+  </section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var TZ = "Europe/Oslo";
+  var SSB_BW_DB = 10 * Math.log10(2400);   // dB-Hz → dB i en SSB-kanal (2,4 kHz)
+  var KNOWN = ["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m"];
+  var RATING = ["Stengt", "Svakt", "OK", "Godt"];
+  var PATHS = { nvis: "Nær", eu: "Europa", dx: "DX" };
+  var hours = 12, data = null, timer = null;
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+  function cls(b) { return KNOWN.indexOf(b) >= 0 ? "b-" + b : "b-x"; }
+  function fmt(t, opts) { return new Intl.DateTimeFormat("nb-NO", Object.assign({ timeZone: TZ }, opts)).format(new Date(t)); }
+  function hm(t) { return fmt(t, { hour: "2-digit", minute: "2-digit" }); }
+  function day(t) { return fmt(t, { weekday: "short", day: "numeric", month: "short" }); }
+  function signed(v, d) { return v == null ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(d == null ? 0 : d).replace(".", ","); }
+  function y(snrRef) { return snrRef - SSB_BW_DB; }
+  function tile(k, v, s) { return '<div class="tile"><div class="k">' + esc(k) + '</div><div class="v">' + v + '</div><div class="s">' + esc(s) + "</div></div>"; }
+
+  function load() {
+    $("status").textContent = "Henter …";
+    fetch("api/v1/reports.php?hours=" + hours, { cache: "no-cache" }).then(function (r) {
+      if (!r.ok) return r.json().then(function (e) { throw new Error(e.error || "HTTP " + r.status); }, function () { throw new Error("HTTP " + r.status); });
+      return r.json();
+    }).then(function (d) { data = d; render(); }).catch(function (e) {
+      $("status").textContent = "Fikk ikke hentet rapportene (" + e.message + ").";
+    });
+  }
+
+  function render() {
+    var d = data, reps = d.reports || [];
+    $("status").textContent = reps.length ? "Oppdatert " + hm(d.time) + (d.truncated ? ". Viser de " + reps.length + " nyeste." : ".") :
+      "Ingen rapporter i tidsrommet" + (d.last_report ? " (siste kom " + day(d.last_report) + " kl. " + hm(d.last_report) + ")." : ".");
+    renderTiles(reps);
+    renderChart(reps, d);
+    renderTable(reps);
+  }
+
+  function renderTiles(reps) {
+    if (!reps.length) { $("tiles").innerHTML = ""; return; }
+    var heard = 0, nd = 0, sd = 0, nr = 0, hit = 0, sr = 0, rn = 0;
+    reps.forEach(function (r) {
+      if (r.heard) heard++;
+      if (r.expected) {
+        nr++; if (r.expected.rating === r.rating) hit++;
+        if (r.heard) { nd++; sd += r.diff; }
+        if (r.expected.rel != null) { rn++; sr += r.expected.rel; }
+      }
+    });
+    $("tiles").innerHTML =
+      tile("Rapporter", String(reps.length), heard + " hørt, " + (reps.length - heard) + " ikke hørt") +
+      tile("Sterkere eller svakere enn ventet", nd ? signed(sd / nd, 0) + " dB" : "–", nd ? "snitt for de " + nd + " som ble hørt" : "ingen å sammenligne") +
+      tile("Riktig rating", nr ? Math.round(100 * hit / nr) + " %" : "–", nr ? hit + " av " + nr + " rapporter" : "") +
+      tile("Ventet sjanse for QSO", rn ? Math.round(sr / rn) + " %" : "–", "hørt: " + Math.round(100 * heard / reps.length) + " %");
+  }
+
+  function renderChart(reps, d) {
+    var el = $("chart");
+    var bands = [];
+    reps.forEach(function (r) { if (bands.indexOf(r.band) < 0) bands.push(r.band); });
+    bands.sort(function (a, b) { return parseFloat(b) - parseFloat(a); });
+    $("legend").innerHTML = reps.length ? bands.map(function (b) { return '<span class="' + cls(b) + '"><span class="sw"></span>' + esc(b) + "</span>"; }).join("") +
+      '<span><svg width="12" height="12"><circle cx="6" cy="6" r="4.5" fill="var(--muted)"/></svg>Hørt</span>' +
+      '<span><svg width="12" height="12"><path d="M1.5 2.5 L10.5 2.5 L6 10.5 Z" fill="none" stroke="var(--muted)" stroke-width="1.5"/></svg>Ikke hørt (høyst)</span>' +
+      '<span><svg width="14" height="12"><line x1="1" y1="6" x2="13" y2="6" stroke="var(--muted)" stroke-width="2" stroke-linecap="round"/></svg>Ventet</span>' : "";
+    if (!reps.length) { el.innerHTML = ""; return; }
+
+    var W = Math.max(300, Math.round(el.clientWidth || 900)), H = W < 600 ? 300 : 340, L = 40, R = 52, T = 22, B = 34;
+    var t1 = Date.parse(d.to) - 300000, t0 = Date.parse(d.from);
+    var first = Math.min.apply(null, reps.map(function (r) { return Date.parse(r.time); }));
+    t0 = Math.max(t0, first - 1800000);
+    var lv = (d.levels && d.levels.ssb) || [37, 45, 53];
+    var vals = [];
+    reps.forEach(function (r) { vals.push(y(r.snr_ref)); if (r.expected) vals.push(y(r.expected.snr_ref)); });
+    var lo = Math.min(-15, Math.floor((Math.min.apply(null, vals) - 3) / 10) * 10);
+    var hi = Math.max(35, Math.ceil((Math.max.apply(null, vals) + 3) / 10) * 10);
+    function sx(t) { return L + (t - t0) / Math.max(1, t1 - t0) * (W - L - R); }
+    function sy(v) { return T + (hi - v) / (hi - lo) * (H - T - B); }
+    var s = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Rapportert styrke mot prognose">';
+    // Ratingfelt i SSB (dB over støyen i 2,4 kHz).
+    var edges = [lo, y(lv[0]), y(lv[1]), y(lv[2]), hi];
+    for (var i = 0; i < 4; i++) {
+      var a = Math.max(lo, edges[i]), b = Math.min(hi, edges[i + 1]);
+      if (b <= a) continue;
+      s += '<rect class="zone" x="' + L + '" y="' + sy(b) + '" width="' + (W - L - R) + '" height="' + (sy(a) - sy(b)) + '" opacity="' + [0, 0.03, 0.06, 0.09][i] + '"/>';
+      s += '<text class="zl" x="' + (W - R + 6) + '" y="' + ((sy(a) + sy(b)) / 2 + 4) + '">' + RATING[i] + "</text>";
+      if (i > 0) s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + sy(a) + '" y2="' + sy(a) + '" stroke="var(--line)" stroke-dasharray="3 3"/>';
+    }
+    for (var v = lo; v <= hi; v += 10) {
+      s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + sy(v) + '" y2="' + sy(v) + '" stroke="var(--grid)" stroke-opacity="' + (v === 0 ? 1 : 0.6) + '"/>';
+      s += '<text x="' + (L - 6) + '" y="' + (sy(v) + 4) + '" text-anchor="end">' + (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v) + "</text>";
+    }
+    s += '<text x="' + L + '" y="12">dB over støy (SSB, standardstasjon)</text>';
+    // Tidsakse: hel time, lokal tid.
+    var span = (t1 - t0) / 3600e3 * 70 / (W - L - R), step = [1, 2, 3, 6, 12, 24].filter(function (x) { return x >= span; })[0] || 24;
+    for (var t = Math.ceil(t0 / 3600e3) * 3600e3; t <= t1; t += 3600e3) {
+      var hh = +fmt(t, { hour: "2-digit", hourCycle: "h23" });
+      if (hh % step) continue;
+      s += '<line x1="' + sx(t) + '" x2="' + sx(t) + '" y1="' + (H - B) + '" y2="' + (H - B + 4) + '" stroke="var(--line)"/>';
+      s += '<text x="' + sx(t) + '" y="' + (H - B + 17) + '" text-anchor="middle">' + (hh === 0 ? day(t) : hm(t)) + "</text>";
+    }
+    s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + (H - B) + '" y2="' + (H - B) + '" stroke="var(--line)"/>';
+    var pts = [];
+    reps.slice().reverse().forEach(function (r, k) {
+      var x = sx(Date.parse(r.time)), ym = sy(y(r.snr_ref)), c = cls(r.band);
+      var g = '<g class="' + c + '">';
+      if (r.expected) {
+        var ye = sy(y(r.expected.snr_ref));
+        g += '<line x1="' + x + '" x2="' + x + '" y1="' + ye + '" y2="' + ym + '" stroke="var(--c)" stroke-width="1.5" stroke-opacity="0.55"/>';
+        g += '<line x1="' + (x - 6) + '" x2="' + (x + 6) + '" y1="' + ye + '" y2="' + ye + '" stroke="var(--c)" stroke-width="2" stroke-linecap="round"/>';
+      }
+      g += r.heard ? '<circle cx="' + x + '" cy="' + ym + '" r="5" fill="var(--c)" stroke="var(--surface)" stroke-width="2"/>' :
+        '<path d="M' + (x - 5.5) + " " + (ym - 4) + " L" + (x + 5.5) + " " + (ym - 4) + " L" + x + " " + (ym + 5.5) + ' Z" fill="var(--surface)" stroke="var(--c)" stroke-width="2"/>';
+      s += g + "</g>";
+      pts.push({ x: x, y: ym, r: r });
+    });
+    s += "</svg>";
+    el.innerHTML = s + '<div class="tip"></div>';
+    var svg = el.querySelector("svg"), tip = el.querySelector(".tip");
+    svg.addEventListener("pointermove", function (ev) {
+      var rc = svg.getBoundingClientRect(), px = (ev.clientX - rc.left) / rc.width * W, py = (ev.clientY - rc.top) / rc.width * W;
+      var best = null, bd = 30 * 30;
+      pts.forEach(function (p) { var dd = (p.x - px) * (p.x - px) + (p.y - py) * (p.y - py); if (dd < bd) { bd = dd; best = p; } });
+      if (!best) { tip.style.display = "none"; return; }
+      var r = best.r, e = r.expected;
+      tip.innerHTML = '<span class="' + cls(r.band) + '"><i style="background:var(--c)"></i></span><b>' + esc(r.band) + " kl. " + hm(r.time) + "</b>, " + r.km + " km<br>" +
+        (r.heard ? "Rapport " + esc(r.report) + (r.noise ? ", støy " + esc(r.noise) : "") : "Ikke hørt") + ": " + RATING[r.rating].toLowerCase() +
+        (e ? "<br>Ventet: " + RATING[e.rating].toLowerCase() + (e.rel != null ? ", " + e.rel + " % sjanse" : "") +
+          "<br>" + (r.heard ? signed(r.diff, 0) + " dB mot ventet" : "minst " + signed(-r.diff, 0).replace("+", "") + " dB svakere enn ventet") : "");
+      tip.style.display = "block";
+      var left = best.x / W * rc.width + 12;
+      if (left + tip.offsetWidth > rc.width) left = best.x / W * rc.width - tip.offsetWidth - 12;
+      tip.style.left = left + "px"; tip.style.top = Math.max(0, best.y / W * rc.width - 30) + "px";
+    });
+    svg.addEventListener("pointerleave", function () { tip.style.display = "none"; });
+  }
+
+  function renderTable(reps) {
+    if (!reps.length) { $("table").innerHTML = ""; return; }
+    var multiDay = day(reps[0].time) !== day(reps[reps.length - 1].time);
+    var rows = reps.map(function (r) {
+      var e = r.expected;
+      return "<tr><td>" + (multiDay ? esc(day(r.time)) + " " : "") + hm(r.time) + '</td><td class="' + cls(r.band) + '"><span class="sw"></span>' + esc(r.band) +
+        "</td><td>" + esc(r.mode.toUpperCase()) + "</td><td>" + r.km + " km (" + esc(PATHS[r.path] || r.path) + ")</td><td>" +
+        (r.heard ? esc(r.report) : "ikke hørt") + "</td><td>" + esc(r.noise || "–") + "</td><td>" + RATING[r.rating] + "</td><td>" +
+        (e ? RATING[e.rating] : "–") + "</td><td>" + (e && e.rel != null ? e.rel + " %" : "–") + "</td><td" + (r.heard ? "" : ' class="neg"') + ">" +
+        (r.diff == null ? "–" : (r.heard ? "" : "≤ ") + signed(r.diff, 0) + " dB") + "</td></tr>";
+    }).join("");
+    $("table").innerHTML = "<table><thead><tr><th>Tid</th><th>Bånd</th><th>Modus</th><th>Avstand</th><th>Rapport</th><th>Støy</th><th>Rapportert</th><th>Ventet</th><th>Sjanse for QSO</th><th>Avvik</th></tr></thead><tbody>" + rows + "</tbody></table>";
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll("#winSeg button"), function (btn) {
+    btn.addEventListener("click", function () {
+      hours = +btn.getAttribute("data-h");
+      Array.prototype.forEach.call(document.querySelectorAll("#winSeg button"), function (b) { b.setAttribute("aria-pressed", b === btn ? "true" : "false"); });
+      load();
+    });
+  });
+  var rw = 0;
+  window.addEventListener("resize", function () { var w = $("chart").clientWidth; if (data && Math.abs(w - rw) > 20) { rw = w; renderChart(data.reports || [], data); } });
+  load();
+  // Nye rapporter kommer fortløpende under ringen.
+  timer = setInterval(function () { if (!document.hidden) load(); }, 120000);
+})();
+</script>
+</body>
+</html>
