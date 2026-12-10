@@ -166,13 +166,13 @@ def _nvis80(site, q=""):
 
 def test_forecast_unheard_lowers_now_only_briefly(site):
     clear(site)
-    _, before = _nvis80(site)
+    _, before = _nvis80(site, "&mode=ssb")
     assert "reports" in get(site, "forecast.php?lat=59.91&lon=10.75&steps=1") and \
         get(site, "forecast.php?lat=59.91&lon=10.75&steps=1")["reports"] is None
     now = datetime.now(timezone.utc)
     for loc in ("JO59ix", "JO59kv"):
         assert post(site, {**BASE, "loc": loc, "report": "0", "noise": "S3", "time": _iso(now)})[0] == 201
-    fc, after = _nvis80(site)
+    fc, after = _nvis80(site, "&mode=ssb")
     o = fc["reports"]["obs"]["nvis"]["80m"]
     assert o["bound"] and o["n"] == 2
     assert before[0]["rating"] > o["obs"] == 0
@@ -237,3 +237,14 @@ def test_local_time_without_zone():
               ' [$c] = M\\rqso_derive(["loc" => "JO59jw", "to_loc" => "JP31ab", "mhz" => "3705", "report" => "57", "time" => $t * 1000], $t);'
               ' echo json_encode([$a["ts"], $b["ts"], $c["ts"], $c["band"]]);')
     assert out == [1796919900, 1796919900, 1796919900, "80m"]
+
+
+def test_noise_floor_below_natural_is_clamped():
+    # 57 med støygulv S4 på 80 m om kvelden: S4 er under den naturlige støyen, så S-meteret viser lavt.
+    # Målt SNR (18 dB) skal da flyttes fra naturlig støy, ikke fra S4, og rapporten gir minst «godt».
+    out = php('$t = 1796926050; [$r] = M\\rqso_derive(["loc" => "JO59jw", "to_loc" => "JP31ab", "noise" => "S4", "report" => "57", "band" => "80m", "time" => $t], $t + 10);'
+              ' echo json_encode([$r, M\\snr_rate($r["snr_ref"])]);')
+    r, rating = out
+    assert r["fa_eff"] == r["fa_nat"] and r["snr_db"] == pytest.approx(17.9, abs=0.1)
+    assert r["snr_ref"] == pytest.approx(17.9 + 33.8 + r["fa_nat"] - r["fa_ref"], abs=0.2)
+    assert rating == 2

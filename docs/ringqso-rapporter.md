@@ -93,6 +93,10 @@ S-meter etter IARU: S9 = −73 dBm, 6 dB per S-enhet (som `smeter=` i forecast.p
    `snr_ref [dB-Hz] = signal [dBm] + 174 − Fa_ref − (rx-gevinst − 2) − (10·log10(tx-effekt/100) + tx-gevinst − 2)`.
    Det er samme skala som spottene (WSPR, PSKReporter, RBN) i `wspr_nowcast`, så ratingen blir regnet for
    stasjonen til den som spør (modus, effekt, antenne, støy).
+   Med støygulv brukes målt SNR, flyttet fra støyen hos den som lyttet til støyen i boligstrøk:
+   `snr_ref = snr_db + 10·log10(bw) + Fa_eff − Fa_ref − tx-tillegg`, der `Fa_eff` er støygulvet som
+   støyfaktor, men aldri under den naturlige støyen (atmosfærisk + galaktisk, `fa_nat`). S-metre viser ofte
+   for lite; S4 på 80 m om kvelden er under den naturlige støyen, og da er det S-meteret som viser lavt.
 3. Ikke hørt / uleselig gir en **øvre grense** (`bound`): signalet var under det modusen trenger for
    «svakt» (`MODE_LEVELS`) over støygulvet ditt (eller over støyen i boligstrøk når støygulvet mangler).
    En øvre grense kan bare senke prognosen. Et høyt støygulv gir derfor en svak grense: den som har S9
