@@ -13,16 +13,18 @@ from tests.test_calib import NOW, _site
 from tests.test_confidence import MODEL_JS, _cases, hours, js_apply, needs_php, php
 
 KNOTS = [[12.0, 8.0], [40.0, 30.0], [80.0, 55.0], [95.0, 70.0]]
-CAL = {"recal": {"maps": {"open": {"eu": [KNOTS, []], "nvis": [[], KNOTS]},
+CAL = {"recal": {"version": 2,
+                 "maps": {"open": {"eu": [KNOTS, []], "nvis": [[], KNOTS]},
                           "exact": {"eu": [[[30.0, 40.0], [70.0, 45.0]], []]},
-                          "rel": {"dx": [KNOTS, KNOTS]}}}}
+                          "rel": {"dx": [KNOTS, KNOTS]}},
+                 "maps_band": {"open": {"nvis": {"80m": [[[10.0, 80.0], [90.0, 95.0]], []]}}}}}
 
 
 def js_recal(cases):
     script = f"""
 const m = require({json.dumps(str(MODEL_JS))});
 const job = JSON.parse(require("fs").readFileSync(0, "utf8"));
-process.stdout.write(JSON.stringify(job.map(c => m.recalPct(job.cal || null, c[0], c[1], c[2], c[3]))));
+process.stdout.write(JSON.stringify(job.map(c => m.recalPct(job.cal || null, c[0], c[1], c[2], c[3], c[4]))));
 """
     res = subprocess.run(["node", "-e", script.replace("job.map", "job.cases.map")],
                          input=json.dumps({"cal": CAL, "cases": cases}), capture_output=True, text=True, check=True)
@@ -31,7 +33,8 @@ process.stdout.write(JSON.stringify(job.map(c => m.recalPct(job.cal || null, c[0
 
 CASES = [("open", "eu", 0, x) for x in (0, 5, 12, 26, 40, 60, 80, 90, 95, 100)] + [
     ("open", "eu", 6, 80), ("open", "nvis", 6, 80), ("open", "nvis", 1, 80), ("open", "dx", 0, 80),
-    ("exact", "eu", 2, 50), ("rel", "dx", 12, 3), ("nope", "eu", 0, 33)]
+    ("exact", "eu", 2, 50), ("rel", "dx", 12, 3), ("nope", "eu", 0, 33),
+    ("open", "nvis", 0, 50, "80m"), ("open", "nvis", 6, 80, "80m"), ("open", "nvis", 6, 80, "20m")]
 
 
 def test_recal_interpolates_and_leaves_unknown_alone():
@@ -41,13 +44,21 @@ def test_recal_interpolates_and_leaves_unknown_alone():
     assert got[("open", "eu", 6, 80)] == 80 and got[("open", "nvis", 1, 80)] == 80  # ingen tabell for gruppen
     assert got[("open", "nvis", 6, 80)] == 55 and got[("open", "dx", 0, 80)] == 80
     assert got[("nope", "eu", 0, 33)] == 33 and model.recal_pct(None, "open", "eu", 0, 33) == 33
+    # Per bånd først: 80 m på kort hold har sin egen tabell; uten tabell for gruppen eller båndet gjelder avstanden.
+    assert got[("open", "nvis", 0, 50, "80m")] == 88 and got[("open", "nvis", 6, 80, "80m")] == 55  # tom gruppe: avstanden
+    assert got[("open", "nvis", 6, 80, "20m")] == 55
+    # Versjon 1 (alle bånd slått sammen) brukes ikke.
+    old = copy.deepcopy(CAL)
+    del old["recal"]["version"]
+    assert model.recal_pct(old, "open", "eu", 0, 80) == 80
     assert js_recal(CASES) == [got[c] for c in CASES]
 
 
 @needs_php
 def test_recal_php_matches_python():
     for c in CASES:
-        assert php({"mode": "recal", "cal": CAL, "kind": c[0], "cls": c[1], "ahead": c[2], "x": c[3]}) == model.recal_pct(CAL, *c)
+        job = {"mode": "recal", "cal": CAL, "kind": c[0], "cls": c[1], "ahead": c[2], "x": c[3], "band": c[4] if len(c) > 4 else None}
+        assert php(job) == model.recal_pct(CAL, *c)
 
 
 def test_apply_confidence_uses_recal_and_stays_consistent():
@@ -124,6 +135,9 @@ def test_server_logs_percentages_and_counts_them(tmp_path):
     n_open = sum(int(p["n"]) for p in probs if p["kind"] == "open")
     n_counts = sum(int(c["n"]) for c in out["counts"])
     assert n_open == n_counts  # hver prognose som ble gjort opp, er talt én gang per slag
+    # Det samme per bånd (conf_probb), som etterjusteringen lages av.
+    assert sum(int(p["n"]) for p in out["probsb"] if p["kind"] == "open") == n_open
+    assert {p["band"] for p in out["probsb"]} <= {b.name for b in model.BANDS}
     for p in probs:
         assert 0 <= int(p["h"]) <= int(p["n"]) and 0 <= int(p["bin"]) < 20
         assert int(p["bin"]) * 5 <= float(p["sp"]) / int(p["n"]) < int(p["bin"]) * 5 + 5 + 1e-9
@@ -136,10 +150,11 @@ def test_server_logs_percentages_and_counts_them(tmp_path):
     cal = json.loads((data / "calib" / "calibration.json").read_text())
     # For lite data ennå: ingen etterjustering, vekten fra før.
     assert cal["recal"]["maps"] == {} and cal["recal"]["rel_weight"] == 0.5
+    assert cal["recal"]["version"] == 2 and cal["recal"]["maps_band"] == {}
 
 
-def _rows(day, kind, path, lg, x, n, hits):
-    return [day, kind, path, lg, x // 5, n, hits, float(x * n), float(x * x * n), float(x * hits)]
+def _rows(day, kind, path, lg, x, n, hits, band="20m"):
+    return [day, kind, path, band, lg, x // 5, n, hits, float(x * n), float(x * x * n), float(x * hits)]
 
 
 @needs_php
@@ -173,3 +188,22 @@ def test_recal_learns_from_overconfident_forecasts(tmp_path):
     assert abs(o["brier"] - (400 * (0.82 ** 2 * 0.5 + 0.18 ** 2 * 0.5) + 400 * (0.22 ** 2 * 0.78 + 0.78 ** 2 * 0.22)) / 800) < 1e-3
     assert [w["weight"] for w in rep["rel_weights"]] == [0, 0.25, 0.5, 0.75, 1]
     assert min(rep["rel_weights"], key=lambda w: w["brier"])["weight"] == 0.25
+
+
+@needs_php
+def test_recal_per_band_keeps_80m_apart_from_20m(tmp_path):
+    """Kort hold 10.12.2026: 20 m (alltid stengt) og 80 m (nesten alltid åpent) fikk samme
+    etterjustering, så 50–70 % på 80 m ble gjort om til 27 %. Per bånd holdes de fra hverandre."""
+    now = int(NOW.timestamp())
+    day = now - now % 86400
+    rows = []
+    for x in (45, 55, 65):
+        rows.append(_rows(day, "open_raw", "nvis", 0, x, 300, 0, "20m"))
+        rows.append(_rows(day, "open_raw", "nvis", 0, x, 300, 295, "80m"))
+    out = php({"mode": "verify", "dsn": f"sqlite:{tmp_path / 'b.sqlite'}", "now": now, "rows": rows})
+    cal = {"recal": out["recal"]}
+    assert out["recal"]["version"] == 2
+    assert model.recal_pct(cal, "open", "nvis", 0, 55, "80m") >= 90
+    assert model.recal_pct(cal, "open", "nvis", 0, 55, "20m") <= 10
+    # Uten bånd: snittet for avstanden, som før.
+    assert 35 <= model.recal_pct(cal, "open", "nvis", 0, 55) <= 65

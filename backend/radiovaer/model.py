@@ -354,6 +354,20 @@ ANCHOR_LIMITS = (0.5, 1.5)
 # Så lenge festet veier minst så mye, er MUF målt og ikke en median: bånd over den
 # er da stengt på kort hold (signalet går rett gjennom), ikke bare «svakt».
 ANCHOR_CLOSED_MIN = 0.5
+# Kort hold går godt over MUF-en (O-bølgen, foF2 × ~1,05) som tabellene og festet gir: X-bølgen
+# reflekteres ved foF2 + fH/2 (≈ +0,7 MHz i Skandinavia), og nattverdiene for foF2 ligger lavt.
+# Tilpasset mot WSPR 30–400 km 26. nov.–10. des. 2026 (2261 hørte og stille grupper på 80–30 m):
+# båndet går med sannsynlighet Φ((MUF + ekstra − f) / σ). Per bånd (ekstra, σ) i MHz. Med
+# Φ(ln(MUF/f)/0,12) som før var 80 m «stengt» i 175 av 189 timer der det faktisk ble hørt.
+# 60 m har få WSPR-data (33 grupper, mest over sjø), og Pål hørte 60 m stengt på kort hold ved
+# MUF 4,7 MHz 21.–22.10.2026, så der brukes bare X-bølgen (fH/2 ≈ 0,6 MHz).
+NVIS_MUF_EXTRA = {"160m": (1.15, 0.45), "80m": (1.15, 0.45), "60m": (0.6, 0.5), "40m": (1.5, 0.8)}
+NVIS_MUF_EXTRA_DEFAULT = (0.45, 0.35)
+
+
+def nvis_extra(band: str) -> tuple[float, float]:
+    """(ekstra MHz over MUF, σ i MHz) for kort hold på båndet."""
+    return NVIS_MUF_EXTRA.get(band, NVIS_MUF_EXTRA_DEFAULT)
 
 
 def control_points(lat: float, lon: float, pid: str) -> list[tuple[float, float]]:
@@ -840,7 +854,8 @@ def voacap_hour(vp: dict, t: datetime) -> dict:
 
 
 def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
-                offsets: dict | None = None, trace: bool = False, station: dict | None = None) -> dict:
+                offsets: dict | None = None, trace: bool = False, station: dict | None = None,
+                nvis: bool = False) -> dict:
     """Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene.
 
     `ratio` er foF2 justert for Kp og ionosonder delt på foF2 en rolig dag; den
@@ -853,7 +868,8 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
     legges til SNR-en før ratingen. Med `trace` får svaret også "snr": {bånd: dB}
     slik tabellene ga den, før kalibreringen (det er den som logges).
     `station` er fra `station_profile`: SNR-en flyttes med "db", og ratingen og
-    LUF følger grensene for modusen.
+    LUF følger grensene for modusen. Med `nvis` (kort hold) gjelder MUF-grensen
+    MUF + ekstra for båndet (`nvis_extra`).
     """
     order = sorted(range(len(VOACAP_BANDS)), key=lambda k: VOACAP_BANDS[k].mhz)
     freqs = [VOACAP_BANDS[k].mhz for k in order]
@@ -869,7 +885,7 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
         s = _snr_at(freqs, snr, max(freqs[peak], f / ratio)) if k > peak else snr[k]
         raw[VOACAP_BANDS[order[k]].name] = round(s, 1)
         r = snr_rate(s + cal[k], levels)
-        if f > muf:
+        if f > muf + (nvis_extra(VOACAP_BANDS[order[k]].name)[0] if nvis else 0.0):
             r = min(r, 1)
         bands[VOACAP_BANDS[order[k]].name] = {"rating": r, "es": False}
     lo, hi = VOACAP_BANDS[order[0]].name, VOACAP_BANDS[order[-1]].name
@@ -1172,10 +1188,10 @@ def forecast(
                         a = muf / (vp["muf"][0] * ratio)
                         anchor[p.id] = _clamp(a, *ANCHOR_LIMITS)
                     ratio *= anchor[p.id] ** decay
-                pd = voacap_path(vp, 0, ratio, pd, offs.get(p.id), trace, st)
+                pd = voacap_path(vp, 0, ratio, pd, offs.get(p.id), trace, st, nvis=p.id == "nvis")
                 if p.id in anchor and decay >= ANCHOR_CLOSED_MIN:
                     for b in BANDS:
-                        if b.mhz > pd["muf"]:
+                        if b.mhz > pd["muf"] + (nvis_extra(b.name)[0] if p.id == "nvis" else 0.0):
                             pd["bands"][b.name] = {"rating": 0, "es": False}
             else:
                 pd = apply_station_simple(pd, st)
@@ -1964,13 +1980,25 @@ def _pct(x: float) -> int:
 # prognosene slo til (frontend/api/v1/lib/verify.php). Ledetidsgruppe 0 er de første
 # CONF_RECAL_NEAR_H timene (der spottene teller), 1 resten.
 CONF_RECAL_NEAR_H = 3.0
+# Fra versjon 2 er etterjusteringen også per bånd ("maps_band"[slag][avstand][bånd][gruppe]).
+# Versjon 1 slo sammen alle bånd per avstand, så 20 m som alltid er stengt på kort hold dro ned
+# 80 m som nesten alltid går; den brukes ikke lenger.
+RECAL_VERSION = 2
 
 
-def recal_pct(calibration: dict | None, kind: str, cls: str, ahead: float, x: int) -> int:
-    """Prosenten `x` etterjustert med tabellen for `kind` ("open", "exact" eller "rel")."""
-    maps = ((calibration or {}).get("recal") or {}).get("maps") or {}
-    groups = (maps.get(kind) or {}).get(cls)
-    knots = groups[0 if ahead <= CONF_RECAL_NEAR_H else 1] if groups else None
+def recal_pct(calibration: dict | None, kind: str, cls: str, ahead: float, x: int,
+              band: str | None = None) -> int:
+    """Prosenten `x` etterjustert med tabellen for `kind` ("open", "exact" eller "rel"),
+    for båndet `band` hvis det har en egen tabell, ellers for avstanden."""
+    rc = (calibration or {}).get("recal") or {}
+    if (rc.get("version") or 1) < RECAL_VERSION:
+        return x
+    lg = 0 if ahead <= CONF_RECAL_NEAR_H else 1
+    groups = (((rc.get("maps_band") or {}).get(kind) or {}).get(cls) or {}).get(band) if band else None
+    knots = groups[lg] if groups else None
+    if not knots:
+        groups = ((rc.get("maps") or {}).get(kind) or {}).get(cls)
+        knots = groups[lg] if groups else None
     if not knots:
         return x
     if x <= knots[0][0]:
@@ -2037,10 +2065,10 @@ def apply_confidence(hours: list[dict], calibration: dict | None = None, obs: di
                     d = [(1 - w) * x + w * y for x, y in zip(d, sd)]
                 # Til slutt etterjusteringen mot det som faktisk skjedde (tom tabell: uendret).
                 open0 = _pct(1 - d[0])
-                p_open = recal_pct(calibration, "open", cls, ahead, open0)
+                p_open = recal_pct(calibration, "open", cls, ahead, open0, b.name)
                 if r == 0:
                     c["p"] = _pct(d[0]) if p_open == open0 else 100 - p_open
                 else:
-                    c["p"] = min(p_open, recal_pct(calibration, "exact", cls, ahead, _pct(d[r])))
+                    c["p"] = min(p_open, recal_pct(calibration, "exact", cls, ahead, _pct(d[r]), b.name))
                 c["p_open"] = p_open
     return hours
