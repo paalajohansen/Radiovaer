@@ -19,6 +19,10 @@
  *       Stemmer prosentene? (lib/verify.php): prognoser gjort opp per døgn, slag (open, exact, rel, open_raw,
  *       exact_raw, relw0–relw100), avstand, ledetidsgruppe (0: 0–3 t, 1: 6–24 t) og 5 %-trinn, med antall,
  *       treff og snittprosent. "summary" har pålitelighetsdiagram og Brier-score for utvalget. Høyst 400 døgn.
+ *   GET history.php?type=rqso[&from=…&to=…&band=…&path=…&format=csv]
+ *       Rapportene fra ringqso gjort opp time for time (lib/ringqso.php): bånd, avstand, modus, antall
+ *       rapporter og hvor mange som ble hørt, sjansen for QSO modellen ga (rel), rating og SNR fra modellen
+ *       og målt. Uten lokatorer eller kallesignaler. Høyst 400 døgn.
  */
 declare(strict_types=1);
 
@@ -278,6 +282,25 @@ switch ($type) {
             'summary' => M\verify_summary($bins), 'rows' => $rows], $format,
             ['day', 'kind', 'path', 'lead_group', 'bin', 'n', 'hits', 'mean_p']);
 
+    case 'rqso':
+        $to = htime($_GET['to'] ?? null, $now);
+        $from = htime($_GET['from'] ?? null, $to - 30 * 86400);
+        if ($to - $from > 400 * 86400) hfail(400, 'Høyst 400 døgn per kall.');
+        M\rqso_eval_schema($db);
+        $qw = array_values(array_filter($where, fn($w) => $w !== 'src = ?'));
+        $qa = isset($_GET['src']) && $_GET['src'] !== '' ? array_slice($args, 0, -1) : $args;
+        $st = $db->prepare('SELECT ts, band, path, mode, km, n, h, rel, r_model, r_cal, r_meas, snr_meas, snr_model, snr_off, muf
+            FROM rqso_eval WHERE ts >= ? AND ts < ? AND ' . implode(' AND ', $qw) . ' ORDER BY ts, path, band');
+        $st->execute(array_merge([$from, $to], $qa));
+        $num = fn($v) => $v === null ? null : (float)$v;
+        $rows = array_map(fn($r) => ['time' => M\iso((float)$r['ts']), 'band' => $r['band'], 'path' => $r['path'], 'mode' => $r['mode'],
+            'km' => $num($r['km']), 'reports' => (int)$r['n'], 'heard' => (int)$r['h'], 'rel' => $num($r['rel']),
+            'r_model' => $r['r_model'] === null ? null : (int)$r['r_model'], 'r_cal' => $r['r_cal'] === null ? null : (int)$r['r_cal'],
+            'r_meas' => (int)$r['r_meas'], 'snr_meas' => $num($r['snr_meas']), 'snr_model' => $num($r['snr_model']),
+            'snr_off' => $num($r['snr_off']), 'muf' => $num($r['muf'])], $st->fetchAll(PDO::FETCH_ASSOC));
+        hout(['type' => 'rqso', 'from' => M\iso($from), 'to' => M\iso($to), 'rows' => $rows], $format,
+            ['time', 'band', 'path', 'mode', 'km', 'reports', 'heard', 'rel', 'r_model', 'r_cal', 'r_meas', 'snr_meas', 'snr_model', 'snr_off', 'muf']);
+
     default:
-        hfail(400, 'type må være obs, dist, daily, hours, calibration, confidence eller reliability.');
+        hfail(400, 'type må være obs, dist, daily, hours, calibration, confidence, reliability eller rqso.');
 }

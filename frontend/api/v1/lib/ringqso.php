@@ -29,6 +29,7 @@ namespace Radiovaer;
 
 require_once __DIR__ . '/model.php';
 require_once __DIR__ . '/spots.php';
+require_once __DIR__ . '/reliability.php';
 
 const RQSO_TAU_S = 600.0;          // vekt exp(−alder/τ)
 const RQSO_MAX_AGE_S = 1800;       // eldre rapporter brukes ikke i øyeblikket
@@ -421,4 +422,203 @@ function apply_rqso(array $hours, array $obs, int $now): array
         }
     }
     return $hours;
+}
+
+// ---------- Over tid: kalibrering og treffsikkerhet (calib.php) ----------
+//
+// Rapportene lagres for alltid i rqso_reports. Hver time (calib_log) blir rapportene fra timen en kilde
+// i kalibreringen på samme måte som WSPR: gruppert per bånd, avstand og 4-tegns lokator midt mellom
+// endene, med SNR for standardstasjonen (snr_ref) som normalisert SNR. Uhørt/uleselig er en øvre grense
+// og teller som en stille gruppe (Tobit, calib_silent_resid). Korreksjonen i calibration.json flyttes så
+// i de samme små stegene per døgn som for WSPR (calib_step), og rapportene veier RQSO_CALIB_WEIGHT
+// ganger en WSPR-gruppe. Samtidig lagres sjansen for QSO modellen ville gitt (rel, uten rapportene selv)
+// og hvor mange av rapportene som faktisk ble hørt, i rqso_eval: grunnlaget for kurven mot ringqso
+// på treffsikkerhet.html (accuracy.json → "rqso", history.php?type=rqso).
+
+const RQSO_SRC = 'rqso';
+const RQSO_CALIB_WEIGHT = 2.0;   // vekt per gruppe i kalibreringen, mot 1 for en WSPR-gruppe
+const RQSO_REPORT_D = 60;        // døgn i treffsikkerheten
+const RQSO_REL_BIN = 10;         // %-trinn i pålitelighetsdiagrammet
+
+/** Rapportene fra én time ($rows fra rqso_reports) som kalibreringsgrupper (se calib_sources). */
+function rqso_hour_groups(array $rows): array
+{
+    $acc = [];
+    foreach ($rows as $r) {
+        if ($r['path'] === null || $r['snr_ref'] === null) continue;
+        $mlat = ((float)$r['lat'] + (float)$r['to_lat']) / 2;
+        $mlon = ((float)$r['lon'] + (float)$r['to_lon']) / 2;
+        $loc = square_of($mlat, $mlon);
+        $k = "{$r['band']}|{$r['path']}|$loc";
+        $g = $acc[$k] ?? ['band' => $r['band'], 'path' => $r['path'], 'loc' => $loc, 'lat' => 0.0, 'lon' => 0.0, 'km' => 0.0,
+            'n' => 0, 'heard' => [], 'bounds' => [], 'calls' => [], 'rxs' => [], 'modes' => []];
+        $g['n']++;
+        $g['lat'] += $mlat; $g['lon'] += $mlon; $g['km'] += (float)$r['km'];
+        if ((int)$r['bound']) $g['bounds'][] = (float)$r['snr_ref']; else $g['heard'][] = (float)$r['snr_ref'];
+        $g['calls'][(string)($r['call_tx'] ?? $r['to_loc'])] = true;
+        $g['rxs'][(string)($r['call_rx'] ?? $r['loc'])] = true;
+        $m = (string)($r['mode'] ?? 'ssb');
+        $g['modes'][$m] = ($g['modes'][$m] ?? 0) + 1;
+        $acc[$k] = $g;
+    }
+    $out = [];
+    foreach ($acc as $g) {
+        $n = $g['n'];
+        $heard = $g['heard'];
+        sort($heard);
+        $silent = !$heard;
+        // Hørt: median SNR av de hørte. Ingen hørt: den strammeste øvre grensen.
+        $snr = $silent ? min($g['bounds']) : $heard[intdiv(count($heard) - 1, 2)] / 2 + $heard[intdiv(count($heard), 2)] / 2;
+        arsort($g['modes']);
+        $out[] = ['band' => $g['band'], 'loc' => $g['loc'], 'lat' => round($g['lat'] / $n, 4), 'lon' => round($g['lon'] / $n, 4),
+            'path' => $g['path'], 'n' => $n, 'tx' => count($g['calls']), 'rx' => count($g['rxs']), 'km' => round($g['km'] / $n, 1),
+            'snr' => $silent ? null : round($snr, 1), 'pwr' => null, 'snr_norm' => round($snr, 1), 'silent' => $silent,
+            'mode' => array_key_first($g['modes']), 'h' => count($heard)];
+    }
+    return $out;
+}
+
+/** Kilden for calib_log: rapportene fra timen som grupper (tom liste uten rapporter), null uten database. */
+function rqso_calib_fetch(int $hour, ?\PDO $db = null): ?array
+{
+    try {
+        $db = $db ?? rqso_db(false);
+        if (!$db) return null;
+        rqso_schema($db);
+        $st = $db->prepare('SELECT ts, band, mode, loc, lat, lon, to_loc, to_lat, to_lon, km, path, call_rx, call_tx, snr_ref, bound
+            FROM rqso_reports WHERE ts >= ? AND ts < ? AND path IS NOT NULL');
+        $st->execute([$hour, $hour + 3600]);
+        return rqso_hour_groups($st->fetchAll(\PDO::FETCH_ASSOC));
+    } catch (\Throwable $e) {
+        return null;
+    }
+}
+
+function rqso_eval_schema(\PDO $db): void
+{
+    $db->exec('CREATE TABLE IF NOT EXISTS rqso_eval (
+        ts INTEGER NOT NULL, band VARCHAR(4) NOT NULL, path VARCHAR(4) NOT NULL, loc VARCHAR(8) NOT NULL, mode VARCHAR(4),
+        km REAL, n INTEGER NOT NULL, h INTEGER NOT NULL, rel REAL NULL, r_model INTEGER NULL, r_cal INTEGER NULL, r_meas INTEGER,
+        snr_meas REAL NULL, snr_model REAL NULL, snr_off REAL NULL, muf REAL NULL, PRIMARY KEY (ts, band, path, loc))');
+}
+
+/** Sjansen for QSO (0–100) modellen ga for gruppen, uten rapportene selv: som apply_reliability, med
+ * kalibreringen mot WSPR, modusen fra rapportene og 100 W/2 dBi. Null uten SNR fra VOACAP. */
+function rqso_group_rel(array $row, ?array $cal): ?float
+{
+    if ($row['snr_model'] === null) return null;
+    $band = $row['band'];
+    $mhz = 0.0;
+    foreach (BANDS as $b) if ($b['name'] === $band) $mhz = $b['mhz'];
+    $levels = MODE_LEVELS[$row['mode'] ?? 'ssb'] ?? SNR_LEVELS;
+    $snr = (float)$row['snr_model'] + (float)$row['snr_off'];
+    $nvis = $row['path'] === 'nvis' ? $band : null;
+    $r = snr_rate($snr, $levels);
+    if ($mhz > (float)$row['muf'] + ($nvis !== null ? nvis_extra($band)[0] : 0.0)) $r = min($r, 1);
+    $d = confidence_dist($cal, $row['path'], $band, 0.0, (float)$row['kp'], $r);
+    $open = recal_pct($cal, 'open', $row['path'], 0.0, conf_pct(1 - $d[0]), $band);
+    $parts = rel_parts(['rating' => $r, 'es' => false, 'p_open' => $open], $snr, $r, rel_muf((float)$row['muf'], $mhz, $nvis), $levels);
+    return (float)recal_pct($cal, 'rel', $row['path'], 0.0, (int)round(100 * rel_mix($parts, rel_weight($cal))), $band);
+}
+
+/** Lagrer timens grupper (fra calib_compare) med sjansen modellen ga og hvor mange som ble hørt. */
+function rqso_eval_log(\PDO $db, int $hour, array $rows, ?array $cal): void
+{
+    rqso_eval_schema($db);
+    $st = $db->prepare('REPLACE INTO rqso_eval (ts, band, path, loc, mode, km, n, h, rel, r_model, r_cal, r_meas, snr_meas, snr_model, snr_off, muf)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    foreach ($rows as $r) {
+        $rel = rqso_group_rel($r, $cal);
+        $st->execute([$hour, $r['band'], $r['path'], $r['loc'], $r['mode'] ?? 'ssb', $r['km'], (int)$r['n'], (int)($r['h'] ?? 0),
+            $rel, $r['r_model'], $r['r_cal'], $r['r_meas'], $r['snr'] ?? null, $r['snr_model'], $r['snr_off'], $r['muf']]);
+    }
+}
+
+/** accuracy.json → "rqso": treffsikkerhet mot rapportene fra ringqso per døgn, pålitelighetsdiagram for
+ * sjansen for QSO, og per bånd og avstand. */
+function rqso_report(\PDO $db, int $now): array
+{
+    rqso_eval_schema($db);
+    $since = intdiv($now, 86400) * 86400 - (RQSO_REPORT_D - 1) * 86400;
+    $st = $db->prepare('SELECT ts, band, path, n, h, rel, r_model, r_cal, r_meas, snr_meas, snr_model, snr_off FROM rqso_eval WHERE ts >= ? ORDER BY ts');
+    $st->execute([$since]);
+    $rows = $st->fetchAll(\PDO::FETCH_ASSOC);
+    $nb = intdiv(100, RQSO_REL_BIN);
+    $sum = function (array $rs) use ($nb): array {
+        $n = 0; $h = 0; $sp = 0.0; $brier = 0.0; $rn = 0; $hitRaw = 0; $hitCal = 0; $sn = 0; $errRaw = 0.0; $errCal = 0.0;
+        $bins = [];
+        foreach ($rs as $r) {
+            $n += (int)$r['n']; $h += (int)$r['h'];
+            if ($r['rel'] !== null) {
+                $p = (float)$r['rel'];
+                $rn += (int)$r['n'];
+                $sp += $p * (int)$r['n'];
+                // Brier summert over rapportene: h treff og n − h bom med samme prosent.
+                $brier += (int)$r['h'] * (1 - $p / 100) ** 2 + ((int)$r['n'] - (int)$r['h']) * ($p / 100) ** 2;
+                $b = min($nb - 1, intdiv((int)$p, RQSO_REL_BIN));
+                $bins[$b] ??= [0, 0, 0.0];
+                $bins[$b][0] += (int)$r['n']; $bins[$b][1] += (int)$r['h']; $bins[$b][2] += $p * (int)$r['n'];
+            }
+            if ($r['r_model'] !== null) {
+                $hitRaw += (int)$r['r_model'] === (int)$r['r_meas'] ? 1 : 0;
+                $hitCal += (int)$r['r_cal'] === (int)$r['r_meas'] ? 1 : 0;
+            }
+            if ($r['snr_meas'] !== null && $r['snr_model'] !== null) {
+                $sn++;
+                $errRaw += (float)$r['snr_meas'] - (float)$r['snr_model'];
+                $errCal += (float)$r['snr_meas'] - (float)$r['snr_model'] - (float)$r['snr_off'];
+            }
+        }
+        ksort($bins);
+        $groups = count($rs);
+        $base = $n ? $h / $n : null;
+        return ['groups' => $groups, 'reports' => $n, 'heard' => $h, 'observed' => $base === null ? null : round(100 * $base, 1),
+            'mean_rel' => $rn ? round($sp / $rn, 1) : null, 'brier' => $rn ? round($brier / $rn, 4) : null,
+            'hit_raw' => $groups ? round($hitRaw / $groups, 3) : null, 'hit_cal' => $groups ? round($hitCal / $groups, 3) : null,
+            'snr_groups' => $sn, 'snr_err_raw' => $sn ? round($errRaw / $sn, 1) : null, 'snr_err_cal' => $sn ? round($errCal / $sn, 1) : null,
+            'bins' => array_map(fn($b, $a) => ['bin' => $b * RQSO_REL_BIN, 'n' => $a[0], 'p' => round($a[2] / max(1, $a[0]), 1),
+                'f' => round(100 * $a[1] / max(1, $a[0]), 1)], array_keys($bins), array_values($bins))];
+    };
+    $byDay = []; $byBand = [];
+    foreach ($rows as $r) {
+        $byDay[gmdate('Y-m-d', (int)$r['ts'])][] = $r;
+        $byBand[$r['path']][$r['band']][] = $r;
+    }
+    $days = [];
+    foreach ($byDay as $d => $rs) {
+        $s = $sum($rs);
+        unset($s['bins']);
+        $days[] = ['day' => $d] + $s;
+    }
+    $bands = [];
+    foreach ($byBand as $p => $bs) foreach ($bs as $b => $rs) { $s = $sum($rs); unset($s['bins']); $bands[$p][$b] = $s; }
+    $first = $db->query('SELECT MIN(ts) FROM rqso_eval')->fetchColumn();
+    return ['days_window' => RQSO_REPORT_D, 'bin_pct' => RQSO_REL_BIN, 'first_hour' => $first ? iso((int)$first) : null,
+        'all' => $sum($rows), 'days' => $days, 'paths' => $bands];
+}
+
+/** Timer (siste 7 døgn) med rapporter som kom inn etter at timen ble logget i kalibreringen, eller som
+ * aldri ble logget fordi de kom for sent til CALIB_BACKFILL_H. Høyst 24 timer per kjøring. */
+function rqso_late_hours(\PDO $db, int $now): array
+{
+    try {
+        rqso_schema($db);
+        $st = $db->prepare('SELECT r.ts - (r.ts % 3600) AS h, MAX(r.received) AS rec FROM rqso_reports r
+            WHERE r.ts >= ? AND r.ts < ? AND r.path IS NOT NULL GROUP BY r.ts - (r.ts % 3600)');
+        $st->execute([$now - RQSO_MAX_PAST_S, intdiv($now - CALIB_LAG_S, 3600) * 3600]);
+        $hours = $st->fetchAll(\PDO::FETCH_ASSOC);
+        if (!$hours) return [];
+        $q = $db->prepare('SELECT done_at FROM calib_hours WHERE ts = ? AND src = ?');
+        $out = [];
+        foreach ($hours as $h) {
+            $q->execute([(int)$h['h'], RQSO_SRC]);
+            $done = $q->fetchColumn();
+            $q->closeCursor();
+            if ($done === false || (int)$done < (int)$h['rec']) $out[] = (int)$h['h'];
+        }
+        sort($out);
+        return array_slice($out, -24);
+    } catch (\Throwable $e) {
+        return [];
+    }
 }

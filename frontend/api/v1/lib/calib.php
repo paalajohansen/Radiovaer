@@ -47,6 +47,7 @@ require_once __DIR__ . '/confidence.php';
 require_once __DIR__ . '/stations.php';
 require_once __DIR__ . '/reliability.php'; // norm_cdf
 require_once __DIR__ . '/calib_dist.php';
+require_once __DIR__ . '/ringqso.php';    // rapportene fra ringqso som kilde (rqso_calib_fetch)
 
 const CALIB_VERSION = 1;
 const CALIB_MIN_SPOTS = 3;
@@ -269,6 +270,8 @@ function calib_sources(): array
         require_once __DIR__ . '/spots.php';
         if (function_exists(__NAMESPACE__ . '\spots_calib_sources')) $sources += spots_calib_sources();
     }
+    // QSO-rapportene fra ringqso (lib/ringqso.php), med kjent SNR for standardstasjonen.
+    $sources[RQSO_SRC] = fn(int $hour) => rqso_calib_fetch($hour);
     return $sources;
 }
 
@@ -366,7 +369,7 @@ function calib_compare(array $groups, int $hour, array &$in, ?array $cal): array
     return $out;
 }
 
-function calib_store(\PDO $db, int $hour, string $src, array $rows): void
+function calib_store(\PDO $db, int $hour, string $src, array $rows, ?int $now = null): void
 {
     $cols = ['ts', 'src', 'band', 'path', 'loc', 'lat', 'lon', 'km', 'n', 'tx', 'rx', 'pwr', 'snr_meas', 'kp', 'nc',
         'blk', 'zone', 'kpc', 'snr_model', 'snr_off', 'muf', 'r_meas', 'r_model', 'r_cal', 'snr_norm', 'n_norm', 'silent'];
@@ -381,7 +384,7 @@ function calib_store(\PDO $db, int $hour, string $src, array $rows): void
         $st->execute(array_map(fn($c) => $r[$c], $cols));
     }
     $db->prepare('REPLACE INTO calib_hours (ts, src, groups, done_at) VALUES (?, ?, ?, ?)')
-        ->execute([$hour, $src, count($rows), time()]);
+        ->execute([$hour, $src, count($rows), $now ?? time()]);
     $db->commit();
 }
 
@@ -400,9 +403,12 @@ function calib_log(\PDO $db, string $dataDir, int $now, ?array $cal, ?array $sou
         $st = $db->prepare("SELECT ts FROM calib_hours WHERE src = ? AND ts IN $in");
         $st->execute([$src]);
         $done = array_map('intval', $st->fetchAll(\PDO::FETCH_COLUMN));
+        // Rapporter fra ringqso kan komme etter at timen er logget (høyst 7 døgn gamle): de timene tas igjen.
+        $hours = array_diff($want, $done);
+        if ($src === RQSO_SRC) $hours = array_values(array_unique(array_merge($hours, rqso_late_hours($db, $now))));
         $learn = in_array($src, STATION_SOURCES, true);
         $acc = null;
-        foreach (array_diff($want, $done) as $hour) {
+        foreach ($hours as $hour) {
             $groups = $fetch($hour);
             if ($groups === null) continue; // kilden svarte ikke; prøves igjen neste time
             $inputs = $inputs ?? calib_inputs($dataDir);
@@ -413,9 +419,11 @@ function calib_log(\PDO $db, string $dataDir, int $now, ?array $cal, ?array $sou
                 $acc = $acc ?? stations_load($db, $src);
                 $rows = stations_learn($acc, $rows, $src, $hour, $dirty);
             }
-            calib_store($db, $hour, $src, $rows);
+            calib_store($db, $hour, $src, $rows, $now);
             // Prognosene fram i tid for de samme senderne, og oppgjør av dem som gjaldt denne timen (confidence.php).
             if ($src === CONF_SOURCE) conf_log($db, $hour, $rows, $inputs, $cal);
+            // Sjansen modellen ga mot hvor mange rapporter som ble hørt (treffsikkerhet mot ringqso).
+            if ($src === RQSO_SRC) rqso_eval_log($db, $hour, $rows, $cal);
             stations_save($db, $src, $acc ?? [], $dirty);
             $out["$src " . gmdate('Y-m-d H', $hour)] = count($rows);
         }
@@ -463,7 +471,7 @@ function calib_silent_resid(float $model, float $off, float $floor): float
 function calib_compute(iterable $obs, ?array $prev, int $now): array
 {
     $acc = []; // nivå => nøkkel => [vekt, vektet sum]
-    $used = 0; $skipped = 0; $usedSpots = 0; $usedSilent = 0; $skippedSilent = 0;
+    $used = 0; $skipped = 0; $usedSpots = 0; $usedSilent = 0; $skippedSilent = 0; $usedRqso = 0;
     $silentW = []; // avstand|bånd => vektet antall stille grupper som ble brukt
     foreach ($obs as $o) {
         if ($o['snr_model'] === null) continue;
@@ -488,6 +496,12 @@ function calib_compute(iterable $obs, ?array $prev, int $now): array
                 $w = 1.0;
                 $used++;
             }
+        } elseif (($o['src'] ?? null) === RQSO_SRC) {
+            // QSO-rapporter fra ringqso: SNR for standardstasjonen; uhørt er en øvre grense (Tobit som stille WSPR).
+            $off = calib_prev_offset($prev, $path, $band, $blk, $zone, $kpc);
+            $meas = $silent ? $model + calib_silent_resid($model, $off, (float)$norm) : (float)$norm;
+            $w = RQSO_CALIB_WEIGHT;
+            $usedRqso++;
         } else {
             $meas = (float)$norm;
             $w = CALIB_SPOT_WEIGHT;
@@ -542,8 +556,9 @@ function calib_compute(iterable $obs, ?array $prev, int $now): array
         'generated_at' => iso($now),
         'source' => 'Spotter med kjent effekt (WSPR fra wspr.live), og PSKReporter og RBN normalisert med '
             . 'stasjonenes typiske nivå (halv vekt), siste ' . CALIB_WINDOW_D . ' døgn. Stille WSPR-grupper '
-            . '(sender aktiv, men ikke hørt på avstanden) teller som signal under grensen',
-        'groups' => $used, 'groups_spots' => $usedSpots, 'spot_weight' => CALIB_SPOT_WEIGHT, 'skipped_weak' => $skipped,
+            . '(sender aktiv, men ikke hørt på avstanden) teller som signal under grensen. QSO-rapporter fra ringqso '
+            . 'teller ' . RQSO_CALIB_WEIGHT . ' ganger en WSPR-gruppe',
+        'groups' => $used, 'groups_spots' => $usedSpots, 'groups_rqso' => $usedRqso, 'rqso_weight' => RQSO_CALIB_WEIGHT, 'spot_weight' => CALIB_SPOT_WEIGHT, 'skipped_weak' => $skipped,
         'groups_silent' => $usedSilent, 'skipped_silent' => $skippedSilent, 'silent_sigma_db' => CALIB_SILENT_SIGMA,
         'block_hours' => CALIB_BLOCK_H, 'zones' => CALIB_ZONES, 'kp_split' => CALIB_KP_SPLIT,
         'max_step_db' => CALIB_MAX_STEP, 'fast_step_db' => CALIB_FAST_STEP, 'fast_weight' => CALIB_FAST_W,
@@ -556,7 +571,7 @@ function calib_compute(iterable $obs, ?array $prev, int $now): array
 
 function calib_rows(\PDO $db, int $since): \Generator
 {
-    $st = $db->prepare('SELECT ts, path, band, blk, zone, kpc, pwr, snr_meas, snr_model, snr_norm, silent FROM calib_obs
+    $st = $db->prepare('SELECT ts, src, path, band, blk, zone, kpc, pwr, snr_meas, snr_model, snr_norm, silent FROM calib_obs
         WHERE ts >= ? AND snr_model IS NOT NULL AND (pwr IS NOT NULL OR snr_norm IS NOT NULL)');
     $st->execute([$since]);
     while ($r = $st->fetch(\PDO::FETCH_ASSOC)) yield $r;
@@ -712,6 +727,7 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
     calib_write("$dataDir/calib/stations.json", $stations);
     $msg .= "; {$stations['stations']} stasjonsnivåer";
     calib_write("$dataDir/calib/accuracy.json", calib_accuracy($db, $now, $cal) + ['by_lead' => conf_by_lead($db, $now),
-        'reliability' => verify_report($db, $now), 'by_distance' => calib_dist_accuracy($db, $now, $cal)]);
+        'reliability' => verify_report($db, $now), 'by_distance' => calib_dist_accuracy($db, $now, $cal),
+        'rqso' => rqso_report($db, $now)]);
     return $msg;
 }
