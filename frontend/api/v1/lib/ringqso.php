@@ -40,6 +40,9 @@ const RQSO_BOUND_MARGIN = 6.0;     // en øvre grense teller som så mange dB un
 const RQSO_AT_NOISE_DB = 1.0;      // signal som leses så nær støygulvet, regnes som SNR 0 dB
 const RQSO_BW = ['ssb' => 2400.0, 'cw' => 500.0, 'ft8' => 2500.0];
 const RQSO_MAX_BATCH = 50;
+const RQSO_LOCAL_TZ = 'Europe/Oslo';  // tid uten sone fra ringqso
+const RQSO_MODES = ['ssb' => 'ssb', 'lsb' => 'ssb', 'usb' => 'ssb', 'phone' => 'ssb', 'tale' => 'ssb', 'am' => 'ssb', 'fm' => 'ssb',
+    'cw' => 'cw', 'ft8' => 'ft8', 'ft4' => 'ft8', 'digi' => 'ft8', 'data' => 'ft8'];
 
 // ---------- Tolking ----------
 
@@ -77,9 +80,16 @@ function rqso_parse_time($v): ?int
 {
     if (!is_scalar($v) || trim((string)$v) === '') return null;
     $v = trim((string)$v);
+    if (preg_match('/^\d{12,14}$/', $v)) return intdiv((int)$v, 1000);   // millisekunder (JavaScript)
     if (preg_match('/^\d{9,11}(\.\d+)?$/', $v)) return (int)$v;
-    $t = strtotime($v);
-    return $t === false ? null : $t;
+    // Uten tidssone (for eksempel «2026-12-10 16:05:00» fra MySQL DATETIME) er tiden norsk lokaltid.
+    $zoned = preg_match('/(Z|[+-]\d\d:?\d\d|UTC|GMT)$/i', $v);
+    try {
+        $d = new \DateTimeImmutable($v, new \DateTimeZone($zoned ? 'UTC' : RQSO_LOCAL_TZ));
+    } catch (\Exception $e) {
+        return null;
+    }
+    return $d->getTimestamp();
 }
 
 function rqso_call($v): ?string
@@ -94,7 +104,11 @@ function rqso_band(array $q): ?array
 {
     $str = fn($k) => isset($q[$k]) && is_scalar($q[$k]) && trim((string)$q[$k]) !== '' ? strtolower(trim(str_replace(',', '.', (string)$q[$k]))) : null;
     $mhz = null;
-    if (($v = $str('mhz')) !== null) { if (!is_numeric($v)) return null; $mhz = (float)$v; }
+    if (($v = $str('mhz')) !== null) {
+        if (!is_numeric($v)) return null;
+        $mhz = (float)$v;
+        if ($mhz > 1000) $mhz /= 1000;   // kHz i mhz-feltet
+    }
     elseif (($v = $str('khz')) !== null) { if (!is_numeric($v)) return null; $mhz = (float)$v / 1000; }
     if ($mhz !== null) {
         $b = band_of($mhz * 1000);
@@ -102,6 +116,7 @@ function rqso_band(array $q): ?array
     }
     $b = $str('band');
     if ($b === null) return null;
+    $b = str_replace(' ', '', $b);
     if (preg_match('/^\d+$/', $b)) $b .= 'm';
     foreach (BANDS as $x) if ($x['name'] === $b) return [$b, $x['mhz']];
     return null;
@@ -114,8 +129,8 @@ function rqso_band(array $q): ?array
 function rqso_derive(array $q, int $now): array
 {
     $str = fn($k) => isset($q[$k]) && is_scalar($q[$k]) ? trim((string)$q[$k]) : '';
-    $loc = strtoupper($str('loc'));
-    $toLoc = strtoupper($str('to_loc'));
+    $loc = strtoupper(str_replace(' ', '', $str('loc')));
+    $toLoc = strtoupper(str_replace(' ', '', $str('to_loc')));
     $a = parse_target($loc); $b = parse_target($toLoc);
     if (!$a || !preg_match('/^[A-R]{2}\d{2}/', $loc)) return [null, 'loc må være din Maidenhead-lokator (4, 6 eller 8 tegn).'];
     if (!$b || !preg_match('/^[A-R]{2}\d{2}/', $toLoc)) return [null, 'to_loc må være motstasjonens Maidenhead-lokator (4, 6 eller 8 tegn).'];
@@ -123,8 +138,8 @@ function rqso_derive(array $q, int $now): array
     if (!$bm) return [null, 'Oppgi band (for eksempel 80m) eller mhz/khz innenfor et amatørbånd (160–6 m).'];
     [$band, $mhz] = $bm;
 
-    $mode = strtolower($str('mode')) ?: 'ssb';
-    if (!isset(RQSO_BW[$mode])) return [null, 'mode må være ssb, cw eller ft8.'];
+    // Ukjent modus regnes som SSB (ringene er stort sett tale).
+    $mode = RQSO_MODES[strtolower($str('mode'))] ?? 'ssb';
     $bw = RQSO_BW[$mode];
     if ($str('bw') !== '') {
         $v = str_replace(',', '.', $str('bw'));
@@ -222,6 +237,42 @@ function rqso_schema(\PDO $db): void
         noise VARCHAR(16) NULL, noise_dbm REAL NULL, heard INTEGER, at_noise INTEGER, snr_db REAL NULL, snr_ref REAL, bound INTEGER, fa_ref REAL,
         power REAL NULL, gain REAL NULL, antenna VARCHAR(32) NULL, to_power REAL NULL, to_gain REAL NULL, to_antenna VARCHAR(32) NULL)');
     $db->exec('CREATE INDEX IF NOT EXISTS rqso_reports_ts ON rqso_reports (ts)');
+    $db->exec('CREATE TABLE IF NOT EXISTS rqso_attempts (ts INTEGER NOT NULL, code INTEGER NOT NULL, error VARCHAR(255) NULL,
+        stored INTEGER, ctype VARCHAR(64) NULL, auth VARCHAR(16) NULL)');
+    $db->exec('CREATE INDEX IF NOT EXISTS rqso_attempts_ts ON rqso_attempts (ts)');
+}
+
+/** Lagrer ett kall til report.php (uten nøkkel eller innhold), og sletter kall eldre enn 30 døgn. */
+function rqso_log_attempt(\PDO $db, int $now, int $code, ?string $err, int $stored, string $ctype, string $auth): void
+{
+    $db->prepare('INSERT INTO rqso_attempts (ts, code, error, stored, ctype, auth) VALUES (?, ?, ?, ?, ?, ?)')
+        ->execute([$now, $code, $err === null ? null : mb_substr($err, 0, 250), $stored, substr($ctype, 0, 60), substr($auth, 0, 16)]);
+    if (random_int(0, 50) === 0) $db->prepare('DELETE FROM rqso_attempts WHERE ts < ?')->execute([$now - 30 * 86400]);
+}
+
+/** Status for report.php?status: kallene og rapportene siste døgn, uten lokatorer og kallesignaler. */
+function rqso_status(\PDO $db, int $now): array
+{
+    $since = $now - 86400;
+    $q = $db->prepare('SELECT code, COUNT(*) AS n FROM rqso_attempts WHERE ts >= ? GROUP BY code');
+    $q->execute([$since]);
+    $codes = [];
+    foreach ($q->fetchAll(\PDO::FETCH_ASSOC) as $r) $codes[(string)$r['code']] = (int)$r['n'];
+    $q = $db->prepare('SELECT ts, code, error, stored, ctype, auth FROM rqso_attempts ORDER BY ts DESC LIMIT 20');
+    $q->execute();
+    $att = array_map(fn($r) => ['time' => iso((float)$r['ts']), 'code' => (int)$r['code'], 'error' => $r['error'],
+        'stored' => (int)$r['stored'], 'content_type' => $r['ctype'], 'key_from' => $r['auth']], $q->fetchAll(\PDO::FETCH_ASSOC));
+    $q = $db->prepare('SELECT COUNT(*) FROM rqso_reports WHERE received >= ?');
+    $q->execute([$since]);
+    $n24 = (int)$q->fetchColumn();
+    $q = $db->prepare('SELECT received, ts, band, mode, km, path, heard, report, noise, snr_ref, bound FROM rqso_reports ORDER BY received DESC, ts DESC LIMIT 15');
+    $q->execute();
+    $rep = array_map(fn($r) => ['received' => iso((float)$r['received']), 'time' => iso((float)$r['ts']), 'band' => $r['band'],
+        'mode' => $r['mode'], 'km' => (float)$r['km'], 'path' => $r['path'], 'heard' => (bool)$r['heard'], 'report' => $r['report'],
+        'noise' => $r['noise'], 'snr_ref' => (float)$r['snr_ref'], 'bound' => (bool)$r['bound'],
+        'used_now' => $r['path'] !== null && (int)$r['ts'] >= $now - RQSO_MAX_AGE_S && (int)$r['ts'] <= $now + RQSO_MAX_FUTURE_S,
+        'note' => $r['path'] === null ? 'under 50 km (bakkebølge), brukes ikke' : null], $q->fetchAll(\PDO::FETCH_ASSOC));
+    return ['attempts_24h' => (object)$codes, 'reports_24h' => $n24, 'last_attempts' => $att, 'last_reports' => $rep];
 }
 
 /** Databasen (samme oppsett som kalibreringen, se calib_db_ini i calib.php), eller null uten oppsett.

@@ -105,7 +105,7 @@ def test_needs_token(site):
 
 
 @pytest.mark.parametrize("bad", [{"loc": "XX99"}, {"to_loc": ""}, {"band": "11m"}, {"mhz": "27.5"}, {"report": "S12"},
-                                 {"report": "kanskje"}, {"noise": "S5+10"}, {"mode": "rtty"}, {"time": "2020-01-01T00:00Z"},
+                                 {"report": "kanskje"}, {"noise": "S5+10"}, {"time": "2020-01-01T00:00Z"},
                                  {"to_power": "0"}, {"antenna": "yagi3", "gain": "7"}])
 def test_invalid_reports(site, bad):
     code, out = post(site, {**BASE, **bad})
@@ -215,3 +215,25 @@ def test_apply_rqso_decay():
     assert up == [3, 2, 2]            # heve bare nå
     assert down == [0, 0, 2]          # senke også neste steg når det starter straks
     assert bound_up == [2, 2, 2]      # en øvre grense kan ikke heve
+
+
+def test_status_shows_attempts_and_reports(site):
+    clear(site)
+    post(site, BASE, token=None)
+    post(site, {**BASE, "band": "11m"})
+    post(site, {**BASE, "token": TOKEN, "mode": "LSB", "band": "80 m"}, token=None)
+    st = get(site, "report.php?status=1")
+    assert st["token_configured"] and st["db_ok"]
+    codes = [a["code"] for a in st["last_attempts"][:3]]
+    assert codes == [201, 400, 401]
+    assert st["last_attempts"][0]["key_from"] == "body" and st["last_attempts"][2]["key_from"] == "none"
+    assert st["last_reports"][0]["mode"] == "ssb" and st["last_reports"][0]["used_now"]
+    assert "loc" not in json.dumps(st["last_reports"]) and TOKEN not in json.dumps(st)
+
+
+def test_local_time_without_zone():
+    out = php('$t = 1796919900; [$a] = M\\rqso_derive(["loc" => "JO59jw", "to_loc" => "JP31ab", "band" => "80m", "report" => "57", "time" => "2026-12-10 17:25:00"], $t);'
+              ' [$b] = M\\rqso_derive(["loc" => "JO59jw", "to_loc" => "JP31ab", "band" => "80m", "report" => "57", "time" => "2026-12-10T16:25:00Z"], $t);'
+              ' [$c] = M\\rqso_derive(["loc" => "JO59jw", "to_loc" => "JP31ab", "mhz" => "3705", "report" => "57", "time" => $t * 1000], $t);'
+              ' echo json_encode([$a["ts"], $b["ts"], $c["ts"], $c["band"]]);')
+    assert out == [1796919900, 1796919900, 1796919900, "80m"]
