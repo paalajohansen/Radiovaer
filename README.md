@@ -92,9 +92,12 @@ Dataene kan hentes av serveren selv i stedet for av GitHub hver time
 (`backend/radiovaer/serverjobb.py`, startet av `server/timesjobb.sh`). Den gjør det
 samme som datastegene i `deploy.yml`: henter romvær, ionosonder og spotter, sjekker
 forrige time mot WSPR og bygger lese-API-et med flere prosesser, rett inn i nettmappen.
-VOACAP krever Fortran og regnes fortsatt ut på GitHub (`voacap.yml`): timesjobben ber om
-nye tabeller når måned eller solflekktall ikke stemmer med `data/voacap/meta.json`, med
-nøkkelen i `~/.radiovaer-token` (fine-grained, Actions: read and write).
+VOACAP-tabellene regner timesjobben også ut selv, når måned, solflekktall eller
+`voacap.py` ikke stemmer med `data/voacap/meta.json` (om lag ett minutt). Serveren har ikke
+Fortran, så publiseringen bygger voacapl som et statisk lenket program med ferdig
+itshfbc-mappe (`scripts/package-voacapl.sh`) og legger det i `_jobb/voacap/`. Mangler
+pakken, ber timesjobben GitHub om tabellene i stedet (`voacap.yml`, med nøkkelen i
+`~/.radiovaer-token`, fine-grained, Actions: read and write).
 
 Publiseringen legger koden i `<nettmappe>/_jobb/` (stengt med `.htaccess`). Oppsett én gang
 i skallet på serveren (Python 3.8 eller nyere):

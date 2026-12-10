@@ -12,10 +12,13 @@ Gjør det samme som publiseringen på GitHub gjorde hver time, i samme rekkeføl
    leser en halvskrevet fil). En fil som ikke ble hentet denne timen, fjernes, slik
    opplastingen fra GitHub gjorde, så siden aldri justerer etter gamle spotter. Unntaket er
    validation.json, som beholdes.
-4. `api_build` skriver lese-API-et (api/v1) med flere prosesser.
-5. VOACAP-tabellene (data/voacap/) trenger Fortran og regnes fortsatt ut på GitHub. Når
-   måneden eller solflekktallet (rundet til 5) ikke lenger stemmer med data/voacap/meta.json,
-   bes GitHub om å regne dem ut (workflow voacap.yml), høyst hver sjette time.
+4. VOACAP-tabellene (data/voacap/) regnes ut på nytt når måneden, solflekktallet (rundet
+   til 5) eller VOACAP-koden ikke lenger stemmer med data/voacap/meta.json. voacapl er Fortran,
+   og serveren har ingen Fortran-kompilator, så publiseringen bygger den på GitHub som et
+   statisk program og legger det i _jobb/voacap/ (voacapl + itshfbc/). Det tar om lag ett
+   minutt, og tabellene byttes inn som én mappe. Mangler programmet, bes GitHub om å regne
+   dem ut i stedet (workflow voacap.yml), høyst hver sjette time.
+5. `api_build` skriver lese-API-et (api/v1) med flere prosesser.
 
 Svarer ikke NOAA, beholdes alle forrige datafiler og lese-API-et, som før.
 Miljøvariabler: RADIOVAER_WORK (arbeidsmappe, standard ~/.cache/radiovaer-timesjobb),
@@ -25,6 +28,7 @@ RADIOVAER_GH_REPO (standard paalajohansen/Radiovaer), SITE_URL (adressen i index
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -74,12 +78,48 @@ def publish(work: Path, data: Path) -> list[str]:
     return done
 
 
-def voacap_wanted(indices: dict, meta: dict | None, now: datetime) -> int | None:
-    """Solflekktallet VOACAP-tabellene burde vært regnet med, eller None når de stemmer."""
+def voacap_code() -> str:
+    """Fingeravtrykk av VOACAP-koden, så tabellene regnes på nytt når den endres."""
+    return hashlib.sha1((Path(__file__).parent / "voacap.py").read_bytes()).hexdigest()[:12]
+
+
+def voacap_wanted(indices: dict, meta: dict | None, now: datetime, code: str | None = None) -> int | None:
+    """Solflekktallet VOACAP-tabellene burde vært regnet med, eller None når de stemmer.
+    Med `code` må også fingeravtrykket i meta.json stemme (tabeller fra GitHub har det ikke)."""
     ssn = int(5 * round(indices["ssn"] / 5))
-    if meta and meta.get("year") == now.year and meta.get("month") == now.month and meta.get("ssn") == ssn:
+    if (meta and meta.get("year") == now.year and meta.get("month") == now.month and meta.get("ssn") == ssn
+            and (code is None or meta.get("code") == code)):
         return None
     return ssn
+
+
+def build_voacap(pkg: Path, data: Path, work_root: Path, ssn: int, now: datetime, workers: int) -> str:
+    """Regner ut VOACAP-tabellene med programmet i `pkg` og bytter dem inn i data/voacap/."""
+    from . import voacap
+    binary = pkg / "voacapl"
+    if not os.access(binary, os.X_OK):
+        binary.chmod(0o755)  # FTP tar ikke alltid med kjørbar-biten
+    # voacapl skriver i itshfbc/, så den kjøres fra en kopi utenfor nettmappen.
+    itshfbc = work_root / "itshfbc"
+    if itshfbc.exists():
+        shutil.rmtree(itshfbc)
+    shutil.copytree(pkg / "itshfbc", itshfbc)
+    new, old = data / ".voacap-ny", data / ".voacap-gammel"
+    for d in (new, old):
+        if d.exists():
+            shutil.rmtree(d)
+    t = time.time()
+    meta = voacap.build(itshfbc, new, ssn, now, str(binary.resolve()), workers)
+    meta["code"] = voacap_code()
+    (new / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    cur = data / "voacap"
+    if cur.exists():
+        os.rename(cur, old)
+    os.rename(new, cur)
+    if old.exists():
+        shutil.rmtree(old)
+    shutil.rmtree(itshfbc, ignore_errors=True)
+    return f"regnet ut VOACAP-tabeller for {now:%Y-%m}, SSN {ssn} på {time.time() - t:.0f} s"
 
 
 def dispatch_voacap(ssn: int, stamp: Path, now: float, client=None) -> str:
@@ -134,24 +174,29 @@ def run(site: Path, work_root: Path) -> int:
     done = publish(work, data)
     _log(f"Datafiler lagt ut: {', '.join(done)} ({t1 - t0:.0f} s henting)")
 
-    t2 = time.time()
-    try:
-        jobs = api_build.default_jobs()
-        n = api_build.build(data, api, jobs=jobs)
-        _log(f"Lese-API: {n} prognoser med {jobs} prosesser på {time.time() - t2:.0f} s")
-    except Exception as e:  # noqa: BLE001 - forrige API-filer beholdes
-        _log(f"Lese-API-et feilet: {e}")
-
+    jobs = api_build.default_jobs()
+    pkg = Path(os.environ.get("RADIOVAER_VOACAP", str(Path(__file__).resolve().parent.parent / "voacap")))
+    local = (pkg / "voacapl").is_file() and (pkg / "itshfbc").is_dir()
     try:
         indices = json.loads((data / "indices.json").read_text(encoding="utf-8"))
         meta_file = data / "voacap" / "meta.json"
         meta = json.loads(meta_file.read_text(encoding="utf-8")) if meta_file.exists() else None
         now = datetime.now(timezone.utc)
-        ssn = voacap_wanted(indices, meta, now)
+        ssn = voacap_wanted(indices, meta, now, voacap_code() if local else None)
         if ssn is not None:
-            _log(dispatch_voacap(ssn, work_root / "voacap-dispatch", time.time()))
-    except Exception as e:  # noqa: BLE001 - prøver igjen neste time
-        _log(f"VOACAP-sjekken feilet: {e}")
+            if local:
+                _log(build_voacap(pkg, data, work_root, ssn, now, jobs))
+            else:
+                _log(dispatch_voacap(ssn, work_root / "voacap-dispatch", time.time()))
+    except Exception as e:  # noqa: BLE001 - forrige tabeller beholdes, prøver igjen neste time
+        _log(f"VOACAP feilet: {e}")
+
+    t2 = time.time()
+    try:
+        n = api_build.build(data, api, jobs=jobs)
+        _log(f"Lese-API: {n} prognoser med {jobs} prosesser på {time.time() - t2:.0f} s")
+    except Exception as e:  # noqa: BLE001 - forrige API-filer beholdes
+        _log(f"Lese-API-et feilet: {e}")
 
     _log(f"Ferdig på {time.time() - t0:.0f} s")
     return 0

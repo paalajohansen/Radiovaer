@@ -7,7 +7,11 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
-from radiovaer import api_build, serverjobb, static_build, validate
+import os
+
+import pytest
+
+from radiovaer import api_build, serverjobb, static_build, validate, voacap
 
 from .test_api_build import FIXTURES, INDICES, STATIONS
 
@@ -48,6 +52,7 @@ def test_run_publishes_data_and_api(tmp_path, monkeypatch):
     monkeypatch.setattr(validate, "run", lambda d, prev: (_ for _ in ()).throw(RuntimeError("wspr.live nede")))
     monkeypatch.setattr(api_build.build, "__defaults__", (None, [60], [10], 1))
     monkeypatch.setenv("RADIOVAER_JOBS", "2")
+    monkeypatch.setenv("RADIOVAER_VOACAP", str(tmp_path / "ingen"))
     dispatched = []
     monkeypatch.setattr(serverjobb, "dispatch_voacap", lambda *a, **k: dispatched.append(a) or "ok")
 
@@ -114,3 +119,66 @@ def test_dispatch_voacap_at_most_every_six_hours(tmp_path, monkeypatch):
 def test_dispatch_without_token(tmp_path, monkeypatch):
     monkeypatch.setenv("RADIOVAER_GH_TOKEN_FILE", str(tmp_path / "mangler"))
     assert "fant ikke" in serverjobb.dispatch_voacap(95, tmp_path / "stamp", 1.0, FakeClient())
+
+
+def test_voacap_wanted_with_code():
+    now = datetime(2026, 12, 9, 21, tzinfo=timezone.utc)
+    meta = {"year": 2026, "month": 12, "ssn": 90}
+    # Tabeller fra GitHub har ikke fingeravtrykk: regnes på nytt én gang når serveren har voacapl.
+    assert serverjobb.voacap_wanted({"ssn": 90}, meta, now, "abc") == 90
+    assert serverjobb.voacap_wanted({"ssn": 90}, {**meta, "code": "abc"}, now, "abc") is None
+    assert serverjobb.voacap_wanted({"ssn": 90}, {**meta, "code": "gml"}, now, "abc") == 90
+
+
+def fake_pkg(tmp_path: Path) -> Path:
+    pkg = tmp_path / "_jobb" / "voacap"
+    (pkg / "itshfbc" / "run").mkdir(parents=True)
+    (pkg / "voacapl").write_text("#!/bin/sh\n")
+    os.chmod(pkg / "voacapl", 0o644)  # som etter en FTP-opplasting uten kjørbar-biten
+    return pkg
+
+
+def test_local_voacap_replaces_tables(tmp_path, monkeypatch):
+    s = site(tmp_path)
+    pkg = fake_pkg(tmp_path)
+    calls = []
+
+    def build(itshfbc, out, ssn, now, binary, workers):
+        calls.append((itshfbc, ssn, binary, workers))
+        assert itshfbc.is_dir() and not str(itshfbc).startswith(str(pkg))
+        out.mkdir(parents=True)
+        (out / "lat60.json").write_text("{}")
+        (out / "meta.json").write_text("{}")
+        return {"year": now.year, "month": now.month, "ssn": ssn, "lats": [60]}
+
+    monkeypatch.setattr(voacap, "build", build)
+    now = datetime(2026, 12, 9, 21, tzinfo=timezone.utc)
+    msg = serverjobb.build_voacap(pkg, s / "data", tmp_path / "work", 95, now, 3)
+    assert "SSN 95" in msg and len(calls) == 1 and calls[0][1:] == (95, str((pkg / "voacapl").resolve()), 3)
+    assert os.access(pkg / "voacapl", os.X_OK)
+    v = s / "data" / "voacap"
+    assert sorted(p.name for p in v.iterdir()) == ["lat60.json", "meta.json"]
+    meta = json.loads((v / "meta.json").read_text())
+    assert meta["ssn"] == 95 and meta["code"] == serverjobb.voacap_code()
+    assert not list((s / "data").glob(".voacap-*")) and not (tmp_path / "work" / "itshfbc").exists()
+
+
+def test_failed_local_voacap_keeps_old_tables(tmp_path, monkeypatch):
+    s = site(tmp_path)
+    pkg = fake_pkg(tmp_path)
+    monkeypatch.setattr(voacap, "build", lambda *a: (_ for _ in ()).throw(RuntimeError("voacapl krasjet")))
+    with pytest.raises(RuntimeError):
+        serverjobb.build_voacap(pkg, s / "data", tmp_path / "work", 95, datetime.now(timezone.utc), 2)
+    assert (s / "data" / "voacap" / "lat60.json").exists()
+
+
+@pytest.mark.skipif(not (Path(os.environ.get("VOACAP_PKG", "/nonexistent")) / "voacapl").exists(),
+                    reason="trenger VOACAP_PKG med statisk voacapl + itshfbc/")
+def test_real_static_voacapl_row(tmp_path):
+    """Det statiske programmet (slik publiseringen pakker det) regner en ekte rad."""
+    pkg = Path(os.environ["VOACAP_PKG"])
+    itshfbc = tmp_path / "itshfbc"
+    import shutil as sh
+    sh.copytree(pkg / "itshfbc", itshfbc)
+    row = voacap.compute_row(itshfbc, 60, 2026, 12, 90, str(pkg / "voacapl"))
+    assert len(row["points"]) == len(voacap.LONS) and row["points"][0]["paths"]
