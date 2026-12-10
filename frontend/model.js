@@ -121,7 +121,7 @@
   // Nær-avstanden: VOACAP-MUF festes til målt foF2 (som ANCHORED_PATHS i model.py).
   var ANCHORED_PATHS = ["nvis"], ANCHOR_LIMITS = [0.5, 1.5], ANCHOR_CLOSED_MIN = 0.5;
   // Kort hold går over MUF (X-bølgen, lav natt-foF2): [ekstra, σ] i MHz per bånd (som NVIS_MUF_EXTRA i model.py).
-  var NVIS_MUF_EXTRA = { "160m": [1.15, 0.45], "80m": [1.15, 0.45], "60m": [0.6, 0.5], "40m": [1.5, 0.8] };
+  var NVIS_MUF_EXTRA = { "160m": [1.15, 0.45], "80m": [1.15, 0.45], "60m": [0.6, 0.6], "40m": [1.5, 0.8] };
   var NVIS_MUF_EXTRA_DEFAULT = [0.45, 0.35];
   function nvisExtra(band) { return NVIS_MUF_EXTRA[band] || NVIS_MUF_EXTRA_DEFAULT; }
 
@@ -701,7 +701,8 @@
           pd = voacapPath(vp, 0, ratio, pd, offs[p.id], trace, st, p.id === "nvis");
           if (p.id in anchor && decay >= ANCHOR_CLOSED_MIN) {
             BANDS.forEach(function (b) {
-              if (b.mhz > pd.muf + (p.id === "nvis" ? nvisExtra(b.name)[0] : 0)) pd.bands[b.name] = { rating: 0, es: false };
+              var x = p.id === "nvis" ? nvisExtra(b.name) : [0, 0];
+              if (b.mhz > pd.muf + x[0] + x[1]) pd.bands[b.name] = { rating: 0, es: false };
             });
           }
         } else pd = applyStationSimple(pd, st);

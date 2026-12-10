@@ -359,9 +359,11 @@ ANCHOR_CLOSED_MIN = 0.5
 # Tilpasset mot WSPR 30–400 km 26. nov.–10. des. 2026 (2261 hørte og stille grupper på 80–30 m):
 # båndet går med sannsynlighet Φ((MUF + ekstra − f) / σ). Per bånd (ekstra, σ) i MHz. Med
 # Φ(ln(MUF/f)/0,12) som før var 80 m «stengt» i 175 av 189 timer der det faktisk ble hørt.
-# 60 m har få WSPR-data (33 grupper, mest over sjø), og Pål hørte 60 m stengt på kort hold ved
-# MUF 4,7 MHz 21.–22.10.2026, så der brukes bare X-bølgen (fH/2 ≈ 0,6 MHz).
-NVIS_MUF_EXTRA = {"160m": (1.15, 0.45), "80m": (1.15, 0.45), "60m": (0.6, 0.5), "40m": (1.5, 0.8)}
+# 60 m har få WSPR-data (33 grupper, mest over sjø). Pål hørte 60 m stengt på kort hold ved
+# modell-MUF 4,7 MHz 21.–22.10.2026, men 59 til 59+20 på 100–350 km ved modell-MUF 4,6 MHz
+# 10.12.2026 kl. 15 UTC (ringen, 11 QSO). Ekstra = X-bølgen (fH/2 ≈ 0,6 MHz), σ 0,6 MHz.
+# Mellom MUF + ekstra og én σ over vises båndet som høyst «svakt», ikke stengt.
+NVIS_MUF_EXTRA = {"160m": (1.15, 0.45), "80m": (1.15, 0.45), "60m": (0.6, 0.6), "40m": (1.5, 0.8)}
 NVIS_MUF_EXTRA_DEFAULT = (0.45, 0.35)
 
 
@@ -1191,7 +1193,7 @@ def forecast(
                 pd = voacap_path(vp, 0, ratio, pd, offs.get(p.id), trace, st, nvis=p.id == "nvis")
                 if p.id in anchor and decay >= ANCHOR_CLOSED_MIN:
                     for b in BANDS:
-                        if b.mhz > pd["muf"] + (nvis_extra(b.name)[0] if p.id == "nvis" else 0.0):
+                        if b.mhz > pd["muf"] + (sum(nvis_extra(b.name)) if p.id == "nvis" else 0.0):
                             pd["bands"][b.name] = {"rating": 0, "es": False}
             else:
                 pd = apply_station_simple(pd, st)

@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from radiovaer import model
+
 ROOT = Path(__file__).resolve().parents[2]
 FX = Path(__file__).parent / "fixtures"
 
@@ -301,7 +303,10 @@ def test_reliability_near_zero_well_above_muf(base):
         pd = h["paths"]["target"]
         for b, mhz in (("60m", 5.36), ("40m", 7.1), ("30m", 10.12), ("20m", 14.2)):
             c = pd["bands"][b]
-            if mhz > 1.4 * pd["muf"] and not c["es"] and not c.get("wspr", 0) > 0:
+            # Mål på kort hold går et stykke over MUF (nvis_extra): godt over er da MUF + ekstra + 2σ.
+            extra, sigma = model.nvis_extra(b) if fc["target"]["class"] == "nvis" else (0.0, 0.0)
+            lim = pd["muf"] + extra + 2 * sigma if extra else 1.4 * pd["muf"]
+            if mhz > lim and not c["es"] and not c.get("wspr", 0) > 0:
                 seen += 1
                 assert c["rel"] <= 3, (h["time"], b, pd["muf"], c)
     assert seen
@@ -332,5 +337,5 @@ def test_rel_muf_short_range_goes_above_muf():
     assert eu < 0.05                               # uten nvis: som før
     assert nv80 == pytest.approx(0.84, abs=0.02)   # Φ((2,9 + 1,15 − 3,6) / 0,45)
     assert nv80lo < 0.05                           # MUF 1,6 MHz: stengt
-    assert 0.1 < nv60 < 0.3                        # 60 m bare X-bølgen: Φ((4,3 + 0,6 − 5,36) / 0,5)
+    assert 0.2 < nv60 < 0.3                        # 60 m: Φ((4,3 + 0,6 − 5,36) / 0,6)
     assert nv20 < 0.01
