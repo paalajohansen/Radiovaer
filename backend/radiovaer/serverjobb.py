@@ -20,6 +20,11 @@ Gjør det samme som publiseringen på GitHub gjorde hver time, i samme rekkeføl
    dem ut i stedet (workflow voacap.yml), høyst hver sjette time.
 5. `api_build` skriver lese-API-et (api/v1) med flere prosesser.
 
+Underveis skrives data/status.json: når jobben startet og ble ferdig, hvert steg med tid,
+resultat og eventuell feilmelding, hvilke kilder som ble hentet, sist hvert steg gikk bra, og de
+siste 48 kjøringene. api/v1/health.php leser den (sammen med kalibreringen og VOACAP-tabellene)
+og viser helsa på treffsikkerhetssiden. Stopper jobben midt i, står den som "running".
+
 Svarer ikke NOAA, beholdes alle forrige datafiler og lese-API-et, som før.
 Miljøvariabler: RADIOVAER_WORK (arbeidsmappe, standard ~/.cache/radiovaer-timesjobb),
 RADIOVAER_JOBS (prosesser til lese-API-et), RADIOVAER_GH_TOKEN_FILE (standard ~/.radiovaer-token),
@@ -28,7 +33,9 @@ RADIOVAER_GH_REPO (standard paalajohansen/Radiovaer), SITE_URL (adressen i index
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -46,6 +53,11 @@ KEEP_IF_MISSING = {"validation.json"}
 SHARED_DIRS = ["voacap", "calib"]
 VOACAP_DISPATCH_EVERY_S = 6 * 3600
 VOACAP_WORKERS = 4
+STATUS_FILE = "status.json"
+STATUS_HISTORY = 48
+# Kildene static_build henter, etter fila de havner i (mangler fila, feilet kilden).
+SOURCES = {"indices.json": "noaa", "ionosondes.json": "ionosondes", "wspr.json": "wspr", "spots.json": "spots",
+           "ovation.json": "ovation", "tec.json": "tec"}
 
 
 def _log(msg: str) -> None:
@@ -64,6 +76,108 @@ def _err(e: BaseException) -> str:
     if tb:
         msg += f" (i {Path(tb[-1].filename).name}:{tb[-1].lineno})"
     return msg
+
+
+def _iso(t: float) -> str:
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _public(msg: str) -> str:
+    """Feilmeldingen uten hjemmemappa (status.json er offentlig), høyst 600 tegn."""
+    home = str(Path.home())
+    if len(home) > 1:
+        msg = msg.replace(home, "~")
+    return msg[:600]
+
+
+class _Tee(io.TextIOBase):
+    """Skriver videre til loggen og tar vare på linjene (feilmeldingene fra static_build)."""
+
+    def __init__(self, inner):
+        self.inner, self.buf = inner, []
+
+    def write(self, text: str) -> int:
+        self.buf.append(text)
+        return self.inner.write(text)
+
+    def flush(self) -> None:
+        self.inner.flush()
+
+    def lines(self) -> list[str]:
+        return [ln.strip() for ln in "".join(self.buf).splitlines() if ln.strip()]
+
+
+class Status:
+    """data/status.json: hvordan timesjobben gikk, steg for steg. Skrives ved start, etter hvert
+    steg og til slutt, så en jobb som henger eller stopper midt i, synes."""
+
+    def __init__(self, path: Path, now: float):
+        self.path = path
+        try:
+            prev = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            prev = {}
+        history = prev.get("history") or []
+        # En kjøring som aldri ble ferdig (krasj, drept, strømbrudd), tas med i historikken.
+        if prev.get("state") == "running" and prev.get("started_at"):
+            history.append({"started_at": prev["started_at"], "seconds": None, "state": "aborted", "failed": []})
+        self.doc = {"started_at": _iso(now), "finished_at": None, "seconds": None, "state": "running",
+                    "message": None, "steps": {}, "sources": {}, "last_ok": dict(prev.get("last_ok") or {}),
+                    "history": history[-STATUS_HISTORY:]}
+        self.t0 = now
+        self.save()
+
+    def step(self, name: str, ok: bool | None, seconds: float | None, message: str | None = None) -> None:
+        now = time.time()
+        self.doc["steps"][name] = {"ok": ok, "at": _iso(now), "seconds": None if seconds is None else round(seconds, 1),
+                                   "message": None if message is None else _public(message)}
+        if ok:
+            self.doc["last_ok"][name] = _iso(now)
+        self.save()
+
+    def finish(self, state: str, message: str | None = None) -> None:
+        now = time.time()
+        failed = [k for k, v in self.doc["steps"].items() if v["ok"] is False]
+        self.doc.update(finished_at=_iso(now), seconds=round(now - self.t0, 1), state=state,
+                        message=None if message is None else _public(message))
+        if state == "ok":
+            self.doc["last_ok"]["job"] = _iso(now)
+        self.doc["history"] = (self.doc["history"] + [{"started_at": self.doc["started_at"],
+                               "seconds": self.doc["seconds"], "state": state, "failed": failed}])[-STATUS_HISTORY:]
+        self.save()
+
+    def save(self) -> None:
+        self.doc["updated_at"] = _iso(time.time())
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(self.doc, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, self.path)
+        except OSError as e:  # statusen skal aldri stoppe selve jobben
+            _log(f"Kunne ikke skrive {self.path.name}: {e}")
+
+
+def fetch_sources(work: Path, errors: list[str]) -> dict:
+    """Hvilke kilder static_build fikk hentet, med feilmeldingen for dem som feilet."""
+    keys = {"ionosondes": "ionosonde", "wspr": "WSPR", "spots": "RBN", "ovation": "OVATION", "tec": "TEC",
+            "noaa": "NOAA"}
+    out = {}
+    for fname, src in SOURCES.items():
+        ok = (work / fname).is_file()
+        msg = None
+        if not ok:
+            hits = [e for e in errors if keys[src].lower() in e.lower()]
+            msg = next((e for e in hits if e.startswith("Fikk ikke")), hits[0] if hits else None)
+        elif src == "noaa":
+            # NOAA svarte, men enkelte deler (røntgen, solvind, Es …) kan ha feilet.
+            try:
+                part = json.loads((work / fname).read_text(encoding="utf-8")).get("errors") or []
+            except (OSError, ValueError, AttributeError):
+                part = []
+            if part:
+                msg = "delvis: " + "; ".join(str(x) for x in part)
+        out[src] = {"ok": ok, "message": None if msg is None else _public(msg)}
+    return out
 
 
 def prepare_work(work: Path, data: Path) -> None:
@@ -164,19 +278,28 @@ def dispatch_voacap(ssn: int, stamp: Path, now: float, client=None) -> str:
     return f"ba GitHub regne ut VOACAP-tabeller for SSN {ssn}"
 
 
-def run(site: Path, work_root: Path) -> int:
+def run(site: Path, work_root: Path, status: Status | None = None) -> int:
     from . import api_build, static_build, validate
 
     data, api = site / "data", site / "api" / "v1"
     work = work_root / "data"
     t0 = time.time()
+    status = status or Status(data / STATUS_FILE, t0)
     prepare_work(work, data)
 
-    rc = static_build.main(["static_build", str(work), str(data / "ionosonde_history.json")])
+    tee = _Tee(sys.stderr)
+    with contextlib.redirect_stderr(tee):
+        rc = static_build.main(["static_build", str(work), str(data / "ionosonde_history.json")])
+    t1 = time.time()
+    status.doc["sources"] = fetch_sources(work, tee.lines())
     if rc != 0:
         _log("NOAA svarte ikke; beholder forrige datafiler og lese-API.")
+        msg = "; ".join(tee.lines()) or f"static_build avsluttet med {rc}"
+        status.step("fetch", False, t1 - t0, msg)
+        status.finish("failed", "NOAA svarte ikke; forrige datafiler og lese-API beholdes.")
         return 1
-    t1 = time.time()
+    missing = [k for k, v in status.doc["sources"].items() if not v["ok"]]
+    status.step("fetch", True, t1 - t0, f"mangler: {', '.join(missing)}" if missing else None)
 
     try:
         out = validate.run(work, str(data / "validation.json"))
@@ -185,37 +308,56 @@ def run(site: Path, work_root: Path) -> int:
         a, tot = out["last"]["all"], out["total"]["all"]
         _log(f"WSPR-sjekk {out['last']['hour']}: {a.get('groups', 0)} grupper, treff {a.get('hit')}; "
              f"{out['total']['hours']} timer totalt, treff {tot.get('hit')}")
+        status.step("validate", True, time.time() - t1)
     except Exception as e:  # noqa: BLE001 - forrige validation.json beholdes
         _log(f"WSPR-sjekken feilet: {_err(e)}")
+        status.step("validate", False, time.time() - t1, _err(e))
 
-    done = publish(work, data)
-    _log(f"Datafiler lagt ut: {', '.join(done)} ({t1 - t0:.0f} s henting)")
+    tp = time.time()
+    try:
+        done = publish(work, data)
+        _log(f"Datafiler lagt ut: {', '.join(done)} ({t1 - t0:.0f} s henting)")
+        status.step("publish", True, time.time() - tp)
+    except Exception as e:  # noqa: BLE001 - lese-API-et bygges fra de forrige filene
+        _log(f"Utleggingen av datafilene feilet: {_err(e)}")
+        status.step("publish", False, time.time() - tp, _err(e))
 
     jobs = api_build.default_jobs()
     pkg = Path(os.environ.get("RADIOVAER_VOACAP", str(Path(__file__).resolve().parent.parent / "voacap")))
     local = (pkg / "voacapl").is_file() and (pkg / "itshfbc").is_dir()
+    tv = time.time()
     try:
         indices = json.loads((data / "indices.json").read_text(encoding="utf-8"))
         meta_file = data / "voacap" / "meta.json"
         meta = json.loads(meta_file.read_text(encoding="utf-8")) if meta_file.exists() else None
         now = datetime.now(timezone.utc)
         ssn = voacap_wanted(indices, meta, now, voacap_code() if local else None)
-        if ssn is not None:
-            if local:
-                _log(build_voacap(pkg, data, work_root, ssn, now, jobs))
-            else:
-                _log(dispatch_voacap(ssn, work_root / "voacap-dispatch", time.time()))
+        if ssn is None:
+            status.step("voacap", True, time.time() - tv, "tabellene stemmer, ikke regnet på nytt")
+        elif local:
+            msg = build_voacap(pkg, data, work_root, ssn, now, jobs)
+            _log(msg)
+            status.step("voacap", True, time.time() - tv, msg)
+        else:
+            msg = dispatch_voacap(ssn, work_root / "voacap-dispatch", time.time())
+            _log(msg)
+            status.step("voacap", None, time.time() - tv, msg)
     except Exception as e:  # noqa: BLE001 - forrige tabeller beholdes, prøver igjen neste time
         _log(f"VOACAP feilet: {_err(e)}")
+        status.step("voacap", False, time.time() - tv, _err(e))
 
     t2 = time.time()
     try:
         n = api_build.build(data, api, jobs=jobs)
         _log(f"Lese-API: {n} prognoser med {jobs} prosesser på {time.time() - t2:.0f} s")
+        status.step("api_build", True, time.time() - t2, f"{n} prognoser med {jobs} prosesser")
     except Exception as e:  # noqa: BLE001 - forrige API-filer beholdes
         _log(f"Lese-API-et feilet: {_err(e)}")
+        status.step("api_build", False, time.time() - t2, _err(e))
 
     _log(f"Ferdig på {time.time() - t0:.0f} s")
+    failed = [k for k, v in status.doc["steps"].items() if v["ok"] is False]
+    status.finish("warning" if failed else "ok", f"feilet: {', '.join(failed)}" if failed else None)
     return 0
 
 
@@ -230,7 +372,12 @@ def main(argv: list[str]) -> int:
     work_root = Path(os.environ.get("RADIOVAER_WORK", str(Path.home() / ".cache" / "radiovaer-timesjobb")))
     work_root.mkdir(parents=True, exist_ok=True)
     _log(f"Timesjobb for {site}")
-    return run(site, work_root)
+    status = Status(site / "data" / STATUS_FILE, time.time())
+    try:
+        return run(site, work_root, status)
+    except BaseException as e:  # krasj eller avbrutt: vis det i status.json, og i loggen som før
+        status.finish("failed", f"stoppet: {_err(e)}")
+        raise
 
 
 if __name__ == "__main__":

@@ -75,10 +75,12 @@ button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); ba
         <tr><td><code>forecast/{lat}_{lon}.json</code></td><td>Prognose for et punkt i et rutenett over hele kloden, hver 5. breddegrad (−70 til 80) og hver 10. lengdegrad (−180 til 170). For eksempel <code>forecast/60_10.json</code> eller <code>forecast/-35_150.json</code>.</td></tr>
         <tr><td><code>forecast.php?lat=…&amp;lon=…</code></td><td>Prognose for et hvilket som helst sted, regnet på serveren ved hvert kall, med ferske spotter (høyst ti minutter gamle) fra WSPR, PSKReporter, Reverse Beacon Network og DX-cluster. Se <a href="#live">under</a>. Med <code>&amp;to=…</code> også prognosen mot et mål, langs storsirkelen dit (se <a href="#maal">prognose mot et mål</a>). Med <code>&amp;mode=…&amp;power=…&amp;gain=…</code> (eller <code>&amp;antenna=…</code>) regnet for din egen stasjon, og med <code>&amp;to_power=…&amp;to_antenna=…</code> også for motstasjonen (se <a href="#stasjon">din stasjon</a>).</td></tr>
         <tr><td><code>angle.php?km=…&amp;mhz=…</code></td><td>Utstrålingsvinkel: regner ut hvilken vinkel som treffer et punkt et gitt antall km unna på en gitt frekvens, med reell refleksjonshøyde og jordkrumning. Med <code>&amp;mode=…&amp;power=…&amp;antenna=…</code> (og eventuelt motstasjonens <code>to_power</code>/<code>to_antenna</code>, og støygulvet som <code>smeter=S7</code>) også <code>link</code>: ratingen og sjansen for QSO i prosent (<a href="#qso">circuit reliability</a>) for forbindelsen. Se <a href="#vinkel">under</a>.</td></tr>
+        <tr><td><code>reports.php</code></td><td>De siste QSO-rapportene fra ringene på ringqso.no, hver med det modellen ventet for samme bånd, avstand og time. Uten lokatorer og kallesignaler. Se <a href="#rapporter">under</a>.</td></tr>
         <tr><td><code>history.php?type=…</code></td><td>Historikk fra databasen: hver spottgruppe time for time med målt og ventet SNR og rating, treffsikkerhet per døgn, loggede timer, tidligere kalibreringer og spottarkivet (WSPR, PSKReporter, RBN og DX-cluster). Se <a href="#historikk">under</a>.</td></tr>
         <tr><td><code>../../data/calib/calibration.json</code></td><td>Kalibreringen modellen bruker: SNR-korreksjon i dB per avstand, bånd, lokal soltid, breddegradssone og Kp. Se <a href="#kalibrering">under</a>.</td></tr>
         <tr><td><code>../../data/calib/stations.json</code></td><td>Hver stasjons lærte nivå i PSKReporter og RBN, som sender og mottaker. Brukes til å normalisere SNR fra disse kildene. Se <a href="#stasjoner">under</a>.</td></tr>
         <tr><td><code>../../data/calib/accuracy.json</code></td><td>Treffsikkerheten per døgn (siste 60) og per bånd (siste 14 døgn), med og uten kalibreringen. Det samme som vises på <a href="treffsikkerhet.html">treffsikkerhetssiden</a>.</td></tr>
+        <tr><td><code>health.php</code></td><td>Driftsstatus for serveren: når timesjobben sist gikk, hvordan hvert steg gikk, hvilke datakilder som svarte, alderen på dataene, VOACAP-tabellene, kalibreringen og rapportene fra ringqso. Se <a href="#helse">under</a>.</td></tr>
         <tr><td><code>spaceweather.json</code></td><td>Romværet prognosen bygger på: solfluks (SFI), solflekktall, Kp nå og Kp-prognosen fra NOAA, røntgen- og protonfluks fra GOES, solvinden ved L1 (<code>solar_wind</code>, se <a href="#solvind">stormvarsel</a>) og nordlysvarselet OVATION (varseltid og høyeste sannsynlighet i nord og sør).</td></tr>
       </tbody>
     </table></div>
@@ -229,6 +231,24 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
       </tbody>
     </table></div>
 <pre><code>curl "https://lb7pj.no/radiovaer/api/v1/history.php?type=obs&amp;from=2026-12-07&amp;to=2026-12-08&amp;band=40m&amp;loc=JO&amp;format=csv"</code></pre>
+  </section>
+
+  <section id="helse">
+    <h2>Driftsstatus</h2>
+    <p><code>health.php</code> sier om dataene er ferske og om noe feilet. Det samme vises øverst på <a href="treffsikkerhet.html#drift">treffsikkerhetssiden</a>. Svaret har ingen nøkler, stier eller kallesignaler.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Felt</th><th>Innhold</th></tr></thead>
+      <tbody>
+        <tr><td><code>status</code></td><td>Det verste av sjekkene: <code>ok</code>, <code>warning</code> (noe feilet, men siden virker med litt eldre eller mindre data) eller <code>error</code> (dataene blir ikke oppdatert).</td></tr>
+        <tr><td><code>summary</code></td><td>Kort tekst: «Alt virker.», eller de første sjekkene som ikke er i orden.</td></tr>
+        <tr><td><code>checks</code></td><td>Liste med <code>id</code>, <code>name</code>, <code>status</code>, <code>message</code> og <code>updated_at</code> (UTC). Id-ene: <code>job</code> (timesjobben: kjører nå, sist ferdig, eller ikke kjørt på over 2,5 timer), <code>step.fetch</code>, <code>step.validate</code>, <code>step.publish</code>, <code>step.voacap</code> og <code>step.api_build</code> (stegene i siste kjøring), <code>sources</code> (NOAA, ionosonder, WSPR, RBN/DX-cluster, OVATION og TEC), <code>fresh.data</code> og <code>fresh.api</code> (alderen på <code>indices.json</code> og lese-API-et: advarsel etter 90 minutter, feil etter 3 timer), <code>voacap</code> (måneden og solflekktallet tabellene er regnet for), <code>calib</code> (siste kalibreringskjøring og alderen på kalibreringen) og <code>ringqso</code> (rapporter og avviste kall siste døgn).</td></tr>
+        <tr><td><code>job</code></td><td>Siste kjøring av timesjobben: <code>state</code> (<code>running</code>, <code>ok</code>, <code>warning</code> eller <code>failed</code>), <code>started_at</code>, <code>finished_at</code>, <code>seconds</code>, <code>steps</code> (per steg <code>ok</code>, <code>at</code>, <code>seconds</code> og <code>message</code>; <code>ok</code> er <code>null</code> når VOACAP venter på GitHub), <code>sources</code>, <code>last_ok</code> (sist hvert steg gikk bra) og <code>history</code> (de siste 48 kjøringene med <code>state</code>, der <code>aborted</code> er en kjøring som aldri ble ferdig, og <code>failed</code>: stegene som feilet).</td></tr>
+        <tr><td><code>calib</code></td><td><code>last_run</code> (<code>time</code>, <code>ok</code>, <code>via</code>: <code>cron</code> eller <code>forecast</code>, <code>message</code>, <code>last_ok</code>), <code>generated_at</code> og <code>groups</code> for kalibreringen som gjelder.</td></tr>
+        <tr><td><code>voacap</code></td><td><code>generated_at</code>, <code>year</code>, <code>month</code> og <code>ssn</code> for VOACAP-tabellene.</td></tr>
+        <tr><td><code>ringqso</code></td><td><code>db_ok</code>, <code>reports_24h</code>, <code>accepted_24h</code>, <code>failed_24h</code> (kall avvist med 4xx/5xx) og <code>last_received</code>. Mer i <code>report.php?status</code>.</td></tr>
+      </tbody>
+    </table></div>
+<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>health.php" | jq '.status, .summary'</code></pre>
   </section>
 
   <section>
@@ -454,6 +474,22 @@ curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>angle.php?l
     </table></div>
     <p>Fra start veies de to likt. Når det er nok data, velger serveren vekten som har truffet best, og prosenten etterjusteres så den stemmer med hvor ofte det faktisk gikk (<a href="#prosentsjekk">stemmer prosentene?</a>).</p>
     <p>Bånd som bare går via sporadisk E, bruker sjansen for Es (<code>es_p</code>, se <a href="#es">sporadisk E</a>). Bånd uten SNR fra VOACAP (160 m og 6 m, eller når tabellene for retningen mangler) bruker det historiske ganget med MUF-leddet. Prosenten er aldri under 1 eller over 99. Uten <code>to</code> (bare <code>km</code> i <code>angle.php</code>) brukes avstandsklassen, og <code>reliability</code> er <code>p_open</code> ganget med MUF-leddet.</p>
+  </section>
+
+  <section id="rapporter">
+    <h2>Rapporter fra ringene</h2>
+    <p><code>reports.php</code> gir QSO-rapportene deltakerne i ringene på <a href="https://ringqso.no/">ringqso.no</a> har gitt hverandre, nyeste først, og hva modellen ventet for hver av dem. Det er det samme som vises på <a href="ringen.html">siste fra ringen</a>. Svaret har aldri lokatorer, kallesignaler eller id-er, og avstanden er rundet til 10 km.</p>
+    <pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>reports.php?hours=6&amp;band=80m" \
+  | jq '.reports[] | {time, band, km, report, rating, expected: .expected.rating, diff}'</code></pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Parameter</th><th>Betydning</th></tr></thead>
+      <tbody>
+        <tr><td><code>hours</code></td><td>Timer bakover fra nå, 1–168. Standard 12.</td></tr>
+        <tr><td><code>from</code>, <code>to</code></td><td>Tidsrom i UTC (<code>2026-12-10</code> eller <code>2026-12-10T15:00Z</code>), høyst 7 døgn. Brukes i stedet for <code>hours</code>.</td></tr>
+        <tr><td><code>band</code>, <code>path</code></td><td>Bare ett bånd (<code>80m</code>) eller én avstandsklasse (<code>nvis</code>, <code>eu</code>, <code>dx</code>).</td></tr>
+      </tbody>
+    </table></div>
+    <p>Hver rapport i <code>reports</code> har <code>time</code>, <code>band</code>, <code>mode</code>, <code>km</code>, <code>path</code>, <code>report</code> (som skrevet, for eksempel <code>59+10</code>, eller <code>0</code> når motstasjonen ikke ble hørt), <code>noise</code> (støygulvet på S-meteret), <code>heard</code>, <code>snr_db</code> (signal over støy i båndbredden, når støygulvet er oppgitt), <code>snr_ref</code> (styrken regnet om til standardstasjonen: 100 W og 2 dBi i begge ender og vanlig støy i boligstrøk, i dB-Hz), <code>bound</code> (<code>true</code>: ikke hørt, så <code>snr_ref</code> er en øvre grense) og <code>rating</code> (0–3 i modusen). <code>expected</code> er det modellen ventet for gruppen rapporten hører til (bånd, avstand og ruten midt mellom endene, time for time), med kalibreringen og uten rapportene selv: <code>snr_ref</code>, <code>rating</code>, <code>rel</code> (sjanse for QSO i prosent), <code>muf</code> og <code>from</code> (<code>hourly</code>: gjort opp av timesjobben, <code>now</code>: regnet ut ved kallet, for timer som ikke er gjort opp ennå). Det er <code>null</code> når modellen ikke har SNR for båndet, eller for timer eldre enn 6 timer som ikke er gjort opp. <code>diff</code> er <code>snr_ref</code> minus det ventede, i dB. <code>bands</code> oppsummerer per bånd (<code>reports</code>, <code>heard</code>, <code>mean_diff</code> for de hørte, <code>mean_rel</code>, <code>rating_hits</code>), og <code>levels</code> er grensene for «svakt», «ok» og «godt» per modus i dB-Hz. Høyst 300 rapporter per kall (<code>truncated</code>). Over lengre tid: <code>history.php?type=rqso</code>.</p>
   </section>
 
   <section>

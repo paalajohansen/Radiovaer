@@ -671,6 +671,27 @@ function calib_write(string $file, array $data): void
     rename("$file.tmp", $file);
 }
 
+/** Feilen slik den kan vises offentlig: databasefeil uten brukernavn, vert eller passord. */
+function calib_public_error(\Throwable $e): string
+{
+    if ($e instanceof \PDOException) return 'Databasefeil (SQLSTATE ' . $e->getCode() . ')';
+    return get_class($e) . ': ' . preg_replace("/'[^']*'@'[^']*'/", "'…'", $e->getMessage());
+}
+
+/** Hvordan siste kalibreringskjøring gikk, i data/calib/last_run.json (leses av health.php).
+ * $via er "cron" eller "forecast" (startet av en prognoseforespørsel). */
+function calib_status_write(string $dataDir, int $now, bool $ok, string $msg, string $via): void
+{
+    $file = "$dataDir/calib/last_run.json";
+    $prev = calib_read_json($file) ?? [];
+    $out = ['time' => iso((float)$now), 'ok' => $ok, 'via' => $via, 'message' => mb_substr($msg, 0, 600),
+        'last_ok' => $ok ? iso((float)$now) : ($prev['last_ok'] ?? null)];
+    try {
+        calib_write($file, $out);
+    } catch (\Throwable $e) { // statusen skal aldri stoppe kalibreringen
+    }
+}
+
 /** Det cron-jobben gjør hver time. Svarer med en kort logglinje. */
 /** Kjører timesjobben fra en vanlig forespørsel (forecast.php), slik at det ikke trengs en egen
  * cron-linje: høyst én gang i timen, etter at spottene for forrige time er kommet inn, og bare én om
@@ -692,9 +713,11 @@ function calib_maybe_run(string $dataDir, ?int $now = null, ?array $sources = nu
         @set_time_limit(600);
         $msg = calib_run(calib_db($ini), $dataDir, $now, $sources);
         @file_put_contents(__DIR__ . '/calib.log', gmdate('Y-m-d H:i') . " UTC: $msg\n");
+        calib_status_write($dataDir, $now, true, $msg, 'forecast');
         return $msg;
     } catch (\Throwable $e) { // loggen ligger i lib/, som er stengt for nettlesere
         @file_put_contents(__DIR__ . '/calib.log', gmdate('Y-m-d H:i') . ' UTC: feil: ' . $e->getMessage() . "\n");
+        calib_status_write($dataDir, $now, false, calib_public_error($e), 'forecast');
         return null;
     } finally {
         flock($lock, LOCK_UN);
