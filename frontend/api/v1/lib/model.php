@@ -213,6 +213,12 @@ const NOWCAST_PRIOR = 0.3;
 const ANCHORED_PATHS = ['nvis'];
 const ANCHOR_LIMITS = [0.5, 1.5];
 const ANCHOR_CLOSED_MIN = 0.5;
+// Kort hold går over MUF (X-bølgen, lav natt-foF2): [ekstra, σ] i MHz per bånd (som NVIS_MUF_EXTRA i model.py).
+const NVIS_MUF_EXTRA = ['160m' => [1.15, 0.45], '80m' => [1.15, 0.45], '60m' => [0.6, 0.6], '40m' => [1.5, 0.8]];
+const NVIS_MUF_EXTRA_DEFAULT = [0.45, 0.35];
+
+/** [ekstra MHz over MUF, σ i MHz] for kort hold på båndet. */
+function nvis_extra(string $band): array { return NVIS_MUF_EXTRA[$band] ?? NVIS_MUF_EXTRA_DEFAULT; }
 
 function distance_km(float $lat1, float $lon1, float $lat2, float $lon2): float
 {
@@ -636,7 +642,7 @@ function voacap_hour(array $vp, float $t): array
 /** Se voacap_path i model.py. $offsets er [bånd => dB] fra kalibreringen; med $trace får svaret
  * også 'snr' => [bånd => dB] før kalibreringen. */
 function voacap_path(array $vp, int $hour, float $ratio, array $simple,
-                     ?array $offsets = null, bool $trace = false, ?array $station = null): array
+                     ?array $offsets = null, bool $trace = false, ?array $station = null, bool $nvis = false): array
 {
     $levels = $station ? $station['levels'] : SNR_LEVELS;
     $vb = voacap_bands();
@@ -655,7 +661,7 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple,
         $s = $k > $peak ? snr_at($freqs, $snr, max($freqs[$peak], $f / $ratio)) : $snr[$k];
         $raw[$name] = round($s, 1);
         $r = snr_rate($s + $cal[$k], $levels);
-        if ($f > $muf) $r = min($r, 1);
+        if ($f > $muf + ($nvis ? nvis_extra($name)[0] : 0.0)) $r = min($r, 1);
         $bands[$name] = ['rating' => $r, 'es' => false];
     }
     $lo = $vb[$order[0]]['name']; $hi = $vb[$order[count($order) - 1]]['name'];
@@ -935,9 +941,13 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
                     }
                     $ratio *= $anchor[$p['id']] ** $decay;
                 }
-                $pd = voacap_path($vp, 0, $ratio, $pd, $offs[$p['id']] ?? null, $trace, $st);
+                $nv = $p['id'] === 'nvis';
+                $pd = voacap_path($vp, 0, $ratio, $pd, $offs[$p['id']] ?? null, $trace, $st, $nv);
                 if (isset($anchor[$p['id']]) && $decay >= ANCHOR_CLOSED_MIN) {
-                    foreach (BANDS as $b) if ($b['mhz'] > $pd['muf']) $pd['bands'][$b['name']] = ['rating' => 0, 'es' => false];
+                    foreach (BANDS as $b) {
+                        $x = $nv ? nvis_extra($b['name']) : [0.0, 0.0];
+                        if ($b['mhz'] > $pd['muf'] + $x[0] + $x[1]) $pd['bands'][$b['name']] = ['rating' => 0, 'es' => false];
+                    }
                 }
             } else {
                 $pd = apply_station_simple($pd, $st);
@@ -1357,10 +1367,15 @@ function conf_pct(float $x): int { return (int)floor($x * 100 + 0.5); }
 // lært av hvor ofte prognosene slo til (lib/verify.php). Ledetidsgruppe 0 er de første
 // CONF_RECAL_NEAR_H timene (der spottene teller), 1 resten.
 const CONF_RECAL_NEAR_H = 3.0;
+// Fra versjon 2 også per bånd (maps_band[slag][avstand][bånd][gruppe]); versjon 1 slo sammen alle bånd.
+const RECAL_VERSION = 2;
 
-function recal_pct(?array $cal, string $kind, string $cls, float $ahead, int $x): int
+function recal_pct(?array $cal, string $kind, string $cls, float $ahead, int $x, ?string $band = null): int
 {
-    $knots = $cal['recal']['maps'][$kind][$cls][$ahead <= CONF_RECAL_NEAR_H ? 0 : 1] ?? null;
+    $rc = $cal['recal'] ?? null;
+    if (!$rc || (int)($rc['version'] ?? 1) < RECAL_VERSION) return $x;
+    $lg = $ahead <= CONF_RECAL_NEAR_H ? 0 : 1;
+    $knots = ($band !== null ? ($rc['maps_band'][$kind][$cls][$band][$lg] ?? null) : null) ?: ($rc['maps'][$kind][$cls][$lg] ?? null);
     if (!$knots) return $x;
     $n = count($knots);
     if ($x <= $knots[0][0]) $y = $x + $knots[0][1] - $knots[0][0];
@@ -1411,9 +1426,9 @@ function apply_confidence(array $hours, ?array $cal = null, ?array $obs = null, 
                 }
                 // Til slutt etterjusteringen mot det som faktisk skjedde (tom tabell: uendret).
                 $open0 = conf_pct(1 - $d[0]);
-                $open = recal_pct($cal, 'open', $cls, $ahead, $open0);
+                $open = recal_pct($cal, 'open', $cls, $ahead, $open0, $name);
                 if ($r === 0) $c['p'] = $open === $open0 ? conf_pct($d[0]) : 100 - $open;
-                else $c['p'] = min($open, recal_pct($cal, 'exact', $cls, $ahead, conf_pct($d[$r])));
+                else $c['p'] = min($open, recal_pct($cal, 'exact', $cls, $ahead, conf_pct($d[$r]), $name));
                 $c['p_open'] = $open;
                 $hours[$i]['paths'][$pid]['bands'][$name] = $c;
             }

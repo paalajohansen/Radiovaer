@@ -13,14 +13,23 @@ switch ($job['mode']) {
             JSON_PRESERVE_ZERO_FRACTION);
         break;
     case 'recal':
-        echo json_encode(M\recal_pct($job['cal'], $job['kind'], $job['cls'], (float)$job['ahead'], (int)$job['x']));
+        echo json_encode(M\recal_pct($job['cal'], $job['kind'], $job['cls'], (float)$job['ahead'], (int)$job['x'], $job['band'] ?? null));
         break;
     case 'verify':
-        // Tellinger rett inn i conf_prob, så etterjusteringen og rapporten for dem.
+        // Tellinger rett inn i conf_prob og conf_probb (radene har båndet som fjerde felt), så
+        // etterjusteringen og rapporten for dem.
         $db = new PDO($job['dsn'], null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
         M\conf_schema($db);
-        $st = $db->prepare('REPLACE INTO conf_prob (day_ts, kind, path, lg, bin, n, h, sp, sp2, sph) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-        foreach ($job['rows'] as $r) $st->execute($r);
+        M\verify_schema($db);
+        $st = $db->prepare('INSERT INTO conf_prob (day_ts, kind, path, lg, bin, n, h, sp, sp2, sph) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (day_ts, kind, path, lg, bin) DO UPDATE SET n = n + excluded.n, h = h + excluded.h, sp = sp + excluded.sp,
+            sp2 = sp2 + excluded.sp2, sph = sph + excluded.sph');
+        $sb = $db->prepare('REPLACE INTO conf_probb (day_ts, kind, path, band, lg, bin, n, h, sp, sp2, sph) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        foreach ($job['rows'] as $r) {
+            $sb->execute($r);
+            array_splice($r, 3, 1);
+            $st->execute($r);
+        }
         echo json_encode(['recal' => M\verify_recal($db, $job['now']), 'report' => M\verify_report($db, $job['now'])], JSON_PRESERVE_ZERO_FRACTION);
         break;
     case 'prior':
@@ -43,6 +52,7 @@ switch ($job['mode']) {
             'counts' => $db->query('SELECT * FROM conf_counts ORDER BY path, band, lead_h, r_pred, r_meas')->fetchAll(PDO::FETCH_ASSOC),
             'pred' => (int)$db->query('SELECT COUNT(*) FROM conf_pred')->fetchColumn(),
             'probs' => $db->query('SELECT * FROM conf_prob ORDER BY kind, path, lg, bin')->fetchAll(PDO::FETCH_ASSOC),
+            'probsb' => $db->query('SELECT * FROM conf_probb ORDER BY kind, path, band, lg, bin')->fetchAll(PDO::FETCH_ASSOC),
             'pending' => $db->query('SELECT probs FROM conf_pred LIMIT 5')->fetchAll(PDO::FETCH_COLUMN)], JSON_PRESERVE_ZERO_FRACTION);
         break;
 }

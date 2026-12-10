@@ -9,7 +9,8 @@
  *     + stasjonsjusteringen (station.db, begge retninger). Trinn som grålinje, nordlys/PCA og
  *     spotter har lagt til eller trukket fra ratingen etterpå, teller som ett trinn i SNR
  *     (avstanden mellom grensene) hver. SNR varierer fra dag til dag med σ = REL_SNR_SIGMA_DB,
- *     MUF med σ = REL_MUF_SIGMA i ln(MUF), så P = Φ((SNR − krav)/σ) · Φ(ln(MUF/f)/σ_MUF).
+ *     MUF med σ = REL_MUF_SIGMA i ln(MUF), så P = Φ((SNR − krav)/σ) · Φ(ln(MUF/f)/σ_MUF). På kort
+ *     hold (nvis) er MUF-leddet Φ((MUF + ekstra − f)/σ) med ekstra og σ i MHz per bånd (nvis_extra).
  *  2. Historisk: p_open fra apply_confidence, hvor ofte båndet faktisk gikk (minst «svakt») når
  *     prognosen hadde denne ratingen, for avstanden, båndet, ledetiden og Kp, dratt mot det
  *     spottene viser nå. Også den ganges med MUF-leddet, så frekvenser godt over MUF får nær 0 %,
@@ -39,10 +40,16 @@ function norm_cdf(float $x): float
     return $x >= 0 ? 0.5 * (1 + $erf) : 0.5 * (1 - $erf);
 }
 
-/** Sjansen for at frekvensen $mhz er under dagens MUF når prognosens (median) MUF er $muf. */
-function rel_muf(float $muf, float $mhz): float
+/** Sjansen for at frekvensen $mhz er under dagens MUF når prognosens (median) MUF er $muf. Med $nvisBand
+ * (kort hold) er grensen MUF + ekstra for båndet med σ i MHz (nvis_extra i model.php), lært av WSPR. */
+function rel_muf(float $muf, float $mhz, ?string $nvisBand = null): float
 {
-    return $muf > 0 ? norm_cdf(log($muf / $mhz) / REL_MUF_SIGMA) : 0.0;
+    if ($muf <= 0) return 0.0;
+    if ($nvisBand !== null) {
+        [$extra, $sigma] = nvis_extra($nvisBand);
+        return norm_cdf(($muf + $extra - $mhz) / $sigma);
+    }
+    return norm_cdf(log($muf / $mhz) / REL_MUF_SIGMA);
 }
 
 /** Vekten på p_open (historikken) mot det fysiske anslaget: valgt av lib/verify.php ut fra hvilken
@@ -107,9 +114,9 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
             } else {
                 $snr = null;
             }
-            $parts = rel_parts($c, $snr, (int)($tr['r0'][$name] ?? $r), rel_muf((float)$pd['muf'], $b['mhz']), $levels);
+            $parts = rel_parts($c, $snr, (int)($tr['r0'][$name] ?? $r), rel_muf((float)$pd['muf'], $b['mhz'], $cls === 'nvis' ? $name : null), $levels);
             $rel = (int)round(100 * rel_mix($parts, $w));
-            $c['rel'] = $cls === null ? $rel : recal_pct($cal, 'rel', $cls, $ahead, $rel);
+            $c['rel'] = $cls === null ? $rel : recal_pct($cal, 'rel', $cls, $ahead, $rel, $name);
             $pd['bands'][$name] = $c;
         }
         if ($snrOut) $pd['snr'] = $snrOut;

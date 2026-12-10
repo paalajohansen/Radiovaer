@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from radiovaer import model
+
 ROOT = Path(__file__).resolve().parents[2]
 FX = Path(__file__).parent / "fixtures"
 
@@ -301,7 +303,10 @@ def test_reliability_near_zero_well_above_muf(base):
         pd = h["paths"]["target"]
         for b, mhz in (("60m", 5.36), ("40m", 7.1), ("30m", 10.12), ("20m", 14.2)):
             c = pd["bands"][b]
-            if mhz > 1.4 * pd["muf"] and not c["es"] and not c.get("wspr", 0) > 0:
+            # Mål på kort hold går et stykke over MUF (nvis_extra): godt over er da MUF + ekstra + 2σ.
+            extra, sigma = model.nvis_extra(b) if fc["target"]["class"] == "nvis" else (0.0, 0.0)
+            lim = pd["muf"] + extra + 2 * sigma if extra else 1.4 * pd["muf"]
+            if mhz > lim and not c["es"] and not c.get("wspr", 0) > 0:
                 seen += 1
                 assert c["rel"] <= 3, (h["time"], b, pd["muf"], c)
     assert seen
@@ -319,3 +324,18 @@ def test_rel_parts_gates_history_by_muf():
     assert a == 0.01 and b == 0.01          # MUF 2,6 på 5,36 MHz: stengt, selv med p_open 90
     assert c == pytest.approx(0.45, abs=0.01)  # spotter viser at det går: historikken teller
     assert d > 0.8                           # godt under MUF: som før
+
+
+def test_rel_muf_short_range_goes_above_muf():
+    """Kort hold (nvis) bruker MUF + ekstra per bånd med σ i MHz (nvis_extra), lært av WSPR:
+    10.12.2026 ga 80 m 3 % på kort hold med MUF 2,9 MHz, mens WSPR hørte 80 m nesten hver slik time."""
+    php = ROOT / "frontend" / "api" / "v1" / "lib" / "reliability.php"
+    code = (f"require '{php}'; use Radiovaer as M;"
+            "echo json_encode([M\\rel_muf(2.9, 3.6), M\\rel_muf(2.9, 3.6, '80m'), M\\rel_muf(1.6, 3.6, '80m'),"
+            " M\\rel_muf(4.3, 5.36, '60m'), M\\rel_muf(9.0, 14.1, '20m')]);")
+    eu, nv80, nv80lo, nv60, nv20 = json.loads(subprocess.run(["php", "-r", code], capture_output=True, text=True, check=True).stdout)
+    assert eu < 0.05                               # uten nvis: som før
+    assert nv80 == pytest.approx(0.84, abs=0.02)   # Φ((2,9 + 1,15 − 3,6) / 0,45)
+    assert nv80lo < 0.05                           # MUF 1,6 MHz: stengt
+    assert 0.2 < nv60 < 0.3                        # 60 m: Φ((4,3 + 0,6 − 5,36) / 0,6)
+    assert nv20 < 0.01

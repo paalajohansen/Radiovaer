@@ -112,15 +112,19 @@ def test_measured_fof2_anchors_near_path_voacap_muf():
     # Første time følger målingen (her den enkle modellen uten korreksjon), ikke medianen.
     assert first["muf"] == pytest.approx(simple["muf"], abs=0.02)
     assert first["muf"] < plain[0]["paths"]["nvis"]["muf"]
-    assert first["bands"]["60m"]["rating"] == 0 < plain[0]["paths"]["nvis"]["bands"]["60m"]["rating"]
-    # Over målt MUF er båndene stengt så lenge festet veier tungt, deretter høyst «svakt» igjen.
+    # Pål hørte 60 m stengt da, men 59+20 ved nesten samme modell-MUF 10.12.2026: høyst «svakt».
+    assert first["bands"]["60m"]["rating"] <= 1 < plain[0]["paths"]["nvis"]["bands"]["60m"]["rating"]
+    # Over målt MUF (+ det kort hold går over den, nvis_extra) er båndene stengt så lenge festet
+    # veier tungt, deretter høyst «svakt» igjen.
     for h in anchored:
         nv = h["paths"]["nvis"]
         weight = math.exp(-anchored.index(h) / model.NOWCAST_TAU_H)
         for b in model.BANDS:
-            if b.mhz > nv["muf"] and not nv["bands"][b.name]["es"]:
-                assert nv["bands"][b.name]["rating"] == (0 if weight >= model.ANCHOR_CLOSED_MIN else nv["bands"][b.name]["rating"])
+            extra, sigma = model.nvis_extra(b.name)
+            if b.mhz > nv["muf"] + extra and not nv["bands"][b.name]["es"]:
                 assert nv["bands"][b.name]["rating"] <= 1
+                if b.mhz > nv["muf"] + extra + sigma and weight >= model.ANCHOR_CLOSED_MIN:
+                    assert nv["bands"][b.name]["rating"] == 0
     # Festet klinger av mot tabellene, og Europa-avstanden festes ikke.
     gap = [abs(a["paths"]["nvis"]["muf"] / b["paths"]["nvis"]["muf"] - 1) for a, b in zip(anchored, plain)]
     assert gap[-1] < gap[0]
@@ -164,3 +168,21 @@ def test_build_writes_one_direction_file_per_grid_point(tmp_path, monkeypatch):
     assert d["lat"] == 60 and d["lon"] == -180 and [s["km"] for s in d["sets"]] == [1300, 3500, 6500, 12000]
     row = json.loads((tmp_path / "lat60.json").read_text())
     assert "targets" not in row["points"][0]
+
+
+def test_80m_short_range_open_just_below_muf():
+    """10.12.2026: med MUF 2,9–3,5 MHz på kvelden ble 80 m satt stengt på kort hold, mens WSPR
+    (30–400 km) hørte 80 m i 175 av 189 slike timer. Kort hold går over MUF (nvis_extra)."""
+    start = datetime(2026, 10, 21, 18, tzinfo=timezone.utc)
+    vc = model.voacap_at(59.91, 10.75, rows())
+    for fac in (0.6, 0.65, 0.7):
+        fc = model.forecast(59.91, 10.75, start, 1, 115, lambda _t: 3, correction={"nvis": fac},
+                            voacap=vc, measured=["nvis"])
+        nv = fc[0]["paths"]["nvis"]
+        assert nv["muf"] < 3.6
+        if nv["muf"] + model.nvis_extra("80m")[0] > 3.6:
+            assert nv["bands"]["80m"]["rating"] >= 1
+    # Langt under (MUF + ekstra < f) er det fortsatt stengt.
+    fc = model.forecast(59.91, 10.75, start, 1, 115, lambda _t: 3, correction={"nvis": 0.4},  # MUF 1,9 MHz
+                        voacap=vc, measured=["nvis"])
+    assert fc[0]["paths"]["nvis"]["bands"]["80m"]["rating"] == 0

@@ -120,6 +120,10 @@
   var NOWCAST_PRIOR = 0.3;
   // Nær-avstanden: VOACAP-MUF festes til målt foF2 (som ANCHORED_PATHS i model.py).
   var ANCHORED_PATHS = ["nvis"], ANCHOR_LIMITS = [0.5, 1.5], ANCHOR_CLOSED_MIN = 0.5;
+  // Kort hold går over MUF (X-bølgen, lav natt-foF2): [ekstra, σ] i MHz per bånd (som NVIS_MUF_EXTRA i model.py).
+  var NVIS_MUF_EXTRA = { "160m": [1.15, 0.45], "80m": [1.15, 0.45], "60m": [0.6, 0.6], "40m": [1.5, 0.8] };
+  var NVIS_MUF_EXTRA_DEFAULT = [0.45, 0.35];
+  function nvisExtra(band) { return NVIS_MUF_EXTRA[band] || NVIS_MUF_EXTRA_DEFAULT; }
 
   function controlPoints(lat, lon, pid) {
     var pts = [];
@@ -474,7 +478,7 @@
   }
 
   /* Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene (se model.py). */
-  function voacapPath(vp, hour, ratio, simple, offsets, trace, station) {
+  function voacapPath(vp, hour, ratio, simple, offsets, trace, station, nvis) {
     var order = VOACAP_BANDS.map(function (b, k) { return k; })
       .sort(function (a, b) { return VOACAP_BANDS[a].mhz - VOACAP_BANDS[b].mhz; });
     var freqs = order.map(function (k) { return VOACAP_BANDS[k].mhz; });
@@ -491,7 +495,7 @@
       var s = k > peak ? snrAt(freqs, snr, Math.max(freqs[peak], f / ratio)) : snr[k];
       raw[name] = Math.round(s * 10) / 10;
       var r = snrRate(s + cal[k], levels);
-      if (f > muf) r = Math.min(r, 1);
+      if (f > muf + (nvis ? nvisExtra(name)[0] : 0)) r = Math.min(r, 1);
       bands[name] = { rating: r, es: false };
     });
     var lo = VOACAP_BANDS[order[0]].name, hi = VOACAP_BANDS[order[order.length - 1]].name;
@@ -694,9 +698,12 @@
             if (!(p.id in anchor)) anchor[p.id] = clamp(fr.muf / (vp.muf[0] * ratio), ANCHOR_LIMITS[0], ANCHOR_LIMITS[1]);
             ratio *= Math.pow(anchor[p.id], decay);
           }
-          pd = voacapPath(vp, 0, ratio, pd, offs[p.id], trace, st);
+          pd = voacapPath(vp, 0, ratio, pd, offs[p.id], trace, st, p.id === "nvis");
           if (p.id in anchor && decay >= ANCHOR_CLOSED_MIN) {
-            BANDS.forEach(function (b) { if (b.mhz > pd.muf) pd.bands[b.name] = { rating: 0, es: false }; });
+            BANDS.forEach(function (b) {
+              var x = p.id === "nvis" ? nvisExtra(b.name) : [0, 0];
+              if (b.mhz > pd.muf + x[0] + x[1]) pd.bands[b.name] = { rating: 0, es: false };
+            });
           }
         } else pd = applyStationSimple(pd, st);
         var ab = absorptionK(DLAYER_PASSES[p.id], geo[p.id], t, ahead, kp, ev, sub, wOv), kMed = median(ab.ks);
@@ -975,10 +982,14 @@
   function pct(x) { return Math.floor(x * 100 + 0.5); }
   /* Etterjustering av prosentene (som recal_pct i model.py): cal.recal.maps[slag][avstand][gruppe]
      = [[prosent ut av modellen, prosent det faktisk ble], ...]. Gruppe 0 er de første 3 timene. */
-  var CONF_RECAL_NEAR_H = 3;
-  function recalPct(cal, kind, cls, ahead, x) {
-    var maps = cal && cal.recal && cal.recal.maps, g = maps && maps[kind] ? maps[kind][cls] : null;
-    var knots = g ? g[ahead <= CONF_RECAL_NEAR_H ? 0 : 1] : null, y, n;
+  var CONF_RECAL_NEAR_H = 3, RECAL_VERSION = 2;
+  function recalPct(cal, kind, cls, ahead, x, band) {
+    var rc = cal && cal.recal;
+    if (!rc || (rc.version || 1) < RECAL_VERSION) return x;
+    var lg = ahead <= CONF_RECAL_NEAR_H ? 0 : 1;
+    var mb = rc.maps_band && rc.maps_band[kind] && rc.maps_band[kind][cls], g = band && mb ? mb[band] : null;
+    var knots = g ? g[lg] : null, y, n;
+    if (!knots || !knots.length) { g = rc.maps && rc.maps[kind] ? rc.maps[kind][cls] : null; knots = g ? g[lg] : null; }
     if (!knots || !knots.length) return x;
     n = knots.length;
     if (x <= knots[0][0]) y = x + knots[0][1] - knots[0][0];
@@ -1023,9 +1034,9 @@
             d = d.map(function (x, k) { return (1 - w) * x + w * sd[k]; });
           }
           // Til slutt etterjusteringen mot det som faktisk skjedde (tom tabell: uendret).
-          var open0 = pct(1 - d[0]), open = recalPct(cal, "open", cls, ahead, open0);
+          var open0 = pct(1 - d[0]), open = recalPct(cal, "open", cls, ahead, open0, b.name);
           if (r === 0) c.p = open === open0 ? pct(d[0]) : 100 - open;
-          else c.p = Math.min(open, recalPct(cal, "exact", cls, ahead, pct(d[r])));
+          else c.p = Math.min(open, recalPct(cal, "exact", cls, ahead, pct(d[r]), b.name));
           c.p_open = open;
         });
       });
@@ -1245,7 +1256,7 @@
     BANDS: BANDS, PATHS: PATHS, sunCos: sunCos, geomagLat: geomagLat, ssnFromSfi: ssnFromSfi, sfiFromSsn: sfiFromSsn,
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
     nowcast: nowcast, nowcastPaths: nowcastPaths, tecField: tecField, tecAt: tecAt, tecFof2: tecFof2, correctionAt: correctionAt, profileSlot: profileSlot, M3000_REF: M3000_REF, distanceKm: distanceKm, destination: destination,
-    VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath,
+    VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath, nvisExtra: nvisExtra,
     kpWithEstimate: kpWithEstimate, kpWithSolarwind: kpWithSolarwind, solarwindWeight: solarwindWeight, newellCoupling: newellCoupling,
     kpFromSolarwind: kpFromSolarwind, stormLevel: stormLevel, SW_L1_KM: SW_L1_KM, SW_RESPONSE_H: SW_RESPONSE_H, SW_MAX_AGE_H: SW_MAX_AGE_H, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esClimate: esClimate, esProb: esProb, esObliquity: esObliquity, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
     geomagLon: geomagLon, subsolarMlon: subsolarMlon, mlt: mlt, ovalA30: ovalA30, ovationAt: ovationAt,

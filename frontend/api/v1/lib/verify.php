@@ -11,6 +11,8 @@
  * avstand og ledetidsgruppe (0–3 t og 6–24 t) i tabellen conf_prob: antall, treff og summer
  * som gir Brier-scoren nøyaktig.
  *
+ * Det samme telles også per bånd i conf_probb (fra 10. des. 2026), som etterjusteringen lages av.
+ *
  * Én gang i døgnet:
  *   - verify_recal lager etterjusteringen (calibration.json → "recal"): for hvert trinn, hvor ofte
  *     det faktisk slo til, trukket mot snittet for alle avstandene og videre mot «prosenten
@@ -41,6 +43,10 @@ function verify_schema(\PDO $db): void
         day_ts INTEGER NOT NULL, kind VARCHAR(10) NOT NULL, path VARCHAR(4) NOT NULL, lg INTEGER NOT NULL,
         bin INTEGER NOT NULL, n INTEGER NOT NULL, h INTEGER NOT NULL, sp REAL NOT NULL, sp2 REAL NOT NULL, sph REAL NOT NULL,
         PRIMARY KEY (day_ts, kind, path, lg, bin))');
+    $db->exec('CREATE TABLE IF NOT EXISTS conf_probb (
+        day_ts INTEGER NOT NULL, kind VARCHAR(10) NOT NULL, path VARCHAR(4) NOT NULL, band VARCHAR(5) NOT NULL, lg INTEGER NOT NULL,
+        bin INTEGER NOT NULL, n INTEGER NOT NULL, h INTEGER NOT NULL, sp REAL NOT NULL, sp2 REAL NOT NULL, sph REAL NOT NULL,
+        PRIMARY KEY (day_ts, kind, path, band, lg, bin))');
     try {
         $db->query('SELECT probs FROM conf_pred LIMIT 1');
     } catch (\PDOException $e) {
@@ -101,15 +107,15 @@ function verify_probs(array $fc, float $lat, float $lon, ?array $cal, ?array $ob
                 if ($snr !== null) {
                     $snr = (float)$snr + (float)($offs[$pid][$name] ?? 0.0);
                     $r0 = snr_rate($snr);
-                    if ($b['mhz'] > (float)$pd['muf']) $r0 = min($r0, 1);
+                    if ($b['mhz'] > (float)$pd['muf'] + ($pid === 'nvis' ? nvis_extra($name)[0] : 0.0)) $r0 = min($r0, 1);
                 }
-                $parts = rel_parts($c, $snr, (int)$r0, rel_muf((float)$pd['muf'], $b['mhz']), SNR_LEVELS);
+                $parts = rel_parts($c, $snr, (int)$r0, rel_muf((float)$pd['muf'], $b['mhz'], $pid === 'nvis' ? $name : null), SNR_LEVELS);
                 $relw = array_map(fn($x) => (int)round(100 * rel_mix($parts, $x / 100)), VERIFY_REL_WEIGHTS);
                 $out[$i][$pid][$name] = [
                     'r' => (int)$c['rating'],
                     'o' => [(int)$rc['p_open'], (int)$c['p_open']],
                     'e' => [(int)$rc['p'], (int)$c['p']],
-                    'rel' => recal_pct($cal, 'rel', $pid, $ahead, (int)round(100 * rel_mix($parts, $w))),
+                    'rel' => recal_pct($cal, 'rel', $pid, $ahead, (int)round(100 * rel_mix($parts, $w)), $name),
                     'w' => $relw,
                 ];
             }
@@ -142,6 +148,7 @@ function verify_count(\PDO $db, int $hour, array $done): void
 {
     verify_schema($db);
     $add = [];
+    $addB = [];
     foreach ($done as $d) {
         $probs = verify_unpack($d['probs'] ?? null);
         if (!$probs) continue;
@@ -150,13 +157,16 @@ function verify_count(\PDO $db, int $hour, array $done): void
         foreach ($probs as $kind => $x) {
             $hit = str_starts_with($kind, 'exact') ? (int)$d['r_meas'] === (int)$d['r_pred'] : $open;
             $bin = min(intdiv(100, VERIFY_BIN_PCT) - 1, intdiv(max(0, $x), VERIFY_BIN_PCT));
+            $v = [1, $hit ? 1 : 0, $x, $x * $x, $hit ? $x : 0];
             $k = "$kind|{$d['path']}|$lg|$bin";
-            $a = $add[$k] ?? [0, 0, 0.0, 0.0, 0.0];
-            $add[$k] = [$a[0] + 1, $a[1] + ($hit ? 1 : 0), $a[2] + $x, $a[3] + $x * $x, $a[4] + ($hit ? $x : 0)];
+            $kb = "$kind|{$d['path']}|{$d['band']}|$lg|$bin";
+            $add[$k] = verify_sum($add[$k] ?? null, $v);
+            $addB[$kb] = verify_sum($addB[$kb] ?? null, $v);
         }
     }
     if (!$add) return;
     $day = $hour - $hour % 86400;
+    verify_count_band($db, $day, $addB);
     $get = $db->prepare('SELECT n, h, sp, sp2, sph FROM conf_prob WHERE day_ts = ? AND kind = ? AND path = ? AND lg = ? AND bin = ?');
     $put = $db->prepare('REPLACE INTO conf_prob (day_ts, kind, path, lg, bin, n, h, sp, sp2, sph) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     $db->beginTransaction();
@@ -172,7 +182,49 @@ function verify_count(\PDO $db, int $hour, array $done): void
     $db->commit();
 }
 
+function verify_sum(?array $a, array $v): array
+{
+    $a ??= [0, 0, 0.0, 0.0, 0.0];
+    for ($i = 0; $i < 5; $i++) $a[$i] += $v[$i];
+    return $a;
+}
+
+/** Som verify_count, per bånd (conf_probb). $add: "slag|avstand|bånd|gruppe|trinn" => summer. */
+function verify_count_band(\PDO $db, int $day, array $add): void
+{
+    $get = $db->prepare('SELECT n, h, sp, sp2, sph FROM conf_probb WHERE day_ts = ? AND kind = ? AND path = ? AND band = ? AND lg = ? AND bin = ?');
+    $put = $db->prepare('REPLACE INTO conf_probb (day_ts, kind, path, band, lg, bin, n, h, sp, sp2, sph) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    $db->beginTransaction();
+    foreach ($add as $k => $a) {
+        [$kind, $path, $band, $lg, $bin] = explode('|', $k);
+        $key = [$day, $kind, $path, $band, (int)$lg, (int)$bin];
+        $get->execute($key);
+        $old = $get->fetch(\PDO::FETCH_NUM) ?: [0, 0, 0.0, 0.0, 0.0];
+        $get->closeCursor();
+        $put->execute(array_merge($key, [(int)$old[0] + $a[0], (int)$old[1] + $a[1], (float)$old[2] + $a[2],
+            (float)$old[3] + $a[3], (float)$old[4] + $a[4]]));
+    }
+    $db->commit();
+}
+
 // ---------- Etterjusteringen ----------
+
+/** Tellingene per bånd siden $since, vektet som kalibreringen: [slag][avstand][bånd][gruppe][trinn]. */
+function verify_load_band(\PDO $db, int $since, int $decayNow): array
+{
+    verify_schema($db);
+    $st = $db->prepare('SELECT day_ts, kind, path, band, lg, bin, n, h, sp, sp2, sph FROM conf_probb WHERE day_ts >= ?');
+    $st->execute([$since]);
+    $out = [];
+    foreach ($st->fetchAll(\PDO::FETCH_ASSOC) as $r) {
+        $w = exp(-max(0, $decayNow - (int)$r['day_ts'] - 43200) / 86400 / CALIB_TAU_D);
+        $a = &$out[$r['kind']][$r['path']][$r['band']][(int)$r['lg']][(int)$r['bin']];
+        $a ??= [0.0, 0.0, 0.0, 0.0, 0.0];
+        foreach (['n', 'h', 'sp', 'sp2', 'sph'] as $i => $c) $a[$i] += $w * (float)$r[$c];
+        unset($a);
+    }
+    return $out;
+}
 
 /** Tellingene siden $since, vektet som kalibreringen hvis $decayNow er satt:
  * [slag][avstand][gruppe][trinn] = [n, h, sp, sp2, sph]. */
@@ -272,7 +324,17 @@ function verify_brier(array $a): ?float
 /** calibration.json → "recal". */
 function verify_recal(\PDO $db, int $now): array
 {
-    $data = verify_load($db, $now - CALIB_WINDOW_D * 86400, $now);
+    // Per bånd: [slag][avstand][bånd][gruppe][trinn]. $data er det samme slått sammen over båndene.
+    $byBand = verify_load_band($db, $now - CALIB_WINDOW_D * 86400, $now);
+    $data = [];
+    foreach ($byBand as $kind => $paths) {
+        foreach ($paths as $pid => $bands) {
+            foreach ([0, 1] as $lg) {
+                $pooled = verify_pool(array_map(fn($g) => $g[$lg] ?? [], $bands));
+                if ($pooled) $data[$kind][$pid][$lg] = $pooled;
+            }
+        }
+    }
     // Vekten i rel: den som har gitt lavest Brier-score, når det er nok data.
     $briers = [];
     foreach (VERIFY_REL_WEIGHTS as $w) {
@@ -283,6 +345,7 @@ function verify_recal(\PDO $db, int $now): array
     }
     $relW = $briers ? array_keys($briers, min($briers))[0] : (int)round(100 * REL_HISTORY_WEIGHT);
     $maps = [];
+    $mapsBand = [];
     $n = [];
     foreach (['open' => 'open_raw', 'exact' => 'exact_raw', 'rel' => "relw$relW"] as $kind => $src) {
         foreach ([0, 1] as $lg) {
@@ -292,12 +355,20 @@ function verify_recal(\PDO $db, int $now): array
             if ($tot < VERIFY_MIN_N) continue;
             $parent = verify_fit($pooled, null, $pooled);
             foreach (PATHS as $p) {
-                $maps[$kind][$p['id']] ??= [[], []];
-                $maps[$kind][$p['id']][$lg] = verify_fit($data[$src][$p['id']][$lg] ?? [], $parent, $pooled);
+                $pid = $p['id'];
+                $maps[$kind][$pid] ??= [[], []];
+                $maps[$kind][$pid][$lg] = verify_fit($data[$src][$pid][$lg] ?? [], $parent, $pooled);
+                // Per bånd, trukket mot avstanden: bånd med lite data følger den.
+                foreach ($byBand[$src][$pid] ?? [] as $band => $g) {
+                    if (!isset($g[$lg])) continue;
+                    $mapsBand[$kind][$pid][$band] ??= [[], []];
+                    $mapsBand[$kind][$pid][$band][$lg] = verify_fit($g[$lg], $maps[$kind][$pid][$lg], $pooled);
+                }
             }
         }
     }
     return [
+        'version' => RECAL_VERSION,
         'generated_at' => iso($now),
         'source' => 'Hvor ofte prosentene slo til, siste ' . CALIB_WINDOW_D . ' døgn (lib/verify.php)',
         'lead_groups' => VERIFY_LEAD_GROUPS,
@@ -308,6 +379,8 @@ function verify_recal(\PDO $db, int $now): array
         'rel_brier' => array_map(fn($b) => round($b, 4), $briers),
         // maps[slag][avstand][ledetidsgruppe] = [[prosent fra modellen, prosent det faktisk ble], ...]
         'maps' => $maps ?: new \stdClass(),
+        // maps_band[slag][avstand][bånd][ledetidsgruppe]: det samme per bånd (brukes først)
+        'maps_band' => $mapsBand ?: new \stdClass(),
     ];
 }
 
@@ -369,4 +442,5 @@ function verify_prune(\PDO $db, int $now): void
 {
     verify_schema($db);
     $db->prepare('DELETE FROM conf_prob WHERE day_ts < ?')->execute([$now - VERIFY_KEEP_D * 86400]);
+    $db->prepare('DELETE FROM conf_probb WHERE day_ts < ?')->execute([$now - VERIFY_KEEP_D * 86400]);
 }
