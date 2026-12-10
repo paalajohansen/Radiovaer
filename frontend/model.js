@@ -123,7 +123,24 @@
   // Kort hold går over MUF (X-bølgen, lav natt-foF2): [ekstra, σ] i MHz per bånd (som NVIS_MUF_EXTRA i model.py).
   var NVIS_MUF_EXTRA = { "160m": [1.15, 0.45], "80m": [1.15, 0.45], "60m": [0.6, 0.6], "40m": [1.5, 0.8] };
   var NVIS_MUF_EXTRA_DEFAULT = [0.45, 0.35];
-  function nvisExtra(band) { return NVIS_MUF_EXTRA[band] || NVIS_MUF_EXTRA_DEFAULT; }
+  // Båndene der serveren lærer [ekstra, σ] per soltidsblokk (calibration.json "muf", som NVIS_MUF_BANDS i model.py).
+  var NVIS_MUF_BANDS = ["160m", "80m", "60m", "40m", "30m"];
+  function nvisExtra(band, mx) { return (mx && mx[band]) || NVIS_MUF_EXTRA[band] || NVIS_MUF_EXTRA_DEFAULT; }
+  /* {bånd: [ekstra, σ]} for kort hold, interpolert i soltid mellom blokkene (se nvis_muf_extra i model.py). */
+  function nvisMufExtra(cal, lon, t) {
+    var learned = (cal && cal.muf && cal.muf.bands) || {}, nb = 24 / CALIB_BLOCK_H, d = new Date(t);
+    var u = ((((d.getUTCHours() + d.getUTCMinutes() / 60 + lon / 15) % 24) + 24) % 24) / CALIB_BLOCK_H - 0.5;
+    var i0 = Math.floor(u), w = u - i0, out = {};
+    var i1 = (((i0 + 1) % nb) + nb) % nb;
+    i0 = ((i0 % nb) + nb) % nb;
+    NVIS_MUF_BANDS.forEach(function (band) {
+      var lb = learned[band];
+      if (lb && lb.extra && lb.sigma && lb.extra.length === nb && lb.sigma.length === nb) {
+        out[band] = [(1 - w) * lb.extra[i0] + w * lb.extra[i1], (1 - w) * lb.sigma[i0] + w * lb.sigma[i1]];
+      } else out[band] = (NVIS_MUF_EXTRA[band] || NVIS_MUF_EXTRA_DEFAULT).slice();
+    });
+    return out;
+  }
 
   function controlPoints(lat, lon, pid) {
     var pts = [];
@@ -478,7 +495,7 @@
   }
 
   /* Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene (se model.py). */
-  function voacapPath(vp, hour, ratio, simple, offsets, trace, station, nvis) {
+  function voacapPath(vp, hour, ratio, simple, offsets, trace, station, nvis, mx) {
     var order = VOACAP_BANDS.map(function (b, k) { return k; })
       .sort(function (a, b) { return VOACAP_BANDS[a].mhz - VOACAP_BANDS[b].mhz; });
     var freqs = order.map(function (k) { return VOACAP_BANDS[k].mhz; });
@@ -495,7 +512,7 @@
       var s = k > peak ? snrAt(freqs, snr, Math.max(freqs[peak], f / ratio)) : snr[k];
       raw[name] = Math.round(s * 10) / 10;
       var r = snrRate(s + cal[k], levels);
-      if (f > muf + (nvis ? nvisExtra(name)[0] : 0)) r = Math.min(r, 1);
+      if (f > muf + (nvis ? nvisExtra(name, mx)[0] : 0)) r = Math.min(r, 1);
       bands[name] = { rating: r, es: false };
     });
     var lo = VOACAP_BANDS[order[0]].name, hi = VOACAP_BANDS[order[order.length - 1]].name;
@@ -686,6 +703,7 @@
       var decay = Math.exp(-ahead / NOWCAST_TAU_H), sub = subsolarMlon(t), wOv = ovationWeight(ov, t);
       var decay = Math.exp(-ahead / NOWCAST_TAU_H), gl = grayline(lat, lon, t);
       var offs = voacap ? calibrationOffsets(calibration, lat, lon, t, kp) : {}, st = stationAt(station, lat, lon, t);
+      var nmx = voacap ? nvisMufExtra(calibration, lon, t) : {};
       PATHS.forEach(function (p) {
         var io = {}; Object.keys(raw).forEach(function (k) { io[k] = raw[k]; });
         io.fof2 = raw.fof2 * correctionAt(corr(p.id), ahead, t);
@@ -698,12 +716,16 @@
             if (!(p.id in anchor)) anchor[p.id] = clamp(fr.muf / (vp.muf[0] * ratio), ANCHOR_LIMITS[0], ANCHOR_LIMITS[1]);
             ratio *= Math.pow(anchor[p.id], decay);
           }
-          pd = voacapPath(vp, 0, ratio, pd, offs[p.id], trace, st, p.id === "nvis");
+          pd = voacapPath(vp, 0, ratio, pd, offs[p.id], trace, st, p.id === "nvis", nmx);
           if (p.id in anchor && decay >= ANCHOR_CLOSED_MIN) {
             BANDS.forEach(function (b) {
-              var x = p.id === "nvis" ? nvisExtra(b.name) : [0, 0];
+              var x = p.id === "nvis" ? nvisExtra(b.name, nmx) : [0, 0];
               if (b.mhz > pd.muf + x[0] + x[1]) pd.bands[b.name] = { rating: 0, es: false };
             });
+          }
+          if (p.id === "nvis") {
+            pd.muf_extra = {};
+            Object.keys(nmx).forEach(function (b) { pd.muf_extra[b] = [round2(nmx[b][0]), round2(nmx[b][1])]; });
           }
         } else pd = applyStationSimple(pd, st);
         var ab = absorptionK(DLAYER_PASSES[p.id], geo[p.id], t, ahead, kp, ev, sub, wOv), kMed = median(ab.ks);
@@ -1151,6 +1173,10 @@
         var nv = h.paths.nvis, bands = {};
         Object.keys(nv.bands).forEach(function (b) { bands[b] = Object.assign({}, nv.bands[b]); });
         h.paths.target = { muf: nv.muf, luf: nv.luf, bands: bands };
+        if (nv.muf_extra) {
+          h.paths.target.muf_extra = {};
+          Object.keys(nv.muf_extra).forEach(function (b) { h.paths.target.muf_extra[b] = nv.muf_extra[b].slice(); });
+        }
         if (nv.absorb) h.paths.target.absorb = { k: nv.absorb.k[0], cause: nv.absorb.cause.slice() };
       });
       return hours;
@@ -1256,7 +1282,7 @@
     BANDS: BANDS, PATHS: PATHS, sunCos: sunCos, geomagLat: geomagLat, ssnFromSfi: ssnFromSfi, sfiFromSsn: sfiFromSsn,
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
     nowcast: nowcast, nowcastPaths: nowcastPaths, tecField: tecField, tecAt: tecAt, tecFof2: tecFof2, correctionAt: correctionAt, profileSlot: profileSlot, M3000_REF: M3000_REF, distanceKm: distanceKm, destination: destination,
-    VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath, nvisExtra: nvisExtra,
+    VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath, nvisExtra: nvisExtra, nvisMufExtra: nvisMufExtra,
     kpWithEstimate: kpWithEstimate, kpWithSolarwind: kpWithSolarwind, solarwindWeight: solarwindWeight, newellCoupling: newellCoupling,
     kpFromSolarwind: kpFromSolarwind, stormLevel: stormLevel, SW_L1_KM: SW_L1_KM, SW_RESPONSE_H: SW_RESPONSE_H, SW_MAX_AGE_H: SW_MAX_AGE_H, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esClimate: esClimate, esProb: esProb, esObliquity: esObliquity, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
     geomagLon: geomagLon, subsolarMlon: subsolarMlon, mlt: mlt, ovalA30: ovalA30, ovationAt: ovationAt,

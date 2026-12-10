@@ -23,6 +23,12 @@ switch ($job['mode']) {
     case 'resid':
         echo json_encode(M\calib_silent_resid($job['model'], $job['off'], $job['floor']));
         break;
+    case 'muf':
+        echo json_encode(M\calib_muf_compute($job['rows'], $job['prev'] ?? null, $job['now']), JSON_PRESERVE_ZERO_FRACTION);
+        break;
+    case 'muf_extra':
+        echo json_encode(M\nvis_muf_extra($job['cal'], $job['lon'], $job['t']), JSON_PRESERVE_ZERO_FRACTION);
+        break;
     case 'compute':
         echo json_encode(M\calib_compute($job['obs'], $job['prev'] ?? null, $job['now']), JSON_PRESERVE_ZERO_FRACTION);
         break;

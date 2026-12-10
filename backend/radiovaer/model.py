@@ -367,9 +367,41 @@ NVIS_MUF_EXTRA = {"160m": (1.15, 0.45), "80m": (1.15, 0.45), "60m": (0.6, 0.6), 
 NVIS_MUF_EXTRA_DEFAULT = (0.45, 0.35)
 
 
-def nvis_extra(band: str) -> tuple[float, float]:
-    """(ekstra MHz over MUF, σ i MHz) for kort hold på båndet."""
+# Båndene der MUF-en på kort hold avgjør om båndet går. Serveren lærer (ekstra, σ) for dem per
+# soltidsblokk fra hørte og stille WSPR-grupper og ringqso-rapporter på 50–400 km (calibration.json
+# "muf", lib/calib_muf.php). Uten læring brukes tallene over.
+NVIS_MUF_BANDS = ("160m", "80m", "60m", "40m", "30m")
+
+
+def nvis_extra(band: str, mx: dict | None = None) -> tuple[float, float]:
+    """(ekstra MHz over MUF, σ i MHz) for kort hold på båndet. `mx` er fra `nvis_muf_extra`."""
+    if mx and band in mx:
+        return tuple(mx[band])
     return NVIS_MUF_EXTRA.get(band, NVIS_MUF_EXTRA_DEFAULT)
+
+
+def nvis_muf_extra(cal: dict | None, lon: float, t: datetime) -> dict:
+    """{bånd: (ekstra, σ)} for kort hold på stedet og tidspunktet, for båndene i NVIS_MUF_BANDS.
+
+    Fra kalibreringen ("muf": {"bands": {bånd: {"extra": [...], "sigma": [...]}}}, én verdi per
+    soltidsblokk), interpolert lineært i lokal soltid mellom midtpunktene i blokkene, slik at
+    grensen ikke hopper hver tredje time. Bånd uten lærte tall får tallene i NVIS_MUF_EXTRA."""
+    learned = ((cal or {}).get("muf") or {}).get("bands") or {}
+    nb = 24 // CALIB_BLOCK_H
+    u = ((t.hour + t.minute / 60 + lon / 15) % 24) / CALIB_BLOCK_H - 0.5
+    i0 = math.floor(u)
+    w = u - i0
+    i0, i1 = i0 % nb, (i0 + 1) % nb
+    out = {}
+    for band in NVIS_MUF_BANDS:
+        lb = learned.get(band)
+        if lb and len(lb.get("extra") or []) == nb and len(lb.get("sigma") or []) == nb:
+            # Uavrundet, så ratingen blir lik i Python, JS og PHP (avrunding av x,xx5 er ulik).
+            out[band] = ((1 - w) * lb["extra"][i0] + w * lb["extra"][i1],
+                         (1 - w) * lb["sigma"][i0] + w * lb["sigma"][i1])
+        else:
+            out[band] = NVIS_MUF_EXTRA.get(band, NVIS_MUF_EXTRA_DEFAULT)
+    return out
 
 
 def control_points(lat: float, lon: float, pid: str) -> list[tuple[float, float]]:
@@ -857,7 +889,7 @@ def voacap_hour(vp: dict, t: datetime) -> dict:
 
 def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
                 offsets: dict | None = None, trace: bool = False, station: dict | None = None,
-                nvis: bool = False) -> dict:
+                nvis: bool = False, mx: dict | None = None) -> dict:
     """Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene.
 
     `ratio` er foF2 justert for Kp og ionosonder delt på foF2 en rolig dag; den
@@ -871,7 +903,7 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
     slik tabellene ga den, før kalibreringen (det er den som logges).
     `station` er fra `station_profile`: SNR-en flyttes med "db", og ratingen og
     LUF følger grensene for modusen. Med `nvis` (kort hold) gjelder MUF-grensen
-    MUF + ekstra for båndet (`nvis_extra`).
+    MUF + ekstra for båndet (`nvis_extra`); `mx` er de lærte tallene (`nvis_muf_extra`).
     """
     order = sorted(range(len(VOACAP_BANDS)), key=lambda k: VOACAP_BANDS[k].mhz)
     freqs = [VOACAP_BANDS[k].mhz for k in order]
@@ -887,7 +919,7 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
         s = _snr_at(freqs, snr, max(freqs[peak], f / ratio)) if k > peak else snr[k]
         raw[VOACAP_BANDS[order[k]].name] = round(s, 1)
         r = snr_rate(s + cal[k], levels)
-        if f > muf + (nvis_extra(VOACAP_BANDS[order[k]].name)[0] if nvis else 0.0):
+        if f > muf + (nvis_extra(VOACAP_BANDS[order[k]].name, mx)[0] if nvis else 0.0):
             r = min(r, 1)
         bands[VOACAP_BANDS[order[k]].name] = {"rating": r, "es": False}
     lo, hi = VOACAP_BANDS[order[0]].name, VOACAP_BANDS[order[-1]].name
@@ -1171,6 +1203,7 @@ def forecast(
         decay = math.exp(-ahead / NOWCAST_TAU_H)
         gl = grayline(lat, lon, t)
         offs = calibration_offsets(calibration, lat, lon, t, kp) if voacap else {}
+        mx = nvis_muf_extra(calibration, lon, t) if voacap else {}
         st = station_at(station, lat, lon, t)
         paths = {}
         for p in PATHS:
@@ -1190,11 +1223,14 @@ def forecast(
                         a = muf / (vp["muf"][0] * ratio)
                         anchor[p.id] = _clamp(a, *ANCHOR_LIMITS)
                     ratio *= anchor[p.id] ** decay
-                pd = voacap_path(vp, 0, ratio, pd, offs.get(p.id), trace, st, nvis=p.id == "nvis")
+                pd = voacap_path(vp, 0, ratio, pd, offs.get(p.id), trace, st, nvis=p.id == "nvis", mx=mx)
                 if p.id in anchor and decay >= ANCHOR_CLOSED_MIN:
                     for b in BANDS:
-                        if b.mhz > pd["muf"] + (sum(nvis_extra(b.name)) if p.id == "nvis" else 0.0):
+                        if b.mhz > pd["muf"] + (sum(nvis_extra(b.name, mx)) if p.id == "nvis" else 0.0):
                             pd["bands"][b.name] = {"rating": 0, "es": False}
+                if p.id == "nvis":
+                    # Hvor langt over MUF kort hold går, per bånd: [ekstra, σ] i MHz (lært eller fast).
+                    pd["muf_extra"] = {b: [round(x[0], 2), round(x[1], 2)] for b, x in mx.items()}
             else:
                 pd = apply_station_simple(pd, st)
             # Ekstra D-lagsdempning langs banen; merkbar dempning tar også bort gråsoneløftet.
@@ -1750,6 +1786,8 @@ def add_target(
             nv = h["paths"]["nvis"]
             h["paths"]["target"] = {"muf": nv["muf"], "luf": nv["luf"],
                                     "bands": {b: dict(v) for b, v in nv["bands"].items()}}
+            if "muf_extra" in nv:
+                h["paths"]["target"]["muf_extra"] = {b: list(x) for b, x in nv["muf_extra"].items()}
             if nv.get("absorb"):
                 h["paths"]["target"]["absorb"] = {"k": nv["absorb"]["k"][0], "cause": list(nv["absorb"]["cause"])}
         return hours

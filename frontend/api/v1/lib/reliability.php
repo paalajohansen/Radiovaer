@@ -41,12 +41,13 @@ function norm_cdf(float $x): float
 }
 
 /** Sjansen for at frekvensen $mhz er under dagens MUF når prognosens (median) MUF er $muf. Med $nvisBand
- * (kort hold) er grensen MUF + ekstra for båndet med σ i MHz (nvis_extra i model.php), lært av WSPR. */
-function rel_muf(float $muf, float $mhz, ?string $nvisBand = null): float
+ * (kort hold) er grensen MUF + ekstra for båndet med σ i MHz (nvis_extra i model.php), lært av WSPR og
+ * ringqso per soltid ($mx: prognosens "muf_extra" for steget, ellers de faste tallene). */
+function rel_muf(float $muf, float $mhz, ?string $nvisBand = null, ?array $mx = null): float
 {
     if ($muf <= 0) return 0.0;
     if ($nvisBand !== null) {
-        [$extra, $sigma] = nvis_extra($nvisBand);
+        [$extra, $sigma] = nvis_extra($nvisBand, $mx);
         return norm_cdf(($muf + $extra - $mhz) / $sigma);
     }
     return norm_cdf(log($muf / $mhz) / REL_MUF_SIGMA);
@@ -114,7 +115,7 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
             } else {
                 $snr = null;
             }
-            $parts = rel_parts($c, $snr, (int)($tr['r0'][$name] ?? $r), rel_muf((float)$pd['muf'], $b['mhz'], $cls === 'nvis' ? $name : null), $levels);
+            $parts = rel_parts($c, $snr, (int)($tr['r0'][$name] ?? $r), rel_muf((float)$pd['muf'], $b['mhz'], $cls === 'nvis' ? $name : null, $pd['muf_extra'] ?? null), $levels);
             $rel = (int)round(100 * rel_mix($parts, $w));
             $c['rel'] = $cls === null ? $rel : recal_pct($cal, 'rel', $cls, $ahead, $rel, $name);
             $pd['bands'][$name] = $c;

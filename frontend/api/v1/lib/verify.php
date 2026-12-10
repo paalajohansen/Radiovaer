@@ -107,9 +107,9 @@ function verify_probs(array $fc, float $lat, float $lon, ?array $cal, ?array $ob
                 if ($snr !== null) {
                     $snr = (float)$snr + (float)($offs[$pid][$name] ?? 0.0);
                     $r0 = snr_rate($snr);
-                    if ($b['mhz'] > (float)$pd['muf'] + ($pid === 'nvis' ? nvis_extra($name)[0] : 0.0)) $r0 = min($r0, 1);
+                    if ($b['mhz'] > (float)$pd['muf'] + ($pid === 'nvis' ? nvis_extra($name, $pd['muf_extra'] ?? null)[0] : 0.0)) $r0 = min($r0, 1);
                 }
-                $parts = rel_parts($c, $snr, (int)$r0, rel_muf((float)$pd['muf'], $b['mhz'], $pid === 'nvis' ? $name : null), SNR_LEVELS);
+                $parts = rel_parts($c, $snr, (int)$r0, rel_muf((float)$pd['muf'], $b['mhz'], $pid === 'nvis' ? $name : null, $pd['muf_extra'] ?? null), SNR_LEVELS);
                 $relw = array_map(fn($x) => (int)round(100 * rel_mix($parts, $x / 100)), VERIFY_REL_WEIGHTS);
                 $out[$i][$pid][$name] = [
                     'r' => (int)$c['rating'],
