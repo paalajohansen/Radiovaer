@@ -1,9 +1,8 @@
 name: voacap
-# VOACAP-tabellene (data/voacap/) når serveren henter dataene selv (repo-variabel DATA_ON_SERVER=true).
-# voacapl er Fortran og kan ikke bygges på serveren, så den regnes ut her og lastes opp til
-# data/voacap/. Timesjobben på serveren (backend/radiovaer/serverjobb.py) starter denne med
-# solflekktallet når måneden eller solflekktallet (rundet til 5) ikke stemmer med meta.json.
-# Kjører også når VOACAP-koden endres på main. Uten DATA_ON_SERVER gjør deploy.yml dette selv.
+# Reserve for VOACAP-tabellene (data/voacap/) når serveren henter dataene selv. Vanligvis regner
+# timesjobben på serveren dem ut med voacapl-pakken i _jobb/voacap/ (se deploy.yml). Mangler den,
+# starter timesjobben (backend/radiovaer/serverjobb.py) denne med solflekktallet, og tabellene
+# regnes ut her og lastes opp. Kan også startes for hånd fra Actions-fanen.
 on:
   workflow_dispatch:
     inputs:
@@ -11,11 +10,6 @@ on:
         description: "Solflekktall (rundet til 5). Tomt: regnes ut fra solfluksen hos NOAA nå."
         required: false
         default: ""
-  push:
-    branches: [main]
-    paths:
-      - backend/radiovaer/voacap.py
-      - scripts/build-voacapl.sh
 
 concurrency:
   group: voacap
@@ -23,7 +17,6 @@ concurrency:
 
 jobs:
   voacap:
-    if: vars.DATA_ON_SERVER == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     env:
       HOST: ${{ secrets.DEPLOY_HOST || vars.DEPLOY_HOST }}

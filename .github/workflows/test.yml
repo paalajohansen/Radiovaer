@@ -17,7 +17,13 @@ jobs:
       - run: |
           uv venv -p 3.8 .venv38
           uv pip install -p .venv38/bin/python httpx pytest
-      - run: .venv38/bin/python -m pytest -q --ignore=tests/test_swpc_api.py --deselect tests/test_events.py::test_static_build_includes_events
+      # Den statiske voacapl-pakken serveren bruker (scripts/package-voacapl.sh), testet med en ekte rad.
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq gfortran autoconf automake > /dev/null
+          ../scripts/package-voacapl.sh "$RUNNER_TEMP/voacapl-pakke"
+      - run: .venv38/bin/python -m pytest -q -rs --ignore=tests/test_swpc_api.py --deselect tests/test_events.py::test_static_build_includes_events
+        env:
+          VOACAP_PKG: ${{ runner.temp }}/voacapl-pakke
 
   pytest:
     runs-on: ubuntu-latest

@@ -1,8 +1,8 @@
 name: deploy
 # Publiserer den statiske siden til egen server, når main endres og hver time
 # (for ferske romværdata). Med repo-variabelen DATA_ON_SERVER=true henter serveren dataene selv
-# (timesjobben i server/timesjobb.sh og backend/radiovaer/serverjobb.py), og da legger denne
-# bare ut koden, uten å røre data/ eller lese-API-filene. VOACAP-tabellene lages da av voacap.yml. Krever DEPLOY_HOST, DEPLOY_USER og DEPLOY_DIR, lagt inn
+# (timesjobben i server/timesjobb.sh og backend/radiovaer/serverjobb.py), også VOACAP-tabellene
+# med voacapl-pakken herfra, og da legger denne bare ut koden, uten å røre data/ eller lese-API-filene. Krever DEPLOY_HOST, DEPLOY_USER og DEPLOY_DIR, lagt inn
 # enten som repo-variabler eller som secrets.
 # DEPLOY_METHOD velger opplasting: "ftp" (standard, hemmelighet DEPLOY_PASSWORD)
 # eller "ssh" (hemmelighet DEPLOY_SSH_KEY). Uten DEPLOY_HOST hoppes publiseringen over.
@@ -217,8 +217,24 @@ jobs:
           php -r 'file_put_contents("frontend/api/v1/lib/report_token.php", "<?php\n// Skrevet av publiseringen fra GitHub-secret RADIOVAER_REPORT_TOKEN. Ikke rediger her.\nreturn " . var_export(getenv("REPORT_TOKEN"), true) . ";\n");'
           echo "Nøkkel for ringqso-rapporter skrevet."
 
-      # Timesjobben på serveren: Python-koden og skriptet cron kjører (server/timesjobb.sh).
-      # _jobb/ er stengt for nettlesere med .htaccess, som api/v1/lib/.
+      # voacapl for serveren, som ikke har Fortran: statisk lenket, med ferdig itshfbc-mappe
+      # (scripts/package-voacapl.sh). Bygges bare når byggeskriptene endres, ellers fra cache.
+      - uses: actions/cache@v4
+        if: steps.config.outputs.enabled == 'true'
+        id: vpkg
+        with:
+          path: voacapl-pakke
+          key: voacapl-static-${{ runner.os }}-${{ hashFiles('scripts/build-voacapl.sh', 'scripts/package-voacapl.sh') }}
+
+      - name: Bygg voacapl for serveren
+        if: steps.config.outputs.enabled == 'true' && steps.vpkg.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq gfortran autoconf automake > /dev/null
+          scripts/package-voacapl.sh "$GITHUB_WORKSPACE/voacapl-pakke"
+
+      # Timesjobben på serveren: Python-koden, skriptet cron kjører (server/timesjobb.sh) og
+      # voacapl-pakken i _jobb/voacap/. _jobb/ er stengt for nettlesere med .htaccess, som api/v1/lib/.
       - name: Legg timesjobben for serveren i _jobb/
         if: steps.config.outputs.enabled == 'true'
         run: |
@@ -227,6 +243,8 @@ jobs:
           find frontend/_jobb -name __pycache__ -prune -exec rm -rf {} +
           cp server/timesjobb.sh frontend/_jobb/
           echo "Require all denied" > frontend/_jobb/.htaccess
+          if [ -x voacapl-pakke/voacapl ]; then cp -a voacapl-pakke frontend/_jobb/voacap
+          else echo "Ingen voacapl-pakke denne gangen; serveren beholder den forrige."; fi
 
       - name: Last opp med FTP
         if: steps.config.outputs.enabled == 'true' && env.METHOD == 'ftp'
@@ -242,6 +260,7 @@ jobs:
           if [ "${{ steps.data.outcome }}" != "success" ]; then EXCLUDE="--exclude ^data/"
           elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXCLUDE="$EXCLUDE --exclude ^data/voacap/"; fi
           if [ ! -f frontend/data/validation.json ]; then EXCLUDE="$EXCLUDE --exclude ^data/validation.json$"; fi
+          if [ ! -d frontend/_jobb/voacap ]; then EXCLUDE="$EXCLUDE --exclude ^_jobb/voacap/"; fi
           # Uten nytt lese-API beholder serveren de forrige API-filene (men ikke filer som ligger i repoet).
           if [ "${{ steps.api.outcome }}" != "success" ]; then EXCLUDE="$EXCLUDE --exclude ^api/v1/forecast/ --exclude ^api/v1/places/ --exclude ^api/v1/index.json$ --exclude ^api/v1/spaceweather.json$"; fi
           lftp -c "
@@ -273,6 +292,7 @@ jobs:
           if [ "${{ steps.data.outcome }}" != "success" ]; then EXTRA="--exclude data/"
           elif [ "${{ steps.vready.outputs.ok }}" != "true" ]; then EXTRA="$EXTRA --exclude data/voacap/"; fi
           if [ ! -f frontend/data/validation.json ]; then EXTRA="$EXTRA --exclude data/validation.json"; fi
+          if [ ! -d frontend/_jobb/voacap ]; then EXTRA="$EXTRA --exclude /_jobb/voacap/"; fi
           if [ "${{ steps.api.outcome }}" != "success" ]; then EXTRA="$EXTRA --exclude /api/v1/forecast/ --exclude /api/v1/places/ --exclude /api/v1/index.json --exclude /api/v1/spaceweather.json"; fi
           $SSH "$LOGIN@$HOST" "mkdir -p \"$DIR\""
           rsync -rltz --delete $EXTRA -e "$SSH" frontend/ "$LOGIN@$HOST:$DIR/"
