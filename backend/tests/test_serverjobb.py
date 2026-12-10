@@ -182,3 +182,16 @@ def test_real_static_voacapl_row(tmp_path):
     sh.copytree(pkg / "itshfbc", itshfbc)
     row = voacap.compute_row(itshfbc, 60, 2026, 12, 90, str(pkg / "voacapl"))
     assert len(row["points"]) == len(voacap.LONS) and row["points"][0]["paths"]
+
+
+def test_error_message_shows_cause():
+    import subprocess
+    try:
+        subprocess.run(["sh", "-c", "echo feil fra voacapl >&2; exit 3"], check=True, capture_output=True)
+    except subprocess.CalledProcessError as e:
+        msg = serverjobb._err(e)
+    assert "CalledProcessError" in msg and "feil fra voacapl" in msg and "subprocess.py" in msg
+    try:
+        raise MemoryError()
+    except MemoryError as e:
+        assert serverjobb._err(e).startswith("MemoryError: ")

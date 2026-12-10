@@ -34,6 +34,7 @@ import os
 import shutil
 import sys
 import time
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -44,10 +45,25 @@ KEEP_IF_MISSING = {"validation.json"}
 # Mappene som skrives av andre (serverens kalibrering og VOACAP fra GitHub); lest, aldri skrevet her.
 SHARED_DIRS = ["voacap", "calib"]
 VOACAP_DISPATCH_EVERY_S = 6 * 3600
+VOACAP_WORKERS = 4
 
 
 def _log(msg: str) -> None:
     print(f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC {msg}", flush=True)
+
+
+def _err(e: BaseException) -> str:
+    """Feilen med type, hvor den oppstod og (for programmer som feilet) slutten av utskriften."""
+    msg = f"{type(e).__name__}: {e}"
+    for name in ("stderr", "stdout"):
+        out = getattr(e, name, None)
+        if out:
+            text = out.decode("latin-1", "replace") if isinstance(out, bytes) else str(out)
+            msg += f" | {name}: {text.strip()[-500:]}"
+    tb = traceback.extract_tb(e.__traceback__)
+    if tb:
+        msg += f" (i {Path(tb[-1].filename).name}:{tb[-1].lineno})"
+    return msg
 
 
 def prepare_work(work: Path, data: Path) -> None:
@@ -109,7 +125,8 @@ def build_voacap(pkg: Path, data: Path, work_root: Path, ssn: int, now: datetime
         if d.exists():
             shutil.rmtree(d)
     t = time.time()
-    meta = voacap.build(itshfbc, new, ssn, now, str(binary.resolve()), workers)
+    # Høyst 4 samtidige kjøringer: hver bruker noen titalls MB, og serveren har minnetak.
+    meta = voacap.build(itshfbc, new, ssn, now, str(binary.resolve()), min(workers, VOACAP_WORKERS))
     meta["code"] = voacap_code()
     (new / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     cur = data / "voacap"
@@ -169,7 +186,7 @@ def run(site: Path, work_root: Path) -> int:
         _log(f"WSPR-sjekk {out['last']['hour']}: {a.get('groups', 0)} grupper, treff {a.get('hit')}; "
              f"{out['total']['hours']} timer totalt, treff {tot.get('hit')}")
     except Exception as e:  # noqa: BLE001 - forrige validation.json beholdes
-        _log(f"WSPR-sjekken feilet: {e}")
+        _log(f"WSPR-sjekken feilet: {_err(e)}")
 
     done = publish(work, data)
     _log(f"Datafiler lagt ut: {', '.join(done)} ({t1 - t0:.0f} s henting)")
@@ -189,14 +206,14 @@ def run(site: Path, work_root: Path) -> int:
             else:
                 _log(dispatch_voacap(ssn, work_root / "voacap-dispatch", time.time()))
     except Exception as e:  # noqa: BLE001 - forrige tabeller beholdes, prøver igjen neste time
-        _log(f"VOACAP feilet: {e}")
+        _log(f"VOACAP feilet: {_err(e)}")
 
     t2 = time.time()
     try:
         n = api_build.build(data, api, jobs=jobs)
         _log(f"Lese-API: {n} prognoser med {jobs} prosesser på {time.time() - t2:.0f} s")
     except Exception as e:  # noqa: BLE001 - forrige API-filer beholdes
-        _log(f"Lese-API-et feilet: {e}")
+        _log(f"Lese-API-et feilet: {_err(e)}")
 
     _log(f"Ferdig på {time.time() - t0:.0f} s")
     return 0
