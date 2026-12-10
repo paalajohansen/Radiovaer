@@ -11,5 +11,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 SITE=$(dirname "$HERE")
 export SITE_URL="${SITE_URL:-https://johansenutvikling.no/radiovaer}"
 export PYTHONPATH="$HERE" PYTHONDONTWRITEBYTECODE=1
+# Serveren har et minnetak per bruker; glibc gir ellers hver tråd sitt eget minneområde (64 MB).
+export MALLOC_ARENA_MAX=2
 cd "$HERE" || exit 1
 exec flock -n "${TMPDIR:-/tmp}/radiovaer-timesjobb-$(id -u).lock" nice -n 10 python3 -m radiovaer.serverjobb "$SITE"

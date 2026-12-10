@@ -25,6 +25,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterable
 
 from . import model
 from .model import destination  # noqa: F401 - brukes også av testene
@@ -97,7 +98,7 @@ def _field(line: str, k: int) -> float:
         return 0.0
 
 
-def parse_output(text: str) -> list[dict]:
+def parse_output(text: str | Iterable[str]) -> list[dict]:
     """Leser METHOD 30-utdata til én oppføring per krets.
 
     Hver oppføring har `muf` (24 verdier) og `snr` (24 lister med median SNR i
@@ -105,7 +106,9 @@ def parse_output(text: str) -> list[dict]:
     """
     hours: list[tuple[int, float, list[float]]] = []
     pending = None
-    for line in text.splitlines():
+    # Utskriften er stor (rundt 90 MB per breddegrad), så den leses linje for linje fra fila
+    # når den kommer derfra; bare FREQ- og SNR-linjene tas vare på.
+    for line in (text.splitlines() if isinstance(text, str) else text):
         label = line[66:].strip()
         if label == "FREQ":
             pending = (int(round(float(line[:6]))) % 24, _field(line, 0))
@@ -125,13 +128,16 @@ def parse_output(text: str) -> list[dict]:
     return out
 
 
-def run_deck(itshfbc: Path, text: str, voacapl: str = "voacapl") -> str:
+def run_deck(itshfbc: Path, text: str, voacapl: str = "voacapl") -> list[dict]:
+    """Kjører én deck og gir kretsene (som parse_output). Utskriften leses linje for linje,
+    så minnebruken holder seg lav også med mange kjøringer samtidig (webserveren har minnetak)."""
     # voacapl skriver mellomfiler i kjøremappa, så parallelle kjøringer får hver sin.
     with tempfile.TemporaryDirectory(dir=itshfbc) as run_dir:
         Path(run_dir, "in.dat").write_text(text, encoding="latin-1")
         subprocess.run([voacapl, "--run-dir=" + run_dir, str(itshfbc), "in.dat", "out.txt"],
-                       check=True, capture_output=True, timeout=600)
-        return Path(run_dir, "out.txt").read_text(encoding="latin-1")
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=600)
+        with open(Path(run_dir, "out.txt"), encoding="latin-1") as f:
+            return parse_output(f)
 
 
 def aggregate(results: list[dict]) -> dict:
@@ -181,7 +187,7 @@ def compute_row(itshfbc: Path, lat: float, year: int, month: int, ssn: float, vo
             for km, azs in TARGET_SETS:
                 for az in azs:
                     add(lon, az, km)
-    results = parse_output(run_deck(itshfbc, deck(year, month, ssn, circuits), voacapl))
+    results = run_deck(itshfbc, deck(year, month, ssn, circuits), voacapl)
     if len(results) != len(circuits):
         raise ValueError(f"Fikk {len(results)} kretser fra VOACAP, ventet {len(circuits)}")
     points = []

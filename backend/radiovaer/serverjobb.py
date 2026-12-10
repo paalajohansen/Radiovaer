@@ -45,6 +45,7 @@ KEEP_IF_MISSING = {"validation.json"}
 # Mappene som skrives av andre (serverens kalibrering og VOACAP fra GitHub); lest, aldri skrevet her.
 SHARED_DIRS = ["voacap", "calib"]
 VOACAP_DISPATCH_EVERY_S = 6 * 3600
+VOACAP_WORKERS = 4
 
 
 def _log(msg: str) -> None:
@@ -124,7 +125,8 @@ def build_voacap(pkg: Path, data: Path, work_root: Path, ssn: int, now: datetime
         if d.exists():
             shutil.rmtree(d)
     t = time.time()
-    meta = voacap.build(itshfbc, new, ssn, now, str(binary.resolve()), workers)
+    # Høyst 4 samtidige kjøringer: hver bruker noen titalls MB, og serveren har minnetak.
+    meta = voacap.build(itshfbc, new, ssn, now, str(binary.resolve()), min(workers, VOACAP_WORKERS))
     meta["code"] = voacap_code()
     (new / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     cur = data / "voacap"
