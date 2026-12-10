@@ -480,7 +480,7 @@ curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>angle.php?l
 
   <section id="rapporter">
     <h2>Rapporter fra ringene</h2>
-    <p><code>reports.php</code> gir QSO-rapportene deltakerne i ringene på <a href="https://ringqso.no/">ringqso.no</a> har gitt hverandre, nyeste først, og hva modellen ventet for hver av dem. Det er det samme som vises på <a href="ringen.html">siste fra ringen</a>. Svaret har aldri lokatorer, kallesignaler eller id-er, og avstanden er rundet til 10 km.</p>
+    <p><code>reports.php</code> gir QSO-rapportene deltakerne i ringene på <a href="https://ringqso.no/">ringqso.no</a> har gitt hverandre, nyeste først, og hva modellen ventet for hver av dem. Det er det samme som vises på <a href="ringen.html">siste fra RingQSO.no</a>. Svaret har aldri lokatorer, kallesignaler eller id-er, og avstanden er rundet til 10 km.</p>
     <pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>reports.php?hours=6&amp;band=80m" \
   | jq '.reports[] | {time, band, km, report, rating, expected: .expected.rating, diff}'</code></pre>
     <div class="scroll"><table>

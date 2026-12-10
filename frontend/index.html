@@ -54,6 +54,7 @@ h1, h2 { font-family: var(--f-display); font-weight: 600; letter-spacing: 0.01em
 h1 { font-size: 2.4rem; line-height: 1; }
 h2 { font-size: 1.45rem; }
 .top { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end; justify-content: space-between; }
+.brand .ringlink { display: block; width: fit-content; margin-top: 4px; font-size: 0.9rem; font-weight: 500; color: var(--accent); }
 .brand small { display: block; color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
 .finder { flex: 1 1 340px; max-width: 520px; display: grid; gap: 8px; }
 form.search { display: flex; gap: 8px; }
@@ -168,6 +169,8 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
     <div class="brand">
       <h1>Radiovær</h1>
       <small>HF-utbredelse per amatørbånd, halvtime for halvtime</small>
+      <a class="ringlink" href="ringen.html">Siste rapporter fra RingQSO.no</a>
+      <a class="ringlink" href="treffsikkerhet.html">Treffsikkerhet over tid</a>
     </div>
     <div class="finder">
     <form class="search" id="search" autocomplete="off">
@@ -323,8 +326,6 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
   </section>
 
   <footer class="notes">
-    <p><a href="treffsikkerhet.html">Treffsikkerhet over tid</a>: hvor godt prognosen treffer faktiske spotter, og hvordan modellen kalibreres etter dem.</p>
-    <p><a href="ringen.html">Siste fra ringen</a>: rapportene deltakerne i ringene på ringqso.no gir hverandre, mot det prognosen ventet.</p>
     <p><a href="api.html">Lese-API</a>: hent prognosen, båndratingene og romværet som JSON til egne skript og nettsider. Forklaring og eksempler med curl og JavaScript.</p>
   </footer>
 </div>
