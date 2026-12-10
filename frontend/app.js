@@ -953,17 +953,6 @@
 
   // ---------- Din stasjon ----------
   // Lagres bare i nettleseren. Tomme felt betyr standardverdien (100 W, 2 dBi, blandede krav).
-  var MODE_TEXT = {
-    ft8: "FT8: svakt fra −21 dB, godt fra −11 dB og meget godt fra −1 dB (SNR i 2500 Hz, slik WSJT-X viser den).",
-    cw: "CW: svakt der signalet så vidt kan leses, godt og meget godt 10 og 20 dB over det.",
-    ssb: "SSB: svakt der tale så vidt er forståelig (rundt 3 dB i 2400 Hz), godt fra 11 dB og meget godt fra 19 dB."
-  };
-  var NOISE_TEXT = {
-    city: "By: rundt 4 dB mer støy enn i boligstrøk, så du hører svakere stasjoner dårligere.",
-    residential: "",
-    rural: "Landlig: rundt 5 dB mindre støy enn i boligstrøk. Du hører bedre, men motstasjonen hører deg ikke bedre, så det hjelper mest med mer enn 100 W.",
-    quiet: "Stille landlig: opptil 15 dB mindre støy, men om natta, særlig om sommeren på 160 og 80 m, tar tordenværstøyen over. Du hører bedre, men motstasjonen hører deg ikke bedre, så det hjelper mest med mer enn 100 W."
-  };
   function stationProfile() {
     var s = state.station;
     try { return s ? M.stationProfile(s.mode || null, s.power, s.gain, s.noise || null) : null; } catch (e) { return null; }
@@ -973,19 +962,8 @@
     if (!s) return "";
     return (s.mode ? "&mode=" + s.mode : "") + (s.power != null ? "&power=" + s.power : "") + (s.gain != null ? "&gain=" + s.gain : "") + (s.noise ? "&noise=" + s.noise : "");
   }
-  function signed(x) { return (x > 0 ? "+" : x < 0 ? "−" : "±") + Math.abs(x).toFixed(Math.abs(x) % 1 ? 1 : 0); }
   function renderStation() {
-    var sp = stationProfile(), el = $("stInfo");
-    $("stReset").hidden = !sp;
-    if (!sp) {
-      el.textContent = "Standardstasjon: 100 W og dipol (2 dBi), med grenser som blander CW/FT8 (svakt) og SSB (meget godt). Velg modus, effekt, antenne og støy der du bor for å få prognosen for din stasjon.";
-      return;
-    }
-    var txt = "Sending " + signed(sp.tx) + " dB og mottak " + signed(sp.rx) + " dB mot 100 W og dipol. Prognosen regner med den svakeste retningen (" + signed(sp.db) + " dB).";
-    if (sp.power > 100) txt += " Mer enn 100 W hjelper motstasjonen å høre deg, men du hører ikke dem bedre.";
-    if (sp.mode) txt += " " + MODE_TEXT[sp.mode];
-    if (sp.noise) txt += " " + NOISE_TEXT[sp.noise];
-    el.innerHTML = esc(txt) + ' <a href="modell.html#stasjon">Slik regnes det</a>.';
+    $("stReset").hidden = !stationProfile();
   }
   function setStation(s) {
     if (s && !s.mode && s.power == null && s.gain == null && !s.noise) s = null;

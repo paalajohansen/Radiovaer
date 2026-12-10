@@ -86,6 +86,7 @@ button { padding: 10px 16px; border-radius: 8px; border: 1px solid var(--ink); b
 .target .tclear { background: transparent; color: var(--ink); border: 1px solid var(--line); font-weight: 400; }
 .target .tinfo { flex-basis: 100%; margin: 0; }
 .station { border-top: 1px solid var(--line); padding-top: 10px; }
+.tpanel { border-top: 1px solid var(--line); padding-top: 10px; }
 .station .st-title { flex-basis: 100%; margin: 0; font-family: var(--f-display); font-size: 1.2rem; font-weight: 600; }
 .station input { width: 7em; }
 .station [hidden] { display: none; }
@@ -201,17 +202,39 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
 
   <section class="now" id="now" aria-label="Akkurat nå"></section>
 
-  <form class="target" id="targetForm" autocomplete="off" aria-label="Prognose mot et mål">
-    <label>Prognose mot
-      <select id="targetPreset"><option value="">Velg område …</option></select>
-    </label>
-    <label>eller et sted
-      <input type="text" id="targetQ" placeholder="By, lokator (PM95) eller 35.7, 139.7">
-    </label>
-    <button type="submit">Vis mål</button>
-    <button type="button" class="tclear" id="targetClear" hidden>Fjern mål</button>
-    <p class="src tinfo" id="targetInfo"></p>
-  </form>
+
+  <div class="tabs" role="tablist" id="tabs"></div>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2 id="gridTitle">Neste 48 timer</h2>
+      <div class="legend">
+        <span><i class="sw" style="background:var(--r0)"></i>Stengt</span>
+        <span><i class="sw" style="background:var(--r1)"></i>Svakt</span>
+        <span><i class="sw" style="background:var(--r2)"></i>Godt</span>
+        <span><i class="sw" style="background:var(--r3)"></i>Meget godt</span>
+        <span>Es = sporadisk E mulig</span>
+        <span>Q↑ Q↓ = hevet/senket nå etter QSO-rapporter fra ringqso.no</span>
+        <span><i class="sw" style="background:linear-gradient(var(--gray) 0 4px, var(--r2) 4px)"></i>Gråsone-forsterkning (160–40 m)</span>
+        <span><i class="sw sw-lc"></i>Usikker (under 45 %)</span>
+      </div>
+    </div>
+    <div class="scroll"><table class="grid" id="grid"></table></div>
+    <p class="src">Hold pekeren over en rute for å se hvor sikker prognosen er, for eksempel «Godt (80 %, går: 95 %)»: sjansen for akkurat den ratingen, og for at båndet går i det hele tatt. <a href="modell.html#sikkerhet">Slik regnes det</a></p>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>MUF og LUF</h2>
+      <div class="legend">
+        <span><i class="sw" style="background:var(--accent)"></i>MUF (høyeste brukbare)</span>
+        <span><i class="sw" style="background:var(--luf)"></i>LUF (laveste brukbare)</span>
+        <span><i class="sw" style="background:var(--night);border:1px solid var(--line)"></i>Natt</span>
+      </div>
+    </div>
+    <div class="scroll chart" id="chart"></div>
+  </section>
+
   <form class="target station" id="stationForm" autocomplete="off" aria-label="Din stasjon">
     <p class="st-title">Din stasjon</p>
     <label>Modus
@@ -249,40 +272,18 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
       </select>
     </label>
     <button type="button" class="tclear" id="stReset" hidden>Tilbake til standard</button>
-    <p class="src tinfo" id="stInfo"></p>
   </form>
-
-  <div class="tabs" role="tablist" id="tabs"></div>
-
-  <section class="panel">
-    <div class="panel-head">
-      <h2 id="gridTitle">Neste 48 timer</h2>
-      <div class="legend">
-        <span><i class="sw" style="background:var(--r0)"></i>Stengt</span>
-        <span><i class="sw" style="background:var(--r1)"></i>Svakt</span>
-        <span><i class="sw" style="background:var(--r2)"></i>Godt</span>
-        <span><i class="sw" style="background:var(--r3)"></i>Meget godt</span>
-        <span>Es = sporadisk E mulig</span>
-        <span>Q↑ Q↓ = hevet/senket nå etter QSO-rapporter fra ringqso.no</span>
-        <span><i class="sw" style="background:linear-gradient(var(--gray) 0 4px, var(--r2) 4px)"></i>Gråsone-forsterkning (160–40 m)</span>
-        <span><i class="sw sw-lc"></i>Usikker (under 45 %)</span>
-      </div>
-    </div>
-    <div class="scroll"><table class="grid" id="grid"></table></div>
-    <p class="src">Hold pekeren over en rute for å se hvor sikker prognosen er, for eksempel «Godt (80 %, går: 95 %)»: sjansen for akkurat den ratingen, og for at båndet går i det hele tatt. <a href="modell.html#sikkerhet">Slik regnes det</a></p>
-  </section>
-
-  <section class="panel">
-    <div class="panel-head">
-      <h2>MUF og LUF</h2>
-      <div class="legend">
-        <span><i class="sw" style="background:var(--accent)"></i>MUF (høyeste brukbare)</span>
-        <span><i class="sw" style="background:var(--luf)"></i>LUF (laveste brukbare)</span>
-        <span><i class="sw" style="background:var(--night);border:1px solid var(--line)"></i>Natt</span>
-      </div>
-    </div>
-    <div class="scroll chart" id="chart"></div>
-  </section>
+  <form class="target tpanel" id="targetForm" autocomplete="off" aria-label="Prognose mot et mål">
+    <label>Prognose mot
+      <select id="targetPreset"><option value="">Velg område …</option></select>
+    </label>
+    <label>eller et sted
+      <input type="text" id="targetQ" placeholder="By, lokator (PM95) eller 35.7, 139.7">
+    </label>
+    <button type="submit">Vis mål</button>
+    <button type="button" class="tclear" id="targetClear" hidden>Fjern mål</button>
+    <p class="src tinfo" id="targetInfo"></p>
+  </form>
 
   <section class="panel rawpanel">
     <div class="panel-head"><h2>Ionosfærelagene</h2><span class="meta">høyde over bakken og tilstand nå</span></div>
