@@ -26,6 +26,7 @@
   --r2: #4fa9a0;
   --r3: #136f72;
   --hatch: rgba(120, 130, 135, 0.45);
+  --hatch-legend: rgba(70, 78, 82, 0.75);
   --r-text: #ffffff;
   --focus: #c2571a;
   --f-display: "Barlow Condensed", "Arial Narrow", sans-serif;
@@ -93,6 +94,8 @@ button { padding: 10px 16px; border-radius: 8px; border: 1px solid var(--ink); b
 .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.8rem; color: var(--muted); }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .sw { width: 14px; height: 14px; border-radius: 3px; display: inline-block; }
+/* Legende for usikker: bredere rute og tydeligere striper, ellers ser skraveringen ut som en ensfarget grønn boks i så liten størrelse. */
+.sw-lc { width: 26px; background-color: var(--r2); background-image: repeating-linear-gradient(135deg, var(--hatch-legend) 0 2px, transparent 2px 5px); }
 .scroll { overflow-x: auto; }
 table.grid { border-collapse: separate; border-spacing: 1px 2px; font-family: var(--f-mono); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 table.grid th { font-weight: 500; color: var(--muted); }
@@ -262,7 +265,7 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
         <span>Es = sporadisk E mulig</span>
         <span>Q↑ Q↓ = hevet/senket nå etter QSO-rapporter fra ringqso.no</span>
         <span><i class="sw" style="background:linear-gradient(var(--gray) 0 4px, var(--r2) 4px)"></i>Gråsone-forsterkning (160–40 m)</span>
-        <span><i class="sw" style="background:var(--r2) repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 5px)"></i>Usikker (under 45 %)</span>
+        <span><i class="sw sw-lc"></i>Usikker (under 45 %)</span>
       </div>
     </div>
     <div class="scroll"><table class="grid" id="grid"></table></div>
