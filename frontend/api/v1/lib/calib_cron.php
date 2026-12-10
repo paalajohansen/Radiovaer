@@ -41,8 +41,11 @@ try {
             . (is_file("$dataDir/indices.json") ? '' : ' (FANT IKKE indices.json)') . "\n";
         exit(0);
     }
-    echo "$stamp: " . Radiovaer\calib_run($db, $dataDir, time(), null, in_array('--force', $args, true)) . "\n";
+    $msg = Radiovaer\calib_run($db, $dataDir, time(), null, in_array('--force', $args, true));
+    Radiovaer\calib_status_write($dataDir, time(), true, $msg, 'cron');
+    echo "$stamp: $msg\n";
 } catch (Throwable $e) {
     fwrite(STDERR, "$stamp: feil: " . $e->getMessage() . "\n");
+    if (is_dir("$dataDir/calib")) Radiovaer\calib_status_write($dataDir, time(), false, Radiovaer\calib_public_error($e), 'cron');
     exit(1);
 }

@@ -79,6 +79,7 @@ button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); ba
         <tr><td><code>../../data/calib/calibration.json</code></td><td>Kalibreringen modellen bruker: SNR-korreksjon i dB per avstand, bånd, lokal soltid, breddegradssone og Kp. Se <a href="#kalibrering">under</a>.</td></tr>
         <tr><td><code>../../data/calib/stations.json</code></td><td>Hver stasjons lærte nivå i PSKReporter og RBN, som sender og mottaker. Brukes til å normalisere SNR fra disse kildene. Se <a href="#stasjoner">under</a>.</td></tr>
         <tr><td><code>../../data/calib/accuracy.json</code></td><td>Treffsikkerheten per døgn (siste 60) og per bånd (siste 14 døgn), med og uten kalibreringen. Det samme som vises på <a href="treffsikkerhet.html">treffsikkerhetssiden</a>.</td></tr>
+        <tr><td><code>health.php</code></td><td>Driftsstatus for serveren: når timesjobben sist gikk, hvordan hvert steg gikk, hvilke datakilder som svarte, alderen på dataene, VOACAP-tabellene, kalibreringen og rapportene fra ringqso. Se <a href="#helse">under</a>.</td></tr>
         <tr><td><code>spaceweather.json</code></td><td>Romværet prognosen bygger på: solfluks (SFI), solflekktall, Kp nå og Kp-prognosen fra NOAA, røntgen- og protonfluks fra GOES, solvinden ved L1 (<code>solar_wind</code>, se <a href="#solvind">stormvarsel</a>) og nordlysvarselet OVATION (varseltid og høyeste sannsynlighet i nord og sør).</td></tr>
       </tbody>
     </table></div>
@@ -226,6 +227,24 @@ gridUrl(59.91, 10.75);  // "forecast/60_10.json"</code></pre>
       </tbody>
     </table></div>
 <pre><code>curl "https://lb7pj.no/radiovaer/api/v1/history.php?type=obs&amp;from=2026-12-07&amp;to=2026-12-08&amp;band=40m&amp;loc=JO&amp;format=csv"</code></pre>
+  </section>
+
+  <section id="helse">
+    <h2>Driftsstatus</h2>
+    <p><code>health.php</code> sier om dataene er ferske og om noe feilet. Det samme vises øverst på <a href="treffsikkerhet.html#drift">treffsikkerhetssiden</a>. Svaret har ingen nøkler, stier eller kallesignaler.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Felt</th><th>Innhold</th></tr></thead>
+      <tbody>
+        <tr><td><code>status</code></td><td>Det verste av sjekkene: <code>ok</code>, <code>warning</code> (noe feilet, men siden virker med litt eldre eller mindre data) eller <code>error</code> (dataene blir ikke oppdatert).</td></tr>
+        <tr><td><code>summary</code></td><td>Kort tekst: «Alt virker.», eller de første sjekkene som ikke er i orden.</td></tr>
+        <tr><td><code>checks</code></td><td>Liste med <code>id</code>, <code>name</code>, <code>status</code>, <code>message</code> og <code>updated_at</code> (UTC). Id-ene: <code>job</code> (timesjobben: kjører nå, sist ferdig, eller ikke kjørt på over 2,5 timer), <code>step.fetch</code>, <code>step.validate</code>, <code>step.publish</code>, <code>step.voacap</code> og <code>step.api_build</code> (stegene i siste kjøring), <code>sources</code> (NOAA, ionosonder, WSPR, RBN/DX-cluster, OVATION og TEC), <code>fresh.data</code> og <code>fresh.api</code> (alderen på <code>indices.json</code> og lese-API-et: advarsel etter 90 minutter, feil etter 3 timer), <code>voacap</code> (måneden og solflekktallet tabellene er regnet for), <code>calib</code> (siste kalibreringskjøring og alderen på kalibreringen) og <code>ringqso</code> (rapporter og avviste kall siste døgn).</td></tr>
+        <tr><td><code>job</code></td><td>Siste kjøring av timesjobben: <code>state</code> (<code>running</code>, <code>ok</code>, <code>warning</code> eller <code>failed</code>), <code>started_at</code>, <code>finished_at</code>, <code>seconds</code>, <code>steps</code> (per steg <code>ok</code>, <code>at</code>, <code>seconds</code> og <code>message</code>; <code>ok</code> er <code>null</code> når VOACAP venter på GitHub), <code>sources</code>, <code>last_ok</code> (sist hvert steg gikk bra) og <code>history</code> (de siste 48 kjøringene med <code>state</code>, der <code>aborted</code> er en kjøring som aldri ble ferdig, og <code>failed</code>: stegene som feilet).</td></tr>
+        <tr><td><code>calib</code></td><td><code>last_run</code> (<code>time</code>, <code>ok</code>, <code>via</code>: <code>cron</code> eller <code>forecast</code>, <code>message</code>, <code>last_ok</code>), <code>generated_at</code> og <code>groups</code> for kalibreringen som gjelder.</td></tr>
+        <tr><td><code>voacap</code></td><td><code>generated_at</code>, <code>year</code>, <code>month</code> og <code>ssn</code> for VOACAP-tabellene.</td></tr>
+        <tr><td><code>ringqso</code></td><td><code>db_ok</code>, <code>reports_24h</code>, <code>accepted_24h</code>, <code>failed_24h</code> (kall avvist med 4xx/5xx) og <code>last_received</code>. Mer i <code>report.php?status</code>.</td></tr>
+      </tbody>
+    </table></div>
+<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>health.php" | jq '.status, .summary'</code></pre>
   </section>
 
   <section>

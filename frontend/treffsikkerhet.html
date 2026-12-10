@@ -57,6 +57,18 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
 .seg button { font: inherit; font-size: 0.85rem; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
 .seg button[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.hs { --ok: #2e8b57; --warning: #d4a017; --error: #c8372d; }
+@media (prefers-color-scheme: dark) { .hs { --ok: #4cbb7f; --warning: #e7b93a; --error: #ef6a5e; } }
+.hs .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; background: var(--muted); }
+.hs .dot.ok { background: var(--ok); } .hs .dot.warning { background: var(--warning); } .hs .dot.error { background: var(--error); }
+.hs-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.hs-head b { font-weight: 600; }
+.hs-runs { display: flex; gap: 2px; align-items: flex-end; flex-wrap: wrap; }
+.hs-runs span { width: 9px; height: 16px; border-radius: 2px; background: var(--grid); }
+.hs-runs span.ok { background: var(--ok); } .hs-runs span.warning { background: var(--warning); }
+.hs-runs span.failed, .hs-runs span.aborted { background: var(--error); }
+.hs table td { white-space: normal; text-align: left; vertical-align: top; }
+.hs table td.t { white-space: nowrap; color: var(--muted); text-align: right; }
 </style>
 </head>
 <body>
@@ -66,6 +78,14 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
     <h1>Treffsikkerhet over tid</h1>
   </header>
   <p class="lead">Hver time sammenlignes prognosen for timen før med faktiske spotter fra WSPR, PSK Reporter og Reverse Beacon Network, og hvert døgn justeres modellen etter de systematiske avvikene. Her ser du hvor godt modellen treffer, med og uten den justeringen.</p>
+
+  <section class="panel hs" id="drift">
+    <h2>Driftsstatus</h2>
+    <div class="hs-head" id="hsHead"><span class="muted">Sjekker serveren …</span></div>
+    <div id="hsRuns"></div>
+    <details id="hsDetails"><summary>Alle sjekker</summary><div class="scroll" id="hsTable"></div></details>
+    <p class="muted">Timesjobben på serveren går sju over hver hel time: den henter romvær og spotter, sjekker forrige time mot WSPR, regner VOACAP-tabellene på nytt når solflekktallet eller måneden endrer seg, og bygger lese-API-et. Kalibreringen mot spotter over tid kjøres for seg, også hver time. Det samme som JSON: <code>api/v1/health.php</code>.</p>
+  </section>
 
   <div id="status" class="muted">Henter …</div>
   <div class="tiles" id="tiles"></div>
@@ -402,6 +422,38 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
     });
     renderReliability(rel, kind);
   }
+
+  // Driftsstatus fra api/v1/health.php.
+  var HS_WORD = { ok: "Alt virker", warning: "Noe feilet", error: "Feil" };
+  var RUN_WORD = { ok: "i orden", warning: "med feil i et steg", failed: "feilet", aborted: "ble avbrutt" };
+  function localTime(iso) {
+    if (!iso) return "";
+    return new Intl.DateTimeFormat("nb-NO", { weekday: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+  }
+  function renderHealth(h) {
+    $("hsHead").innerHTML = '<span class="dot ' + esc(h.status) + '"></span><b>' + esc(HS_WORD[h.status] || h.status) + "</b>"
+      + (h.status === "ok" ? "" : '<span>' + esc(h.summary) + "</span>")
+      + '<span class="muted">· sjekket ' + esc(localTime(h.time)) + "</span>";
+    var hist = (h.job && h.job.history) || [];
+    if (hist.length) {
+      $("hsRuns").innerHTML = '<div class="hs-runs" aria-label="De siste kjøringene">' + hist.map(function (r) {
+        var t = localTime(r.started_at) + ": " + (RUN_WORD[r.state] || r.state)
+          + (r.seconds != null ? " (" + Math.round(r.seconds) + " s)" : "") + (r.failed && r.failed.length ? ", feilet: " + r.failed.join(", ") : "");
+        return '<span class="' + esc(r.state) + '" title="' + esc(t) + '"></span>';
+      }).join("") + '</div><p class="muted">De siste ' + hist.length + " kjøringene av timesjobben, eldst til venstre. Hold over en strek for detaljer.</p>";
+    }
+    $("hsTable").innerHTML = "<table><tbody>" + h.checks.map(function (c) {
+      return '<tr><td><span class="dot ' + esc(c.status) + '"></span>' + esc(c.name) + "</td><td>" + esc(c.message)
+        + '</td><td class="t">' + esc(localTime(c.updated_at)) + "</td></tr>";
+    }).join("") + "</tbody></table>";
+    if (h.status !== "ok") $("hsDetails").open = true;
+  }
+  fetch("api/v1/health.php", { cache: "no-cache" }).then(function (r) {
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r.json();
+  }).then(renderHealth).catch(function (e) {
+    $("hsHead").innerHTML = '<span class="dot error"></span><b>Fikk ikke svar fra helsesjekken</b> <span class="muted">(' + esc(e.message) + ")</span>";
+  });
 
   fetch("data/calib/accuracy.json", { cache: "no-cache" }).then(function (r) {
     if (!r.ok) throw new Error("HTTP " + r.status);

@@ -195,3 +195,65 @@ def test_error_message_shows_cause():
         raise MemoryError()
     except MemoryError as e:
         assert serverjobb._err(e).startswith("MemoryError: ")
+
+
+def test_status_file_records_steps_and_sources(tmp_path, monkeypatch):
+    s = site(tmp_path)
+
+    def sb(argv):
+        print("Fikk ikke hentet RBN/DX-cluster: tidsavbrudd", file=__import__("sys").stderr)
+        return fake_static_build([])(argv)
+
+    monkeypatch.setattr(static_build, "main", sb)
+    monkeypatch.setattr(validate, "run", lambda d, prev: (_ for _ in ()).throw(RuntimeError("wspr.live nede")))
+    monkeypatch.setattr(api_build.build, "__defaults__", (None, [60], [10], 1))
+    monkeypatch.setenv("RADIOVAER_VOACAP", str(tmp_path / "ingen"))
+    monkeypatch.setattr(serverjobb, "dispatch_voacap", lambda *a, **k: "ok")
+    monkeypatch.setattr(serverjobb.Path, "home", classmethod(lambda cls: tmp_path))
+
+    assert serverjobb.run(s, tmp_path / "work") == 0
+    st = json.loads((s / "data" / "status.json").read_text())
+    assert st["state"] == "warning" and st["finished_at"] and st["message"] == "feilet: validate"
+    steps = st["steps"]
+    assert steps["fetch"]["ok"] is True and "spots" in steps["fetch"]["message"]
+    assert steps["validate"]["ok"] is False and "wspr.live nede" in steps["validate"]["message"]
+    assert steps["publish"]["ok"] and steps["voacap"]["ok"] and steps["api_build"]["ok"]
+    assert st["sources"]["wspr"] == {"ok": True, "message": None}
+    assert st["sources"]["spots"]["ok"] is False and "tidsavbrudd" in st["sources"]["spots"]["message"]
+    assert set(st["last_ok"]) == {"fetch", "publish", "voacap", "api_build"}
+    assert st["history"] == [{"started_at": st["started_at"], "seconds": st["seconds"], "state": "warning",
+                              "failed": ["validate"]}]
+    # Ingen sti til hjemmemappa i den offentlige fila.
+    assert str(tmp_path) not in (s / "data" / "status.json").read_text()
+
+    # Neste time går alt bra: last_ok for WSPR-sjekken fylles inn, historikken vokser.
+    monkeypatch.setattr(validate, "run", lambda d, prev: {"last": {"hour": "x", "all": {}}, "total": {"hours": 1, "all": {}}})
+    assert serverjobb.run(s, tmp_path / "work") == 0
+    st2 = json.loads((s / "data" / "status.json").read_text())
+    assert st2["state"] == "ok" and "validate" in st2["last_ok"] and "job" in st2["last_ok"]
+    assert [h["state"] for h in st2["history"]] == ["warning", "ok"]
+
+
+def test_status_when_noaa_down_and_after_crash(tmp_path, monkeypatch):
+    s = site(tmp_path)
+    monkeypatch.setattr(static_build, "main", lambda argv: print("NOAA SWPC svarte ikke: 503", file=__import__("sys").stderr) or 1)
+    assert serverjobb.run(s, tmp_path / "work") == 1
+    st = json.loads((s / "data" / "status.json").read_text())
+    assert st["state"] == "failed" and st["steps"]["fetch"]["ok"] is False and "503" in st["steps"]["fetch"]["message"]
+    assert st["sources"]["noaa"]["ok"] is False and "503" in st["sources"]["noaa"]["message"]
+
+    # Krasj midt i: main skriver "failed" og sender feilen videre til loggen.
+    monkeypatch.setattr(static_build, "main", lambda argv: (_ for _ in ()).throw(MemoryError()))
+    monkeypatch.setenv("RADIOVAER_WORK", str(tmp_path / "work"))
+    with pytest.raises(MemoryError):
+        serverjobb.main(["x", str(s)])
+    st = json.loads((s / "data" / "status.json").read_text())
+    assert st["state"] == "failed" and st["message"].startswith("stoppet: MemoryError")
+    assert [h["state"] for h in st["history"]] == ["failed", "failed"]
+
+    # En kjøring som ble drept (står som running), telles som avbrutt neste gang.
+    st["state"] = "running"
+    (s / "data" / "status.json").write_text(json.dumps(st))
+    serverjobb.Status(s / "data" / "status.json", 0.0)
+    st = json.loads((s / "data" / "status.json").read_text())
+    assert [h["state"] for h in st["history"]][-1] == "aborted" and st["state"] == "running"
