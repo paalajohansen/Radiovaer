@@ -191,8 +191,20 @@ function rqso_derive(array $q, int $now): array
         $sig = $noise ? $noise['dbm'] + $thr : $faRef - 174 + 10 * log10($bw) + $thr + $rxOff;
         $snrDb = null;
     }
-    // dB-Hz: signalet mot støyen i 1 Hz (Fa − 174 dBm/Hz) i boligstrøk, for standardstasjonen.
-    $snrRef = $sig + 174 - $faRef - $rxOff - $txOff;
+    // Naturlig støy (atmosfærisk og galaktisk) på stedet: ingen ekte antenne har mindre støy enn dette.
+    $faNat = 10 * log10(10 ** (atmos_fa($a[0], $a[1], (float)$ts, $mhz) / 10) + 10 ** ((GALACTIC[0] - GALACTIC[1] * log10($mhz)) / 10));
+    $faEff = null;
+    if ($noise) {
+        // Med støygulv: målt SNR (signal − støy, uavhengig av hvor riktig S-meteret er kalibrert) flyttet fra
+        // støyen hos den som lyttet til støyen i boligstrøk. S-metre viser ofte for lite; et støygulv under den
+        // naturlige støyen (S3–S4 på 80 m om kvelden) betyr at S-meteret viser lavt, ikke at det er så stille,
+        // så støyen regnes aldri lavere enn den naturlige.
+        $faEff = max($noise['dbm'] - 10 * log10($bw) + 174 - $rxOff, $faNat);
+        $snrRef = ($sig - $noise['dbm']) + 10 * log10($bw) + $faEff - $faRef - $txOff;
+    } else {
+        // Uten støygulv: S-meterets signal i dBm mot støyen i 1 Hz (Fa − 174 dBm/Hz) i boligstrøk.
+        $snrRef = $sig + 174 - $faRef - $rxOff - $txOff;
+    }
 
     $row = [
         'ts' => $ts, 'received' => $now, 'band' => $band, 'mhz' => round($mhz, 4), 'mode' => $mode, 'bw' => $bw,
@@ -205,7 +217,7 @@ function rqso_derive(array $q, int $now): array
         'noise' => $noise['s'] ?? null, 'noise_dbm' => $noise === null ? null : round($noise['dbm'], 1),
         'heard' => $unheard ? 0 : 1, 'at_noise' => $atNoise ? 1 : 0,
         'snr_db' => $snrDb === null ? null : round($snrDb, 1), 'snr_ref' => round($snrRef, 1), 'bound' => $unheard ? 1 : 0,
-        'fa_ref' => round($faRef, 1),
+        'fa_ref' => round($faRef, 1), 'fa_nat' => round($faNat, 1), 'fa_eff' => $faEff === null ? null : round($faEff, 1),
         'power' => $power, 'gain' => $gain, 'antenna' => $ant, 'to_power' => $toPower, 'to_gain' => $toGain, 'to_antenna' => $toAnt,
     ];
     $ext = $str('id');
