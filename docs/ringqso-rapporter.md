@@ -131,3 +131,17 @@ Tabell `rqso_reports` (samme database som kalibreringen, eget prefiks; lages aut
 rapport). Én rad per rapport med rå felt og det utregnede (`sig_dbm`, `noise_dbm`, `snr_db`, `snr_ref`,
 `bound`, `fa_ref`, `km`, `path`), indeks på `ts`. Rapportene slettes ikke; de kan senere brukes til å
 måle modellen mot (som `calib_obs`), men gjør det ikke ennå.
+
+## Flere avlesninger per QSO og mottatte rapporter
+
+- **Flere avlesninger** (pil opp/ned i ringqso): send hver ny avlesning som en egen rapport med egen `id`
+  (for eksempel `<qso-id>-s-<nr>`) og `time` = når den ble lest av. Ikke gjenbruk id-en, da overskrives den
+  forrige. I øyeblikket brukes bare den nyeste avlesningen per forbindelse (bånd + lytter + hørt stasjon;
+  kallesignal når det er med, ellers lokator), og i kalibreringen blir avlesningene i samme time slått sammen
+  til én (medianen av de hørte). Flere avlesninger teller altså ikke som flere stasjoner.
+- **Mottatte rapporter** (rapporten motstasjonen ga deg): da er det motstasjonen som lyttet, så feltene byttes:
+  `loc`/`call` = motstasjonen, `to_loc`/`to_call` = deg, `report` = rapporten du fikk, `noise` = motstasjonens
+  støygulv hvis det er kjent (ellers utelates det), `antenna`/`gain` = motstasjonens antenne og
+  `to_antenna`/`to_power` = dine.
+- **Eksport av ringen**: den beste rapporten skal ikke sendes på nytt. Den er allerede sendt som en avlesning,
+  og «beste» er ikke en måling fra ett tidspunkt.
