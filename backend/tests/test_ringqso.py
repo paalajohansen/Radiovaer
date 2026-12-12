@@ -265,3 +265,22 @@ def test_rejected_payload_is_shown_masked(site):
     post(site, BASE)
     with sqlite3.connect(site["db"]) as c:
         assert {r[0] for r in c.execute("SELECT body FROM rqso_attempts WHERE code = 201")} == {None}
+
+
+def test_several_readings_of_one_qso_count_once():
+    # ringqso kan sende flere avlesninger av samme QSO (pil opp/ned). I øyeblikket gjelder den nyeste,
+    # og i timesgruppene til kalibreringen blir de én forbindelse (median av de hørte).
+    rows = [
+        {"ts": 100, "band": "80m", "loc": "JO59JW", "to_loc": "JP31AB", "call_rx": "LA1AA", "call_tx": "LA2BB", "mode": "ssb",
+         "lat": 59.9, "lon": 10.8, "to_lat": 61.0, "to_lon": 6.0, "km": 290.0, "path": "nvis", "snr_ref": s, "bound": b}
+        for s, b in [(40.0, 0), (50.0, 0), (60.0, 0), (20.0, 1)]
+    ] + [
+        {"ts": 90, "band": "80m", "loc": "JO59JW", "to_loc": "JO49AA", "call_rx": "LA1AA", "call_tx": "LA3CC", "mode": "ssb",
+         "lat": 59.9, "lon": 10.8, "to_lat": 59.5, "to_lon": 8.0, "km": 160.0, "path": "nvis", "snr_ref": 30.0, "bound": 0},
+    ]
+    rows[1]["ts"] = 130  # den nyeste avlesningen av LA2BB
+    newest, groups = php(f"$rows = json_decode('{json.dumps(rows)}', true);"
+                         " echo json_encode([M\\rqso_newest_per_link($rows), M\\rqso_hour_groups($rows)], JSON_PRESERVE_ZERO_FRACTION);")
+    assert len(newest) == 2
+    assert {r["call_tx"]: r["snr_ref"] for r in newest} == {"LA2BB": 50.0, "LA3CC": 30.0}
+    assert sum(g["n"] for g in groups) == 2 and sum(g["h"] for g in groups) == 2

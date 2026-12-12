@@ -365,13 +365,36 @@ function rqso_recent(int $now): array
     try {
         $db = rqso_db(false);
         if (!$db) return [];
-        $st = $db->prepare('SELECT ts, band, lat, lon, to_lat, to_lon, km, path, snr_ref, bound FROM rqso_reports
+        $st = $db->prepare('SELECT ts, band, loc, to_loc, call_rx, call_tx, lat, lon, to_lat, to_lon, km, path, snr_ref, bound FROM rqso_reports
             WHERE ts >= ? AND ts <= ? AND path IS NOT NULL');
         $st->execute([$now - RQSO_MAX_AGE_S, $now + RQSO_MAX_FUTURE_S]);
-        return $st->fetchAll(\PDO::FETCH_ASSOC);
+        return rqso_newest_per_link($st->fetchAll(\PDO::FETCH_ASSOC));
     } catch (\Throwable $e) {
         return [];
     }
+}
+
+/** Hvem som lyttet og hvem som ble hørt, på hvilket bånd: kallesignal når det finnes, ellers lokator. */
+function rqso_link_key(array $r): string
+{
+    $rx = strtoupper((string)(($r['call_rx'] ?? '') ?: ($r['loc'] ?? '')));
+    $tx = strtoupper((string)(($r['call_tx'] ?? '') ?: ($r['to_loc'] ?? '')));
+    return "{$r['band']}|$rx|$tx";
+}
+
+/**
+ * Bare den nyeste rapporten per forbindelse (bånd, lytter, hørt stasjon). ringqso kan sende flere rapporter
+ * for samme QSO etter hvert som signalet endrer seg (pil opp/ned); i øyeblikket er det den siste som gjelder,
+ * og flere avlesninger av samme forbindelse skal ikke telle som flere stasjoner.
+ */
+function rqso_newest_per_link(array $rows): array
+{
+    $best = [];
+    foreach ($rows as $r) {
+        $k = rqso_link_key($r);
+        if (!isset($best[$k]) || (int)$r['ts'] >= (int)$best[$k]['ts']) $best[$k] = $r;
+    }
+    return array_values($best);
 }
 
 // ---------- I prognosen ----------
@@ -497,6 +520,24 @@ const RQSO_REL_BIN = 10;         // %-trinn i pålitelighetsdiagrammet
 /** Rapportene fra én time ($rows fra rqso_reports) som kalibreringsgrupper (se calib_sources). */
 function rqso_hour_groups(array $rows): array
 {
+    // Flere avlesninger av samme forbindelse i timen (pil opp/ned i ringqso) slås sammen til én:
+    // medianen av de hørte, eller den strammeste grensen hvis den aldri ble hørt.
+    $links = [];
+    foreach ($rows as $r) {
+        if ($r['path'] === null || $r['snr_ref'] === null) continue;
+        $links[rqso_link_key($r)][] = $r;
+    }
+    $rows = [];
+    foreach ($links as $rs) {
+        $heard = array_values(array_filter($rs, fn($x) => !(int)$x['bound']));
+        $use = $heard ?: $rs;
+        $vals = array_map(fn($x) => (float)$x['snr_ref'], $use);
+        sort($vals);
+        $one = $use[count($use) - 1];
+        $one['snr_ref'] = $heard ? $vals[intdiv(count($vals) - 1, 2)] / 2 + $vals[intdiv(count($vals), 2)] / 2 : $vals[0];
+        $one['bound'] = $heard ? 0 : 1;
+        $rows[] = $one;
+    }
     $acc = [];
     foreach ($rows as $r) {
         if ($r['path'] === null || $r['snr_ref'] === null) continue;
