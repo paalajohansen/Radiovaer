@@ -23,7 +23,8 @@ function log_attempt(int $code, ?string $err, int $stored = 0): void
 {
     try {
         $db = M\rqso_db();
-        if ($db) M\rqso_log_attempt($db, time(), $code, $err, $stored, (string)($_SERVER['CONTENT_TYPE'] ?? ''), $GLOBALS['authSeen'] ?? '-');
+        if ($db) M\rqso_log_attempt($db, time(), $code, $err, $stored, (string)($_SERVER['CONTENT_TYPE'] ?? ''), $GLOBALS['authSeen'] ?? '-',
+            $code === 400 ? ($GLOBALS['sentBody'] ?? null) : null);
     } catch (Throwable $e) {
         // Databasen svarer ikke; status viser det.
     }
@@ -87,6 +88,9 @@ if (preg_match('/^Bearer\s+(\S+)$/i', trim((string)$auth), $m)) { $given = $m[1]
 if ($given === '' && trim($_SERVER['HTTP_X_RADIOVAER_TOKEN'] ?? '') !== '') { $given = trim($_SERVER['HTTP_X_RADIOVAER_TOKEN']); $seen[] = 'header'; }
 if ($given === '' && is_array($body) && isset($body['token']) && is_scalar($body['token'])) { $given = trim((string)$body['token']); $seen[] = 'body'; }
 if (is_array($body)) unset($body['token']);
+// Det som ble sendt (uten nøkkel), lagret bare hvis kallet avvises.
+$sentBody = is_array($body) ? json_encode($body, JSON_UNESCAPED_UNICODE) : ($raw !== '' ? $raw : null);
+if (is_string($sentBody) && isset($given) && $given !== '') $sentBody = str_replace($given, '***', $sentBody);
 $authSeen = $seen ? implode(',', $seen) : ($auth !== '' ? 'auth?' : 'none');
 $okTok = false;
 foreach ($tokens as $t) if ($given !== '' && hash_equals($t, $given)) $okTok = true;

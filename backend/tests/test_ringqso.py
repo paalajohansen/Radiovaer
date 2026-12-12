@@ -248,3 +248,20 @@ def test_noise_floor_below_natural_is_clamped():
     assert r["fa_eff"] == r["fa_nat"] and r["snr_db"] == pytest.approx(17.9, abs=0.1)
     assert r["snr_ref"] == pytest.approx(17.9 + 33.8 + r["fa_nat"] - r["fa_ref"], abs=0.2)
     assert rating == 2
+
+
+def test_rejected_payload_is_shown_masked(site):
+    clear(site)
+    code, _ = post(site, {**BASE, "call": "LA1ABC", "report": "kanskje", "token": "ikke-denne"}, token=TOKEN)
+    assert code == 400
+    st = get(site, "report.php?status=1")
+    rej = st["rejected"][0]
+    assert "report" in rej["error"]
+    sent = rej["sent"]
+    assert sent["report"] == "kanskje" and sent["band"] == "80m" and sent["noise"] == "S5"
+    assert sent["loc"] == "AA99aa" and sent["to_loc"] == "AA99aa" and sent["call"] == "AA9AAA"
+    assert TOKEN not in json.dumps(st) and "ikke-denne" not in json.dumps(st)
+    # Godkjente kall lagrer ikke innholdet.
+    post(site, BASE)
+    with sqlite3.connect(site["db"]) as c:
+        assert {r[0] for r in c.execute("SELECT body FROM rqso_attempts WHERE code = 201")} == {None}
