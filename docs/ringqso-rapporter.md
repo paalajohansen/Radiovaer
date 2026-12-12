@@ -26,7 +26,9 @@ Går ikke headerne gjennom, kan nøkkelen også sendes som feltet `"token"` i kr
 **Feilsøking:** `GET report.php?status` (åpen, viser ingen nøkler, lokatorer eller kallesignaler) viser
 om nøkkel og database er på plass, de siste 20 kallene med svarkode, feilmelding og hvor nøkkelen kom fra
 (`header`, `bearer`, `body` eller `none`), og de siste 15 rapportene med `used_now` (om de teller i
-prognosen akkurat nå).
+prognosen akkurat nå). `rejected` viser de siste 20 avviste kallene (400) med feilmeldingen og det som ble sendt
+(`sent`), der lokatorer og kallesignaler er maskert til formen (`JO59jw` → `AA99aa`, `LA1ABC` → `AA9AAA`). Innholdet
+lagres bare for avviste kall (i `rqso_attempts.body`, 30 døgn), og nøkkelen aldri.
 
 Kroppen er én rapport som JSON-objekt, en liste, eller `{"reports": [...]}` (høyst 50). Skjema
 (`application/x-www-form-urlencoded`) med de samme feltene går også.

@@ -253,13 +253,50 @@ function rqso_schema(\PDO $db): void
     $db->exec('CREATE TABLE IF NOT EXISTS rqso_attempts (ts INTEGER NOT NULL, code INTEGER NOT NULL, error VARCHAR(255) NULL,
         stored INTEGER, ctype VARCHAR(64) NULL, auth VARCHAR(16) NULL)');
     $db->exec('CREATE INDEX IF NOT EXISTS rqso_attempts_ts ON rqso_attempts (ts)');
+    // Tabeller fra før innholdet i avviste kall ble lagret.
+    try {
+        $db->query('SELECT body FROM rqso_attempts LIMIT 1');
+    } catch (\PDOException $e) {
+        $db->exec('ALTER TABLE rqso_attempts ADD COLUMN body TEXT NULL');
+    }
 }
 
-/** Lagrer ett kall til report.php (uten nøkkel eller innhold), og sletter kall eldre enn 30 døgn. */
-function rqso_log_attempt(\PDO $db, int $now, int $code, ?string $err, int $stored, string $ctype, string $auth): void
+const RQSO_MASK_KEYS = ['loc', 'to_loc', 'call', 'to_call'];
+
+/** Viser formen, ikke innholdet: store bokstaver blir A, små a, sifre 9 (JO59jw → AA99aa, LA1ABC → AA9AAA). */
+function rqso_mask_value($v)
 {
-    $db->prepare('INSERT INTO rqso_attempts (ts, code, error, stored, ctype, auth) VALUES (?, ?, ?, ?, ?, ?)')
-        ->execute([$now, $code, $err === null ? null : mb_substr($err, 0, 250), $stored, substr($ctype, 0, 60), substr($auth, 0, 16)]);
+    if (!is_scalar($v) || is_bool($v)) return $v;
+    return preg_replace(['/[A-ZÆØÅ]/u', '/[a-zæøå]/u', '/[0-9]/'], ['A', 'a', '9'], (string)$v);
+}
+
+/** Det som ble sendt, med lokatorer og kallesignaler maskert, til den åpne statussiden. */
+function rqso_mask_body(?string $body)
+{
+    if ($body === null || $body === '') return null;
+    $d = json_decode($body, true);
+    if (!is_array($d)) {
+        // Ikke JSON: maskér alt som blander bokstaver og sifre (lokatorer, kallesignaler).
+        return preg_replace_callback('#[A-Za-z0-9/]*(?:[A-Za-z][A-Za-z0-9/]*[0-9]|[0-9][A-Za-z0-9/]*[A-Za-z])[A-Za-z0-9/]*#',
+            fn($m) => rqso_mask_value($m[0]), mb_substr($body, 0, 500));
+    }
+    $walk = function ($x) use (&$walk) {
+        if (!is_array($x)) return $x;
+        foreach ($x as $k => $v) {
+            if (is_string($k) && in_array(strtolower($k), RQSO_MASK_KEYS, true)) $x[$k] = rqso_mask_value($v);
+            elseif (is_array($v)) $x[$k] = $walk($v);
+        }
+        return $x;
+    };
+    return $walk($d);
+}
+
+/** Lagrer ett kall til report.php (uten nøkkel; innholdet bare for avviste kall), og sletter kall eldre enn 30 døgn. */
+function rqso_log_attempt(\PDO $db, int $now, int $code, ?string $err, int $stored, string $ctype, string $auth, ?string $body = null): void
+{
+    $db->prepare('INSERT INTO rqso_attempts (ts, code, error, stored, ctype, auth, body) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        ->execute([$now, $code, $err === null ? null : mb_substr($err, 0, 250), $stored, substr($ctype, 0, 60), substr($auth, 0, 16),
+            $body === null ? null : mb_substr($body, 0, 8000)]);
     if (random_int(0, 50) === 0) $db->prepare('DELETE FROM rqso_attempts WHERE ts < ?')->execute([$now - 30 * 86400]);
 }
 
@@ -285,7 +322,12 @@ function rqso_status(\PDO $db, int $now): array
         'noise' => $r['noise'], 'snr_ref' => (float)$r['snr_ref'], 'bound' => (bool)$r['bound'],
         'used_now' => $r['path'] !== null && (int)$r['ts'] >= $now - RQSO_MAX_AGE_S && (int)$r['ts'] <= $now + RQSO_MAX_FUTURE_S,
         'note' => $r['path'] === null ? 'under 50 km (bakkebølge), brukes ikke' : null], $q->fetchAll(\PDO::FETCH_ASSOC));
-    return ['attempts_24h' => (object)$codes, 'reports_24h' => $n24, 'last_attempts' => $att, 'last_reports' => $rep];
+    // Avviste kall med det som ble sendt (maskert), så formatet kan rettes hos ringqso.
+    $q = $db->prepare('SELECT ts, code, error, body FROM rqso_attempts WHERE code = 400 ORDER BY ts DESC LIMIT 20');
+    $q->execute();
+    $rej = array_map(fn($r) => ['time' => iso((float)$r['ts']), 'error' => $r['error'], 'sent' => rqso_mask_body($r['body'])],
+        $q->fetchAll(\PDO::FETCH_ASSOC));
+    return ['rejected' => $rej, 'attempts_24h' => (object)$codes, 'reports_24h' => $n24, 'last_attempts' => $att, 'last_reports' => $rep];
 }
 
 /** Databasen (samme oppsett som kalibreringen, se calib_db_ini i calib.php), eller null uten oppsett.
