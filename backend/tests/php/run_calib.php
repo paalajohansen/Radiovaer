@@ -29,6 +29,9 @@ switch ($job['mode']) {
     case 'muf_extra':
         echo json_encode(M\nvis_muf_extra($job['cal'], $job['lon'], $job['t']), JSON_PRESERVE_ZERO_FRACTION);
         break;
+    case 'short_hop':
+        echo json_encode(M\short_hop($job['pd'], (float)$job['km'], (float)$job['gm']), JSON_PRESERVE_ZERO_FRACTION);
+        break;
     case 'compute':
         echo json_encode(M\calib_compute($job['obs'], $job['prev'] ?? null, $job['now']), JSON_PRESERVE_ZERO_FRACTION);
         break;

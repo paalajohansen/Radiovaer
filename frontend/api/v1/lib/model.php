@@ -250,6 +250,46 @@ function nvis_muf_extra(?array $cal, float $lon, float $t): array
     return $out;
 }
 
+// MUF for ett bestemt kort hopp (mål under 400 km, angle.php): nær-avstandens MUF gjelder et hopp på
+// rundt 190 km (M = 1,05) for den ordinære bølgen. For strekningen regnes foF2 om til hoppets lengde
+// med sekantloven (speilhøyde SHORT_HOP_H_KM) og den ekstraordinære bølgen (X), som reflekteres
+// fH/2 høyere, legges til. Grensen prosenten regner med (MUF + lært ekstra) endres ikke: ekstraen
+// blir det som er igjen over den nye MUF-en (se short_hop i model.py).
+const SHORT_HOP_H_KM = 300.0;
+const SHORT_HOP_FH_H_KM = 300.0;
+
+/** Gyrofrekvensen fH i MHz i F-laget (dipolfelt) ved geomagnetisk breddegrad $gm. */
+function gyro_mhz(float $gm): float
+{
+    $b = 0.312 * (EARTH_KM / (EARTH_KM + SHORT_HOP_FH_H_KM)) ** 3 * sqrt(1 + 3 * sin($gm * RAD) ** 2);
+    return 2.8 * $b;
+}
+
+/** Sekantfaktoren for et hopp på $km km med speilhøyde SHORT_HOP_H_KM. */
+function short_hop_sec(float $km): float
+{
+    return sqrt(1 + ($km / (2 * SHORT_HOP_H_KM)) ** 2);
+}
+
+/** MUF for kort hold over $km km fra nær-avstandens $pd (muf, muf_extra), med reflekspunktet ved
+ * geomagnetisk breddegrad $gm: ['muf' (X-bølgen), 'muf_o' (O-bølgen), 'muf_extra' (per bånd)]. */
+function short_hop(array $pd, float $km, float $gm): array
+{
+    $muf = (float)$pd['muf'];
+    $fo = $muf / PATHS[0]['m'];
+    $hh = gyro_mhz($gm) / 2;
+    $sec = short_hop_sec($km);
+    $mufO = $fo * $sec;
+    $mufX = (sqrt($fo * $fo + $hh * $hh) + $hh) * $sec;
+    $mx = $pd['muf_extra'] ?? null;
+    $extra = [];
+    foreach (BANDS as $b) {
+        [$e, $s] = nvis_extra($b['name'], $mx);
+        $extra[$b['name']] = [round2(max(0.0, $muf + $e - $mufX)), round2($s)];
+    }
+    return ['muf' => round2($mufX), 'muf_o' => round2($mufO), 'muf_extra' => $extra];
+}
+
 function distance_km(float $lat1, float $lon1, float $lat2, float $lon2): float
 {
     $p1 = $lat1 * RAD; $p2 = $lat2 * RAD;
@@ -1608,10 +1648,13 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
 {
     if (!$hours) return $hours;
     if ($path['class'] === 'nvis') {
+        // Samme rating som nær-avstanden, men MUF for akkurat denne strekningen (short_hop).
+        $mid = $path['points'][0];
+        $gm = geomag_lat((float)$mid[0], (float)$mid[1]);
         foreach ($hours as &$h) {
             $nv = $h['paths']['nvis'];
-            $h['paths']['target'] = ['muf' => $nv['muf'], 'luf' => $nv['luf'], 'bands' => $nv['bands']];
-            if (isset($nv['muf_extra'])) $h['paths']['target']['muf_extra'] = $nv['muf_extra'];
+            $h['paths']['target'] = short_hop($nv, (float)$path['km'], $gm)
+                + ['luf' => $nv['luf'], 'bands' => $nv['bands']];
             if ($trace && isset($nv['snr'])) {
                 // Se trace under; her fra forecast(..., trace: true) for nærstien.
                 $t = parse_time($h['time']);

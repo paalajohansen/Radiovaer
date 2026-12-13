@@ -126,6 +126,22 @@
   // Båndene der serveren lærer [ekstra, σ] per soltidsblokk (calibration.json "muf", som NVIS_MUF_BANDS i model.py).
   var NVIS_MUF_BANDS = ["160m", "80m", "60m", "40m", "30m"];
   function nvisExtra(band, mx) { return (mx && mx[band]) || NVIS_MUF_EXTRA[band] || NVIS_MUF_EXTRA_DEFAULT; }
+  // MUF for ett bestemt kort hopp (mål under 400 km): sekantloven og X-bølgen (se short_hop i model.py).
+  var SHORT_HOP_H_KM = 300, SHORT_HOP_FH_H_KM = 300;
+  function gyroMhz(gm) {
+    var r = 6371 / (6371 + SHORT_HOP_FH_H_KM);
+    return 2.8 * 0.312 * r * r * r * Math.sqrt(1 + 3 * Math.pow(Math.sin(gm * RAD), 2));
+  }
+  function shortHopSec(km) { return Math.sqrt(1 + Math.pow(km / (2 * SHORT_HOP_H_KM), 2)); }
+  function shortHop(pd, km, gm) {
+    var muf = pd.muf, fo = muf / PATHS[0].m, hh = gyroMhz(gm) / 2, sec = shortHopSec(km);
+    var mufX = (Math.sqrt(fo * fo + hh * hh) + hh) * sec, extra = {};
+    BANDS.forEach(function (b) {
+      var x = nvisExtra(b.name, pd.muf_extra);
+      extra[b.name] = [round2(Math.max(0, muf + x[0] - mufX)), round2(x[1])];
+    });
+    return { muf: round2(mufX), muf_o: round2(fo * sec), muf_extra: extra };
+  }
   /* {bånd: [ekstra, σ]} for kort hold, interpolert i soltid mellom blokkene (se nvis_muf_extra i model.py). */
   function nvisMufExtra(cal, lon, t) {
     var learned = (cal && cal.muf && cal.muf.bands) || {}, nb = 24 / CALIB_BLOCK_H, d = new Date(t);
@@ -1169,14 +1185,13 @@
   function addTarget(hours, lat, lon, path, sfi, kpAt, correction, vtarget, voacapSfi, events, calibration, station) {
     if (!hours || !hours.length) return hours;
     if (path["class"] === "nvis") {
+      // Samme rating som nær-avstanden, men MUF for akkurat denne strekningen (shortHop).
+      var gm = geomagLat(path.points[0][0], path.points[0][1]);
       hours.forEach(function (h) {
         var nv = h.paths.nvis, bands = {};
         Object.keys(nv.bands).forEach(function (b) { bands[b] = Object.assign({}, nv.bands[b]); });
-        h.paths.target = { muf: nv.muf, luf: nv.luf, bands: bands };
-        if (nv.muf_extra) {
-          h.paths.target.muf_extra = {};
-          Object.keys(nv.muf_extra).forEach(function (b) { h.paths.target.muf_extra[b] = nv.muf_extra[b].slice(); });
-        }
+        var sh = shortHop(nv, path.km, gm);
+        h.paths.target = { muf: sh.muf, muf_o: sh.muf_o, muf_extra: sh.muf_extra, luf: nv.luf, bands: bands };
         if (nv.absorb) h.paths.target.absorb = { k: nv.absorb.k[0], cause: nv.absorb.cause.slice() };
       });
       return hours;
@@ -1282,7 +1297,7 @@
     BANDS: BANDS, PATHS: PATHS, sunCos: sunCos, geomagLat: geomagLat, ssnFromSfi: ssnFromSfi, sfiFromSsn: sfiFromSsn,
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
     nowcast: nowcast, nowcastPaths: nowcastPaths, tecField: tecField, tecAt: tecAt, tecFof2: tecFof2, correctionAt: correctionAt, profileSlot: profileSlot, M3000_REF: M3000_REF, distanceKm: distanceKm, destination: destination,
-    VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath, nvisExtra: nvisExtra, nvisMufExtra: nvisMufExtra,
+    VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath, nvisExtra: nvisExtra, nvisMufExtra: nvisMufExtra, shortHop: shortHop, gyroMhz: gyroMhz,
     kpWithEstimate: kpWithEstimate, kpWithSolarwind: kpWithSolarwind, solarwindWeight: solarwindWeight, newellCoupling: newellCoupling,
     kpFromSolarwind: kpFromSolarwind, stormLevel: stormLevel, SW_L1_KM: SW_L1_KM, SW_RESPONSE_H: SW_RESPONSE_H, SW_MAX_AGE_H: SW_MAX_AGE_H, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esClimate: esClimate, esProb: esProb, esObliquity: esObliquity, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
     geomagLon: geomagLon, subsolarMlon: subsolarMlon, mlt: mlt, ovalA30: ovalA30, ovationAt: ovationAt,
