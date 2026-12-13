@@ -129,8 +129,11 @@ def test_angle_link_matches_forecast(base):
     link = out["link"]
     assert link["band"] == "80m" and link["path"] in ("target",) and link["rating"] in (0, 1, 2, 3)
     assert 0 <= link["p"] <= 100 and 0 <= link["p_open"] <= 100
-    lat, lon = out["from"]["lat"], out["from"]["lon"]
-    fc = get(base, f"forecast.php?lat={lat}&lon={lon}&steps=1&step=30&to=JO49hx" + q)
+    # Midten av JO59jw uavrundet ("from" i svaret er avrundet til 0,01°): MUF for strekningen på kort
+    # hold avhenger av avstanden, så et halvt km forskjell kan flytte den siste desimalen.
+    assert (out["from"]["lat"], out["from"]["lon"]) == (round(59 + 22.5 / 24, 2), round(10 + 9.5 / 12, 2))
+    lat, lon = 59 + 22.5 / 24, 10 + 9.5 / 12
+    fc = get(base, f"forecast.php?lat={lat!r}&lon={lon!r}&steps=1&step=30&to=JO49hx" + q)
     assert fc["hours"][0]["time"] == link["time"]
     assert fc["hours"][0]["paths"]["target"]["bands"]["80m"]["rating"] == link["rating"]
     assert fc["hours"][0]["paths"]["target"]["muf"] == link["muf"]

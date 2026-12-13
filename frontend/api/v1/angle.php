@@ -297,7 +297,9 @@ function angle_link($dataDir, $lat, $lon, $to, $az, $km, $mhz, $t, $now, $statio
     $nowS = (int)floor($now / 1000); $tS = (int)floor($t / 1000);
     if ($tS < $nowS - 1800) return ['band' => $band, 'reason' => 'Prognosen gjelder bare fra nå og 72 timer framover.'];
     $target = null;
-    if ($to !== null) $target = [$to['lat'], $to['lon']];
+    // Motstasjonens lokator uavrundet, som i forecast.php (to i svaret er avrundet til 0,01°),
+    // så avstanden og MUF for strekningen blir de samme.
+    if ($to !== null) $target = locator_to_latlon($to['locator']) ?? [$to['lat'], $to['lon']];
     elseif ($az !== null) $target = destination($lat, $lon, $az, $km);
     $steps = max(1, min(144, (int)floor(($tS - intdiv($nowS, 3600) * 3600) / 1800) + 2));
     try {
