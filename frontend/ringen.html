@@ -110,32 +110,52 @@ td.neg { color: var(--muted); }
   var KNOWN = ["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m"];
   var RATING = ["Stengt", "Svakt", "OK", "Godt"];
   var PATHS = { nvis: "Nær", eu: "Europa", dx: "DX" };
-  var hours = 12, data = null, timer = null;
+  var REFRESH_S = 10;                      // automatisk oppdatering, sekunder
+  var hours = 12, data = null, timer = null, seq = 0, sig = "", busy = false, lastOk = 0;
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
   function cls(b) { return KNOWN.indexOf(b) >= 0 ? "b-" + b : "b-x"; }
   function fmt(t, opts) { return new Intl.DateTimeFormat("nb-NO", Object.assign({ timeZone: TZ }, opts)).format(new Date(t)); }
   function hm(t) { return fmt(t, { hour: "2-digit", minute: "2-digit" }); }
+  function hms(t) { return fmt(t, { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
   function day(t) { return fmt(t, { weekday: "short", day: "numeric", month: "short" }); }
   function signed(v, d) { return v == null ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(d == null ? 0 : d).replace(".", ","); }
   function y(snrRef) { return snrRef - SSB_BW_DB; }
   function tile(k, v, s) { return '<div class="tile"><div class="k">' + esc(k) + '</div><div class="v">' + v + '</div><div class="s">' + esc(s) + "</div></div>"; }
 
-  function load() {
-    $("status").textContent = "Henter …";
+  // Henter rapportene. Bakgrunnshenting (quiet) viser ikke «Henter …» og tegner bare på nytt når noe er endret,
+  // så rulling, valgt tidsrom og verktøytips blir stående. Svar på et eldre kall (f.eks. før bytte av tidsrom) forkastes.
+  function load(quiet) {
+    var my = ++seq;
+    if (!quiet) $("status").textContent = "Henter …";
+    busy = true;
     fetch("api/v1/reports.php?hours=" + hours, { cache: "no-cache" }).then(function (r) {
       if (!r.ok) return r.json().then(function (e) { throw new Error(e.error || "HTTP " + r.status); }, function () { throw new Error("HTTP " + r.status); });
       return r.json();
-    }).then(function (d) { data = d; render(); }).catch(function (e) {
-      $("status").textContent = "Fikk ikke hentet rapportene (" + e.message + ").";
-    });
+    }).then(function (d) {
+      if (my !== seq) return;
+      var s = JSON.stringify([d.reports, d.truncated, d.last_report]);
+      var changed = !quiet || s !== sig;
+      data = d; sig = s; lastOk = Date.now();
+      if (changed) render(); else renderStatus();
+    }).catch(function (e) {
+      if (my !== seq) return;
+      if (!quiet || !data) $("status").textContent = "Fikk ikke hentet rapportene (" + e.message + ").";
+      else renderStatus(" Siste forsøk feilet, prøver igjen.");
+    }).then(function () { if (my === seq) busy = false; });
+  }
+
+  function renderStatus(extra) {
+    var d = data, reps = d.reports || [];
+    $("status").textContent = (reps.length ? "Oppdatert " + hms(lastOk) + (d.truncated ? ". Viser de " + reps.length + " nyeste." : ".") :
+      "Ingen rapporter i tidsrommet" + (d.last_report ? " (siste kom " + day(d.last_report) + " kl. " + hm(d.last_report) + ")." : ".")) +
+      " Oppdateres automatisk hvert " + REFRESH_S + ". sekund." + (extra || "");
   }
 
   function render() {
     var d = data, reps = d.reports || [];
-    $("status").textContent = reps.length ? "Oppdatert " + hm(d.time) + (d.truncated ? ". Viser de " + reps.length + " nyeste." : ".") :
-      "Ingen rapporter i tidsrommet" + (d.last_report ? " (siste kom " + day(d.last_report) + " kl. " + hm(d.last_report) + ")." : ".");
+    renderStatus();
     renderTiles(reps);
     renderChart(reps, d);
     renderTable(reps);
@@ -264,8 +284,12 @@ td.neg { color: var(--muted); }
   var rw = 0;
   window.addEventListener("resize", function () { var w = $("chart").clientWidth; if (data && Math.abs(w - rw) > 20) { rw = w; renderChart(data.reports || [], data); } });
   load();
-  // Nye rapporter kommer fortløpende under ringen.
-  timer = setInterval(function () { if (!document.hidden) load(); }, 120000);
+  // Nye rapporter kommer fortløpende under ringen: hent i bakgrunnen hvert 10. sekund mens fanen er synlig,
+  // og med en gang når den blir synlig igjen etter en stund.
+  timer = setInterval(function () { if (!document.hidden && !busy) load(true); }, REFRESH_S * 1000);
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && data && Date.now() - lastOk > REFRESH_S * 1000 && !busy) load(true);
+  });
 })();
 </script>
 </body>
