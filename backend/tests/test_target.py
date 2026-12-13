@@ -98,7 +98,12 @@ def test_short_target_copies_near_path():
     fc, path = _target_hours(*TARGETS["bergen"], datetime(2026, 12, 8, tzinfo=timezone.utc))
     assert path["class"] == "nvis"
     for h in fc:
-        assert h["paths"]["target"]["bands"] == h["paths"]["nvis"]["bands"]
+        tg, nv = h["paths"]["target"], h["paths"]["nvis"]
+        assert tg["bands"] == nv["bands"]
+        # MUF for akkurat 305 km (sekantlov + X-bølgen) er over nær-avstandens, grensen er den samme.
+        assert tg["muf"] > nv["muf"]
+        e = model.nvis_extra("60m", nv.get("muf_extra"))[0]
+        assert tg["muf"] + tg["muf_extra"]["60m"][0] == pytest.approx(max(tg["muf"], nv["muf"] + e), abs=0.011)
 
 
 def test_direction_matters_on_dx_paths():

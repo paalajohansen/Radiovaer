@@ -404,6 +404,42 @@ def nvis_muf_extra(cal: dict | None, lon: float, t: datetime) -> dict:
     return out
 
 
+# MUF for ett bestemt kort hopp (mål under 400 km, angle.php). Nær-avstandens MUF er foF2 × 1,05,
+# et hopp på rundt 190 km for den ordinære bølgen (O). For strekningen regnes foF2 om til hoppets
+# lengde med sekantloven (speilhøyde SHORT_HOP_H_KM), og den ekstraordinære bølgen (X), som
+# reflekteres fH/2 høyere, er med: fx = √(fo² + (fH/2)²) + fH/2. Grensen prosenten og ratingen
+# regner med (MUF + lært ekstra) endres ikke; ekstraen blir det som er igjen over den nye MUF-en.
+SHORT_HOP_H_KM = 300.0
+SHORT_HOP_FH_H_KM = 300.0
+
+
+def gyro_mhz(gm: float) -> float:
+    """Gyrofrekvensen fH i MHz i F-laget (dipolfelt) ved geomagnetisk breddegrad `gm`."""
+    b = 0.312 * (EARTH_KM / (EARTH_KM + SHORT_HOP_FH_H_KM)) ** 3 * math.sqrt(1 + 3 * math.sin(gm * RAD) ** 2)
+    return 2.8 * b
+
+
+def short_hop_sec(km: float) -> float:
+    """Sekantfaktoren for et hopp på `km` km med speilhøyde SHORT_HOP_H_KM."""
+    return math.sqrt(1 + (km / (2 * SHORT_HOP_H_KM)) ** 2)
+
+
+def short_hop(pd: dict, km: float, gm: float) -> dict:
+    """MUF for kort hold over `km` km fra nær-avstandens `pd` (muf, muf_extra), med reflekspunktet
+    ved geomagnetisk breddegrad `gm`: {"muf" (X-bølgen), "muf_o" (O-bølgen), "muf_extra" (per bånd)}."""
+    muf = float(pd["muf"])
+    fo = muf / PATHS[0].m_factor
+    hh = gyro_mhz(gm) / 2
+    sec = short_hop_sec(km)
+    muf_x = (math.sqrt(fo * fo + hh * hh) + hh) * sec
+    mx = pd.get("muf_extra")
+    extra = {}
+    for b in BANDS:
+        e, s = nvis_extra(b.name, mx)
+        extra[b.name] = [round(max(0.0, muf + e - muf_x), 2), round(s, 2)]
+    return {"muf": round(muf_x, 2), "muf_o": round(fo * sec, 2), "muf_extra": extra}
+
+
 def control_points(lat: float, lon: float, pid: str) -> list[tuple[float, float]]:
     pts = []
     for km, azs in CONTROL_POINTS[pid]:
@@ -1782,12 +1818,12 @@ def add_target(
     if not hours:
         return hours
     if path["class"] == "nvis":
+        # Samme rating som nær-avstanden, men MUF for akkurat denne strekningen (short_hop).
+        gm = geomag_lat(*path["points"][0])
         for h in hours:
             nv = h["paths"]["nvis"]
-            h["paths"]["target"] = {"muf": nv["muf"], "luf": nv["luf"],
+            h["paths"]["target"] = {**short_hop(nv, path["km"], gm), "luf": nv["luf"],
                                     "bands": {b: dict(v) for b, v in nv["bands"].items()}}
-            if "muf_extra" in nv:
-                h["paths"]["target"]["muf_extra"] = {b: list(x) for b, x in nv["muf_extra"].items()}
             if nv.get("absorb"):
                 h["paths"]["target"]["absorb"] = {"k": nv["absorb"]["k"][0], "cause": list(nv["absorb"]["cause"])}
         return hours

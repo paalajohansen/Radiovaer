@@ -140,3 +140,41 @@ def test_learned_extra_lifts_cap_and_is_in_forecast():
     assert learned["muf_extra"]["60m"] == [2.0, 0.5]
     # Prognosen mot et mål på kort hold får det samme.
     assert set(learned["muf_extra"]) == set(model.NVIS_MUF_BANDS)
+
+
+def test_short_hop_muf_follows_distance_and_keeps_limit():
+    """Mål på kort hold: MUF for strekningen (sekantlov + X-bølgen), mens grensen MUF + ekstra
+    som ratingen og prosenten regner med, ikke flyttes (Påls 60 m-test 2026-12-13: MUF 5,1, QSO 99 %)."""
+    nv = {"muf": 5.1, "muf_extra": {"60m": [1.55, 0.6], "80m": [1.25, 0.4]}}
+    prev = 0.0
+    for km in (50, 150, 250, 290, 350):
+        sh = model.short_hop(nv, km, 60.0)
+        assert sh["muf"] > prev
+        prev = sh["muf"]
+        assert sh["muf_o"] < sh["muf"]
+        e, s = sh["muf_extra"]["60m"]
+        assert s == 0.6
+        assert sh["muf"] + e == pytest.approx(5.1 + 1.55, abs=0.011)
+        assert set(sh["muf_extra"]) == {b.name for b in model.BANDS}
+    sh = model.short_hop(nv, 290, 60.0)
+    assert 6.0 < sh["muf"] < 6.4   # over 60 m, som ionosondene i begge ender viste
+    # Et langt hopp kan løfte MUF over den lærte grensen; ekstraen blir da 0, aldri negativ.
+    assert model.short_hop(nv, 400, 60.0)["muf_extra"]["60m"][0] == 0.0
+    assert 1.2 < model.gyro_mhz(60.0) < 1.5
+
+
+@pytest.mark.skipif(shutil.which("node") is None or shutil.which("php") is None, reason="node/php mangler")
+def test_short_hop_same_in_js_and_php():
+    for nv, km, gm in (({"muf": 5.1, "muf_extra": {"60m": [1.55, 0.6]}}, 290.0, 60.4),
+                       ({"muf": 3.37}, 120.0, 52.0), ({"muf": 7.9, "muf_extra": {}}, 399.0, 71.0)):
+        py = model.short_hop(nv, km, gm)
+        js = json.loads(subprocess.run(
+            ["node", "-e", f"const m = require({json.dumps(str(ROOT / 'frontend' / 'model.js'))});"
+                           f"console.log(JSON.stringify(m.shortHop({json.dumps(nv)}, {km}, {gm})))"],
+            capture_output=True, text=True, check=True).stdout)
+        ph = php({"mode": "short_hop", "pd": nv, "km": km, "gm": gm})
+        for got in (js, ph):
+            assert got["muf"] == pytest.approx(py["muf"], abs=0.011)
+            assert got["muf_o"] == pytest.approx(py["muf_o"], abs=0.011)
+            for b, x in py["muf_extra"].items():
+                assert got["muf_extra"][b] == pytest.approx(x, abs=0.011)

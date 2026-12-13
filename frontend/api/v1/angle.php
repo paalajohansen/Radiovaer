@@ -309,10 +309,14 @@ function angle_link($dataDir, $lat, $lon, $to, $az, $km, $mhz, $t, $now, $statio
     foreach ($fc['hours'] as $x) if (Radiovaer\parse_time($x['time']) <= $tS) $h = $x;
     $pid = $target !== null ? 'target' : Radiovaer\target_class((float)$km);
     $pd = $h['paths'][$pid];
+    // Bare km på kort hold: MUF for akkurat denne avstanden, som for et mål (short_hop i lib/model.php).
+    if ($pid === 'nvis') $pd = Radiovaer\short_hop($pd, (float)$km, Radiovaer\geomag_lat((float)$lat, (float)$lon)) + $pd;
     $b = $pd['bands'][$band];
+    $cls = $pid === 'target' ? ($fc['target']['class'] ?? null) : $pid;
+    // Kort hold: prosenten regner med at båndet går til MUF + ekstra (lært av WSPR og ringqso).
+    $mx = $cls === 'nvis' && !$b['es'] ? Radiovaer\nvis_extra($band, $pd['muf_extra'] ?? null) : null;
     // Uten retning (bare km): sjansen er p_open ganget med sjansen for at frekvensen er under MUF.
     if (!isset($b['rel']) && isset($b['p_open'])) {
-        $cls = $pid === 'target' ? ($fc['target']['class'] ?? null) : $pid;
         $m = $b['es'] ? 1.0 : Radiovaer\rel_muf((float)$pd['muf'], (float)$mhz, $cls === 'nvis' ? $band : null, $pd['muf_extra'] ?? null);
         $b['rel'] = (int)round(clampf($b['p_open'] * $m, 1, 99));
     }
@@ -322,6 +326,9 @@ function angle_link($dataDir, $lat, $lon, $to, $az, $km, $mhz, $t, $now, $statio
         'snr' => $pd['snr'][$band] ?? null, 'snr_required' => $pd['snr_required'] ?? null,
         'p' => $b['p'] ?? null, 'p_open' => $b['p_open'] ?? null, 'es' => $b['es'] ?? false,
         'muf' => $pd['muf'], 'luf' => $pd['luf'],
+        'muf_o' => $pd['muf_o'] ?? null,
+        'muf_extra' => $mx !== null ? [round($mx[0], 2), round($mx[1], 2)] : null,
+        'muf_limit' => $mx !== null ? round((float)$pd['muf'] + $mx[0], 2) : null,
         'km' => $fc['target']['km'] ?? (int)round($km), 'voacap' => $target !== null ? ($fc['target']['voacap'] ?? false) : $fc['voacap'],
         'spots' => $fc['spots']['time'] ?? null,
     ];
