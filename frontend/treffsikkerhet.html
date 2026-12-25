@@ -69,6 +69,9 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
 .hs-runs span.failed, .hs-runs span.aborted { background: var(--error); }
 .hs table td { white-space: normal; text-align: left; vertical-align: top; }
 .hs table td.t { white-space: nowrap; color: var(--muted); text-align: right; }
+.hs table td.n { white-space: nowrap; }
+.hs thead th { text-align: left; }
+.hs-runs span.s0 { background: var(--ok); } .hs-runs span.s1 { background: var(--warning); } .hs-runs span.s2 { background: var(--error); }
 </style>
 </head>
 <body>
@@ -85,6 +88,14 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
     <div id="hsRuns"></div>
     <details id="hsDetails"><summary>Alle sjekker</summary><div class="scroll" id="hsTable"></div></details>
     <p class="muted">Timesjobben på serveren går sju over hver hel time: den henter romvær og spotter, sjekker forrige time mot WSPR, regner VOACAP-tabellene på nytt når solflekktallet eller måneden endrer seg, og bygger lese-API-et. Kalibreringen mot spotter over tid kjøres for seg, også hver time. Det samme som JSON: <code>api/v1/health.php</code>.</p>
+  </section>
+
+  <section class="panel hs" id="rimelig">
+    <h2>Rimelighetssjekk</h2>
+    <div class="hs-head" id="snHead"><span class="muted">Henter …</span></div>
+    <div id="snRuns"></div>
+    <div class="scroll" id="snTable"></div>
+    <p class="muted">Hver time, rett etter lese-API-et, regner timesjobben prognosen mot mål i fire retninger og på 37 avstander fra 30 til 7000 km, fra Trondheim, Oslo, Bergen og Tromsø, for FT8, CW og SSB de neste seks timene, med de samme ferske spottene og rapportene som API-et og ringqso bruker. Så leter den etter tall som ikke henger sammen: høy sjanse for QSO langt over MUF, store sprang mellom to nabomål (som 400 og 420 km), FT8 med lavere sjanse enn CW eller SSB, store sprang fra én halvtime til den neste, rating og prosent som spriker, og prosenter utenfor 0–100. Like funn fra flere steder, retninger og moduser er slått sammen til ett, med det verste tilfellet som eksempel. «Grunnlag» er hva tallet bygger på: modellen, spotter, en ringqso-rapport eller sporadisk E. Funnene sier fra om feil i modellen, ikke i driften, og teller ikke med i driftsstatusen over. Det samme som JSON: <code>sanity</code> i <code>api/v1/health.php</code>, eller <code>data/sanity.json</code>.</p>
   </section>
 
   <div id="status" class="muted">Henter …</div>
@@ -447,6 +458,51 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
         + '</td><td class="t">' + esc(localTime(c.updated_at)) + "</td></tr>";
     }).join("") + "</tbody></table>";
     if (h.status !== "ok") $("hsDetails").open = true;
+    renderSanity(h.sanity);
+  }
+
+  // Rimelighetssjekken (sanity i health.php, fra lib/sanity.php).
+  var MODE_NAME = { ft8: "FT8", cw: "CW", ssb: "SSB" };
+  function band(b) { return String(b).replace("m", " m"); }
+  function renderSanity(s) {
+    if (!s) {
+      $("snHead").innerHTML = '<span class="muted">Ikke kjørt ennå. Den går i timesjobben etter neste publisering.</span>';
+      return;
+    }
+    var st = s.errors ? "error" : (s.total ? "warning" : "ok");
+    var word = s.total ? s.total + " avvik" + (s.errors ? ", " + s.errors + " av dem klare feil" : "") : "Fant ingen tall som ikke henger sammen";
+    $("snHead").innerHTML = '<span class="dot ' + st + '"></span><b>' + esc(word) + "</b>"
+      + '<span class="muted">· ' + esc(s.checked ? s.checked.forecasts : 0) + " prognoser på " + esc(Math.round(s.seconds || 0)) + " s"
+      + (s.complete === false ? ", stoppet før alt var sjekket" : "") + " · sjekket " + esc(localTime(s.time)) + "</span>";
+    var hist = s.history || [];
+    if (hist.length > 1) {
+      $("snRuns").innerHTML = '<div class="hs-runs" aria-label="Avvik i de siste kjøringene">' + hist.map(function (r) {
+        var t = localTime(r.time) + ": " + r.total + " avvik" + (r.errors ? ", " + r.errors + " klare feil" : "");
+        return '<span class="s' + (r.errors ? 2 : (r.total ? 1 : 0)) + '" title="' + esc(t) + '"></span>';
+      }).join("") + '</div><p class="muted">De siste ' + hist.length + " kjøringene, eldst til venstre.</p>";
+    }
+    var f = s.findings || [];
+    if (!f.length) { $("snTable").innerHTML = ""; return; }
+    function hm(iso) { return new Intl.DateTimeFormat("nb-NO", { hour: "2-digit", minute: "2-digit" }).format(new Date(iso)); }
+    function row(x) {
+      var e = x.example || {};
+      var km = x.km_range && x.km_range[0] !== x.km_range[1] ? x.km_range[0] + "–" + x.km_range[1] + " km" : x.km + " km";
+      var modes = (x.modes || []).length === 3 ? "alle moduser" : (x.modes || []).map(function (m) { return MODE_NAME[m] || m; }).join(", ");
+      var places = x.places || [];
+      var where = '<span title="' + esc(places.join(", ")) + '">' + x.cases + (x.cases === 1 ? " tilfelle" : " tilfeller") + ", "
+        + (places.length === 1 ? esc(places[0]) : places.length + " steder") + ", " + esc(modes) + "</span>";
+      var ex = esc(x.text) + ' <a href="api/v1/' + esc(e.query) + '" title="Prognosen for eksempelet: fra ' + esc(e.place) + " mot " + esc(e.to)
+        + " (" + esc(e.az) + "°, " + esc(e.km) + " km), " + esc(MODE_NAME[e.mode] || e.mode) + '">Se prognosen</a>';
+      var when = x.from && x.from[0] ? hm(x.from[0]) + (x.from[1] && x.from[1] !== x.from[0] ? "–" + hm(x.from[1]) : "") : "";
+      return '<tr><td class="n"><span class="dot ' + esc(x.severity) + '"></span>' + esc(x.name) + '</td><td class="n">' + esc(band(x.band))
+        + '</td><td class="n">' + esc(km) + "</td><td>" + ex + "</td><td>" + esc((x.basis || []).join(", ")) + "</td><td>" + where
+        + '</td><td class="t">' + esc(when) + "</td></tr>";
+    }
+    var head = "<table><thead><tr><th>Hva</th><th>Bånd</th><th>Avstand</th><th>Eksempel</th><th>Grunnlag</th><th>Hvor</th><th>Når</th></tr></thead><tbody>";
+    var top = 8;
+    $("snTable").innerHTML = head + f.slice(0, top).map(row).join("") + "</tbody></table>"
+      + (f.length > top ? "<details><summary>" + (f.length - top) + " til" + (s.total > f.length ? " (av " + (s.total - top) + ")" : "") + "</summary>"
+        + head + f.slice(top).map(row).join("") + "</tbody></table></details>" : "");
   }
   fetch("api/v1/health.php", { cache: "no-cache" }).then(function (r) {
     if (!r.ok) throw new Error("HTTP " + r.status);

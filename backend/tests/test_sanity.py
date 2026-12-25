@@ -1,0 +1,150 @@
+"""Rimelighetssjekken (api/v1/lib/sanity.php): tall i prognosen som ikke henger sammen."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from radiovaer import serverjobb
+
+from .test_health import health, make_site
+
+ROOT = Path(__file__).resolve().parents[2]
+LIB = ROOT / "frontend" / "api" / "v1" / "lib" / "sanity.php"
+FX = Path(__file__).parent / "fixtures"
+pytestmark = pytest.mark.skipif(shutil.which("php") is None, reason="trenger php")
+
+BANDS = ["6m", "10m", "12m", "15m", "17m", "20m", "30m", "40m", "60m", "80m", "160m"]
+
+# En falsk prognose: $spec(lat, lon, km, mode, i) gir båndene som avviker fra «stengt, 1 %».
+RUNNER = r"""
+require "%(lib)s";
+use Radiovaer as M;
+$spec = function (float $lat, float $km, string $mode, int $i): array { %(spec)s };
+$run = function (float $lat, float $lon, array $to, string $mode) use ($spec) {
+    $km = round(M\distance_km($lat, $lon, $to[0], $to[1]));
+    $hours = [];
+    for ($i = 0; $i < 4; $i++) {
+        $bands = [];
+        foreach (M\BANDS as $b) $bands[$b['name']] = ['rating' => 0, 'es' => false, 'p' => 70, 'p_open' => 10, 'rel' => 1];
+        foreach ($spec($lat, $km, $mode, $i) as $name => $c) $bands[$name] = $c + $bands[$name];
+        $hours[] = ['time' => M\iso(1766700000 + 1800 * $i), 'paths' => ['target' => ['muf' => %(muf)s, 'bands' => $bands]]];
+    }
+    return ['target' => ['class' => $km <= 400 ? 'nvis' : ($km <= 2500 ? 'eu' : 'dx')], 'hours' => $hours];
+};
+echo json_encode(M\sanity_check($run, 1766700000, %(homes)s, %(kms)s, [0, 90], null), JSON_UNESCAPED_UNICODE);
+"""
+
+
+def check(spec: str, muf: float = 30.0, kms=(300, 380, 400, 420, 1000), homes=None) -> dict:
+    homes = homes or [["A", 63.4, 10.4], ["B", 59.9, 10.75]]
+    code = RUNNER % {"lib": LIB, "spec": spec, "muf": muf, "homes": json.dumps(homes).replace('"', "'"),
+                     "kms": json.dumps(list(kms))}
+    out = subprocess.run(["php", "-r", code], capture_output=True, text=True, check=True)
+    return json.loads(out.stdout)
+
+
+def test_clean_forecast_has_no_findings():
+    d = check("return ['20m' => ['rating' => 2, 'p' => 60, 'p_open' => 90, 'rel' => 80]];")
+    assert d["total"] == 0 and d["errors"] == 0 and d["findings"] == []
+    assert d["checked"]["forecasts"] == 2 * 2 * 5 * 3 and d["complete"] is True
+
+
+def test_high_chance_far_above_muf_from_spots():
+    # Kveldens tilfelle: 6 m SSB med MUF 2,5 MHz, hevet av spotter til 81 %.
+    d = check("return $mode === 'ssb' && $km === 420.0 && $i === 0 ? ['6m' => ['rating' => 1, 'wspr' => 1, 'p_open' => 80, 'p' => 50, 'rel' => 81]] : [];",
+              muf=2.5)
+    f = [x for x in d["findings"] if x["rule"] == "over_muf"]
+    assert len(f) == 1
+    f = f[0]
+    assert f["severity"] == "error" and f["band"] == "6m" and f["basis"] == ["spotter"]
+    assert f["cases"] == 4 and f["modes"] == ["ssb"] and set(f["places"]) == {"A", "B"}
+    assert "MUF 2,5 MHz gir 81 %" in f["text"]
+    q = f["example"]["query"]
+    assert q.startswith("forecast.php?lat=") and "mode=ssb" in q and "&to=" in q
+
+
+def test_jump_between_neighbour_targets_is_one_finding():
+    d = check("return $km <= 400 ? ['60m' => ['rating' => 3, 'p' => 60, 'p_open' => 98, 'rel' => 98]] : [];")
+    f = [x for x in d["findings"] if x["rule"] == "jump_km"]
+    assert len(f) == 1  # 400 → 420 km, fra begge stedene, begge retningene og alle modusene
+    f = f[0]
+    assert f["km"] == 420 and f["band"] == "60m" and f["cases"] == 2 * 2 * 3 and f["severity"] == "error"
+    assert "400 km gir 98 %, 420 km gir 1 %" in f["text"] and "fra nvis til eu" in f["text"]
+    # 420 → 1000 km er ikke nabomål.
+    assert all(x["km"] != 1000 for x in d["findings"])
+
+
+def test_ft8_below_ssb_and_bad_percentages():
+    d = check("return ['20m' => ['rating' => 2, 'p' => 95, 'p_open' => 80, 'rel' => $mode === 'ft8' ? 40 : 70]];")
+    rules = {x["rule"]: x for x in d["findings"]}
+    assert rules["mode"]["text"].startswith("FT8 får 40 %")
+    assert rules["range"]["band"] == "20m"  # p 95 > p_open 80 for et åpent bånd
+    # Ett funn per avstandsklasse (nær og Europa).
+    assert d["by_rule"]["mode"] == 2 and d["by_rule"]["range"] == 2
+
+
+def test_jump_in_time_and_rating_mismatch_are_warnings():
+    d = check("return ['40m' => $i < 2 ? ['rating' => 2, 'p' => 60, 'p_open' => 95, 'rel' => 95] : ['rating' => 2, 'p' => 60, 'p_open' => 95, 'rel' => 5]];")
+    rules = {x["rule"]: x for x in d["findings"]}
+    assert rules["jump_time"]["severity"] == "warning" and rules["rating"]["severity"] == "warning"
+    # Rapporter fra ringqso løfter bare halvtimen nå: det springet er med vilje.
+    d = check("return ['40m' => $i === 0 ? ['rating' => 3, 'rqso' => 2, 'p' => 60, 'p_open' => 95, 'rel' => 95] : []];")
+    assert d["by_rule"]["jump_time"] == 0
+
+
+def test_real_forecast_runs_and_writes_history(tmp_path):
+    """Hele kjeden med forecast_run på testdataene, med et lite rutenett."""
+    data = tmp_path / "data"
+    (data / "voacap").mkdir(parents=True)
+    for lat in (55, 60):
+        shutil.copy(FX / f"voacap_lat{lat}.json", data / "voacap" / f"lat{lat}.json")
+    shutil.copytree(FX / "voacap_dir", data / "voacap" / "dir")
+    (data / "voacap" / "meta.json").write_text(json.dumps({
+        "lats": [55, 60], "lons": list(range(-180, 180, 10)), "ssn": 90, "generated_at": "2026-12-01T00:00:00Z",
+        "targets": {"file": "dir/{lat}_{lon}.json"}}))
+    (data / "indices.json").write_text(json.dumps({"sfi": 150.0, "kp_now": 2.33, "ssn": 120, "kp_series": [],
+                                                   "xray": {"flux": 2e-6}, "protons": {"flux": 0.5}, "es": None}))
+    (data / "ionosondes.json").write_text(json.dumps({"stations": []}))
+    code = (f'require "{LIB}"; use Radiovaer as M; $now = time();'
+            f'for ($k = 0; $k < 2; $k++) M\\sanity_write("{data}", M\\sanity_check(M\\sanity_forecast_runner("{data}", $now), $now,'
+            f' [["Oslo", 59.91, 10.75]], [380, 400, 420], [0]));')
+    env = {**os.environ, "RADIOVAER_NO_LIVE_WSPR": "1", "RADIOVAER_NO_RQSO": "1"}
+    subprocess.run(["php", "-r", code], check=True, env=env)
+    d = json.loads((data / "sanity.json").read_text())
+    assert d["checked"]["forecasts"] == 9 and len(d["history"]) == 2
+    assert set(d["by_rule"]) == {"over_muf", "jump_km", "mode", "jump_time", "rating", "range"}
+
+
+def test_health_shows_findings_but_status_ignores_them(tmp_path):
+    now = int(time.time())
+    site = make_site(tmp_path, now)
+    st = json.loads((site / "data" / "status.json").read_text())
+    st["sources"]["spots"] = {"ok": True, "message": None}
+    (site / "data" / "status.json").write_text(json.dumps(st))
+    (site / "data" / "sanity.json").write_text(json.dumps({
+        "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 300)), "seconds": 20.0, "complete": True,
+        "checked": {"forecasts": 1776}, "total": 3, "errors": 1, "cases": 40, "by_rule": {"jump_km": 3},
+        "findings": [{"rule": "jump_km"}], "history": []}))
+    h = health(site, now)
+    c = {x["id"]: x for x in h["checks"]}
+    assert c["sanity"]["status"] == "error" and "3 avvik, 1 av dem klare feil" in c["sanity"]["message"]
+    assert h["status"] == "ok" and h["sanity"]["total"] == 3
+
+
+def test_serverjobb_runs_sanity_with_php(tmp_path, monkeypatch):
+    site = tmp_path / "site"
+    assert serverjobb.run_sanity(site) == (None, "fant ikke api/v1/lib/sanity.php")
+    lib = site / "api" / "v1" / "lib"
+    lib.mkdir(parents=True)
+    (lib / "sanity.php").write_text("<?php echo \"Rimelighetssjekk: 3 prognoser\\n\";")
+    assert serverjobb.run_sanity(site) == (True, "Rimelighetssjekk: 3 prognoser")
+    monkeypatch.setenv("RADIOVAER_PHP", str(tmp_path / "finnes-ikke"))
+    ok, msg = serverjobb.run_sanity(site)
+    assert ok is None and "RADIOVAER_PHP" in msg

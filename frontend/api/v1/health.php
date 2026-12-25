@@ -4,12 +4,15 @@
  *
  *   GET health.php
  *
- * Leser data/status.json (skrevet av timesjobben, backend/radiovaer/serverjobb.py),
+ * Leser data/status.json (skrevet av timesjobben, backend/radiovaer/serverjobb.py), data/sanity.json
+ * (rimelighetssjekken, lib/sanity.php),
  * data/calib/last_run.json og calibration.json (kalibreringen, lib/calib.php), data/voacap/meta.json,
  * alderen på datafilene og lese-API-et, og rapportene fra ringqso (databasen).
  *
  * "status" er det verste av sjekkene: ok, warning eller error. Hver sjekk har id, name, status,
- * message og updated_at (UTC).
+ * message og updated_at (UTC). Unntaket er sjekken "sanity" (tall som ikke henger sammen i
+ * prognosen): den er en feil i modellen, ikke i driften, og teller ikke med i "status". Funnene
+ * står under "sanity" i svaret (se lib/sanity.php).
  */
 declare(strict_types=1);
 
@@ -25,6 +28,7 @@ const H_DATA_WARN_S = 90 * 60;
 const H_DATA_ERROR_S = 3 * 3600;
 const H_CALIB_RUN_WARN_S = 3 * 3600;
 const H_CALIB_WARN_S = 48 * 3600;  // ny kalibrering hvert 20. time
+const H_SANITY_WARN_S = 3 * 3600;  // rimelighetssjekken går i timesjobben
 
 /** Sjekkene og samlet status. $now og mappene kan settes i testene. */
 function health(string $site, int $now, ?callable $rqso = null): array
@@ -67,13 +71,15 @@ function health(string $site, int $now, ?callable $rqso = null): array
 
     // Stegene i siste kjøring.
     $names = ['fetch' => 'Henting av data', 'validate' => 'WSPR-sjekk av forrige time', 'publish' => 'Utlegging av datafiler',
-        'voacap' => 'VOACAP-utregning', 'api_build' => 'Bygging av lese-API'];
+        'voacap' => 'VOACAP-utregning', 'api_build' => 'Bygging av lese-API', 'sanity' => 'Kjøring av rimelighetssjekken'];
     foreach ($names as $id => $name) {
         $s = $st['steps'][$id] ?? null;
         $last = $st['last_ok'][$id] ?? null;
         $since = $last ? ' Sist i orden for ' . $ago($age($last)) . ' siden.' : '';
         if (!$st) continue;
         if ($s === null) {
+            // Rimelighetssjekken kom med senere; status.json fra før den har ikke steget.
+            if ($id === 'sanity' && !isset($st['last_ok']['sanity'])) continue;
             if (($st['state'] ?? '') !== 'running') $add("step.$id", $name, 'warning', 'Ble ikke kjørt sist.' . $since, $last);
             continue;
         }
@@ -167,17 +173,32 @@ function health(string $site, int $now, ?callable $rqso = null): array
         }
     }
 
+    // Rimelighetssjekken: tall i prognosen som ikke henger sammen (lib/sanity.php).
+    $san = M\calib_read_json("$data/sanity.json");
+    if ($san) {
+        $sa = $age($san['time'] ?? null) ?? PHP_INT_MAX;
+        $n = (int)($san['total'] ?? 0); $e = (int)($san['errors'] ?? 0);
+        $msg = $n === 0 ? 'Fant ingen tall som ikke henger sammen'
+            : "Fant $n avvik" . ($e ? ", $e av dem klare feil" : '');
+        $msg .= ' (' . (int)($san['checked']['forecasts'] ?? 0) . ' prognoser' . (empty($san['complete']) ? ', stoppet før alt var sjekket' : '') . ').';
+        if ($sa > H_SANITY_WARN_S) $msg .= ' Sist kjørt for ' . $ago($sa) . ' siden.';
+        $add('sanity', 'Rimelighetssjekk', $e ? 'error' : ($n ? 'warning' : 'ok'), $msg, $san['time'] ?? null);
+    }
+
     $rank = ['ok' => 0, 'warning' => 1, 'error' => 2];
     $worst = 'ok';
-    foreach ($checks as $c) if ($rank[$c['status']] > $rank[$worst]) $worst = $c['status'];
-    $bad = array_values(array_filter($checks, fn($c) => $c['status'] !== 'ok'));
+    // Funnene i rimelighetssjekken er feil i modellen, ikke i driften: de vises, men teller ikke med i status.
+    $ops = array_values(array_filter($checks, fn($c) => $c['id'] !== 'sanity'));
+    foreach ($ops as $c) if ($rank[$c['status']] > $rank[$worst]) $worst = $c['status'];
+    $bad = array_values(array_filter($ops, fn($c) => $c['status'] !== 'ok'));
     $summary = $worst === 'ok' ? 'Alt virker.' : implode(' ', array_map(fn($c) => $c['name'] . ': ' . $c['message'], array_slice($bad, 0, 3)));
 
     return ['time' => M\iso((float)$now), 'status' => $worst, 'summary' => $summary, 'checks' => $checks,
         'job' => $st ? array_intersect_key($st, array_flip(['started_at', 'finished_at', 'seconds', 'state', 'message', 'steps', 'sources', 'last_ok', 'history'])) : null,
         'calib' => ['last_run' => $run, 'generated_at' => $cal['generated_at'] ?? null, 'groups' => $cal['groups'] ?? null],
         'voacap' => $meta ? array_intersect_key($meta, array_flip(['generated_at', 'year', 'month', 'ssn'])) : null,
-        'ringqso' => $rq];
+        'ringqso' => $rq,
+        'sanity' => $san ? array_intersect_key($san, array_flip(['time', 'seconds', 'complete', 'checked', 'rules', 'total', 'errors', 'cases', 'by_rule', 'findings', 'history'])) : null];
 }
 
 /** Rapportene og avviste kall siste døgn, eller null uten databaseoppsett. */
