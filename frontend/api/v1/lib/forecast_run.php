@@ -241,6 +241,25 @@ function station_with_remote(array $st, ?float $toPowerW, ?float $toGainDbi, ?st
     return $st;
 }
 
+/** Forklaringen av sjansen for QSO ("rel_basis") nær grensene mellom avstandsklassene: forklaringen er fra
+ * klassen målet hører mest til, men prosenten er blandet av begge (blend_target), så det sies, og vektene
+ * står i "blend". */
+function blend_rel_basis(array $hours, array $blend): array
+{
+    $names = ['nvis' => 'kort hold', 'eu' => 'Europa-avstanden', 'dx' => 'DX'];
+    $txt = ' Nær grensen mellom ' . $names[$blend[0]['class']] . ' og ' . $names[$blend[1]['class']] . ' er prosenten blandet av begge ('
+        . implode(', ', array_map(fn($v) => (int)round(100 * $v['w']) . ' % ' . $names[$v['class']], $blend)) . ').';
+    foreach ($hours as $i => $h) {
+        foreach ($h['paths']['target']['bands'] ?? [] as $band => $c) {
+            if (!isset($c['rel_basis'])) continue;
+            $c['rel_basis']['blend'] = $blend;
+            $c['rel_basis']['text'] .= $txt;
+            $hours[$i]['paths']['target']['bands'][$band] = $c;
+        }
+    }
+    return $hours;
+}
+
 /**
  * Hele prognosen for ett sted, eventuelt med mål og egen stasjon, slik forecast.php svarer
  * (uten api-innpakningen). Kaster RuntimeException når romværdata mangler.
@@ -378,7 +397,18 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
         // og spottene nå. Uten historikk brukes modellens startverdier.
         $fc = apply_confidence($fc, $cal, $cobs, $spots ? parse_time($spots['time']) : null, $path ? $path['class'] : null);
         // Mot et mål: sjansen for QSO i prosent ("rel") for stasjonene og modusen (lib/reliability.php).
-        if ($path) $fc = apply_reliability($fc, $station, $cal, $path['class']);
+        if ($path) {
+            $fc = apply_reliability($fc, $station, $cal, $path['class']);
+            // Spotter mellom dere som var for svake for modusen (obs "weak"), og derfor ikke hevet båndet:
+            // nevnes i forklaringen for steget nå.
+            foreach ((array)($tinfo['spots']['obs'] ?? []) as $band => $o) {
+                $rb = $fc[0]['paths']['target']['bands'][$band]['rel_basis'] ?? null;
+                if (empty(((array)$o)['weak']) || $rb === null || $rb['main'] === 'spots') continue;
+                $rb['spots_weak'] = true;
+                $rb['text'] .= ' Spotter er hørt mellom dere, men for svake for modusen.';
+                $fc[0]['paths']['target']['bands'][$band]['rel_basis'] = $rb;
+            }
+        }
         return [$fc, $tinfo, $rq];
     };
 
@@ -392,6 +422,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
         [, $tinfo, $rq] = $runs[$main];
         $tinfo['blend'] = count($blend) > 1 ? $blend : null;
         $tinfo['voacap'] = $vt !== null;
+        if (count($blend) > 1) $fc = blend_rel_basis($fc, $blend);
     }
 
     return [

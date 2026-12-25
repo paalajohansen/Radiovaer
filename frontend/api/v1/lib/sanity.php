@@ -1,0 +1,336 @@
+<?php
+/* Rimelighetssjekken: leter hver time etter tall i prognosen som ikke henger sammen, og legger
+ * funnene i data/sanity.json. De vises på driftssiden (treffsikkerhet.html#rimelig) og i
+ * api/v1/health.php. Ingen varsler: bare oversikten.
+ *
+ * Sjekken regner prognosen mot mål (forecast_run, slik forecast.php og ringqso får den) fra noen
+ * faste steder (SANITY_HOMES), i fire retninger og på en rekke avstander (SANITY_KM), for FT8, CW
+ * og SSB, de neste SANITY_HOURS timene, med de samme ferske spottene, ionosondene og rapportene
+ * som API-et bruker. Så ser den etter (SANITY_RULES):
+ *
+ *  - over_muf:  høy sjanse for QSO (rel) eller rating minst «Godt» på et bånd langt over MUF på stien,
+ *               uten at det er sporadisk E.
+ *  - jump_km:   stort sprang i sjansen mellom to nabomål i samme retning (for eksempel 400 og 420 km).
+ *  - mode:      FT8 får lavere sjanse enn CW eller SSB på samme sti og tid (FT8 krever minst signal).
+ *  - jump_time: stort sprang i sjansen fra en halvtime til den neste.
+ *  - rating:    ratingen og sjansen spriker («Godt» med nesten 0 %, «Stengt» med høy sjanse).
+ *  - range:     prosenter utenfor 0–100, eller p (riktig rating) større enn p_open (åpent) for et åpent bånd.
+ *
+ * Hvert funn har grunnlaget for tallet ("basis": modell, spotter, ringqso-rapport, sporadisk E) og
+ * forecast.php-spørringen som gir det samme svaret, så det kan sjekkes for hånd.
+ *
+ * Kjøres av timesjobben (backend/radiovaer/serverjobb.py) etter lese-API-et:
+ *
+ *   php api/v1/lib/sanity.php <data-mappen>
+ */
+declare(strict_types=1);
+
+namespace Radiovaer;
+
+require_once __DIR__ . '/forecast_run.php';
+
+/** Faste steder sjekken regner fra: [navn, lat, lon]. Ingen brukere, bare referansepunkter. */
+const SANITY_HOMES = [['Trondheim', 63.43, 10.40], ['Oslo', 59.91, 10.75], ['Bergen', 60.39, 5.32], ['Tromsø', 69.65, 18.96]];
+const SANITY_AZ = [0, 90, 180, 270];
+/** Avstandene (km) mot målene. Tett rundt 400 km, der regnemåten skifter fra nær til Europa. */
+const SANITY_KM = [30, 60, 100, 150, 200, 250, 300, 350, 380, 400, 420, 450, 500, 550, 650, 700, 800, 900, 1000, 1100, 1250, 1400,
+    1600, 1800, 2000, 2200, 2500, 2700, 2800, 3000, 3300, 3600, 4000, 4500, 5000, 6000, 7000];
+const SANITY_MODES = ['ft8', 'cw', 'ssb'];
+const SANITY_HOURS = 6;            // timer framover, i halvtimessteg
+const SANITY_STEP_MIN = 30;
+const SANITY_TIME_LIMIT_S = 300;   // stopper (og sier fra) heller enn å holde timesjobben
+
+// Grensene for når noe regnes som urimelig.
+const SANITY_MUF_FACTOR = 0.05;    // MUF-leddet (rel_muf): under 5 % = langt over MUF
+const SANITY_MUF_REL = 30;         // … og likevel minst 30 % sjanse
+const SANITY_JUMP_KM = [60, 1.15];  // nabomål: høyst 60 km eller 15 % lengre (lenger unna kan antall hopp skifte)
+const SANITY_JUMP_KM_PP = 40;      // prosentpoeng mellom nabomål
+const SANITY_JUMP_TIME_PP = 60;    // prosentpoeng fra én halvtime til neste
+const SANITY_MODE_PP = 10;         // FT8 lavere enn CW/SSB med mer enn dette
+const SANITY_RATING_LOW = 10;      // «Godt» eller bedre med under 10 %
+const SANITY_RATING_HIGH = 60;     // «Stengt» med minst 60 %
+const SANITY_ERROR_PP = 60;        // fra 60 (prosent eller prosentpoeng) er funnet en feil, ellers en advarsel
+const SANITY_WARN_ONLY = ['jump_time', 'rating'];   // kan ha en forklaring (solnedgang, grålinje): alltid bare advarsel
+const SANITY_MAX_FINDINGS = 40;    // i fila; tellingene per regel tar med alle
+const SANITY_HISTORY = 48;
+
+const SANITY_RULES = [
+    'over_muf' => 'Høy sjanse langt over MUF',
+    'jump_km' => 'Sprang mellom nabomål',
+    'mode' => 'FT8 lavere enn CW/SSB',
+    'jump_time' => 'Sprang fra én halvtime til neste',
+    'rating' => 'Rating og prosent spriker',
+    'range' => 'Ugyldige prosenter',
+];
+const SANITY_MODE_NAMES = ['ft8' => 'FT8', 'cw' => 'CW', 'ssb' => 'SSB'];
+const SANITY_BASIS_NAMES = ['model' => 'modell', 'spots' => 'spotter', 'rqso' => 'ringqso-rapport', 'es' => 'sporadisk E'];
+
+/** Hva tallet for båndet bygger på: spotter eller rapporter som har flyttet ratingen, sporadisk E, ellers modellen. */
+function sanity_basis(array $c): array
+{
+    $b = [];
+    if (!empty($c['es'])) $b[] = 'es';
+    if (!empty($c['wspr'])) $b[] = 'spots';
+    if (!empty($c['rqso'])) $b[] = 'rqso';
+    return $b ?: ['model'];
+}
+
+/** Prosent med norsk desimaltegn i teksten. */
+function sanity_num(float $x, int $dec = 1): string
+{
+    return str_replace('.', ',', (string)round($x, $dec));
+}
+
+/** Lokator med 6 tegn for et punkt (til spørringen og teksten). */
+function sanity_locator(float $lat, float $lon): string
+{
+    $lon += 180; $lat += 90;
+    $a = chr(65 + (int)($lon / 20)) . chr(65 + (int)($lat / 10));
+    $b = (string)(int)fmod($lon / 2, 10) . (string)(int)fmod($lat, 10);
+    $c = chr(97 + (int)(fmod($lon, 2) * 12)) . chr(97 + (int)(fmod($lat, 1) * 24));
+    return $a . $b . $c;
+}
+
+/**
+ * Sjekkene for én prognose (forecast_run med mål), uten sammenligning mot andre prognoser.
+ * Gir funn som [rule, band, i (steg), value, ...]. $cls er avstandsklassen for målet.
+ */
+function sanity_single(array $hours, string $cls): array
+{
+    $out = [];
+    $mhz = [];
+    foreach (BANDS as $b) $mhz[$b['name']] = $b['mhz'];
+    $prev = null;
+    foreach ($hours as $i => $h) {
+        $pd = $h['paths']['target'] ?? null;
+        if (!$pd) continue;
+        $muf = (float)($pd['muf'] ?? 0);
+        foreach ($pd['bands'] as $band => $c) {
+            $rel = $c['rel'] ?? null;
+            $r = (int)$c['rating'];
+            $basis = sanity_basis($c);
+            foreach (['rel', 'p', 'p_open'] as $k) {
+                if (isset($c[$k]) && (!is_numeric($c[$k]) || $c[$k] < 0 || $c[$k] > 100)) {
+                    $out[] = ['rule' => 'range', 'band' => $band, 'i' => $i, 'value' => 100.0, 'basis' => $basis,
+                        'text' => "$k er " . json_encode($c[$k]) . ', utenfor 0–100.'];
+                }
+            }
+            if ($r > 0 && isset($c['p'], $c['p_open']) && $c['p'] > $c['p_open'] + 1) {
+                $out[] = ['rule' => 'range', 'band' => $band, 'i' => $i, 'value' => (float)($c['p'] - $c['p_open']), 'basis' => $basis,
+                    'text' => "Sjansen for riktig rating ({$c['p']} %) er høyere enn sjansen for at båndet er åpent ({$c['p_open']} %)."];
+            }
+            if ($rel === null) continue;
+            $rel = (float)$rel;
+            if (empty($c['es']) && $muf > 0) {
+                $mf = rel_muf($muf, $mhz[$band], $cls === 'nvis' ? $band : null, $pd['muf_extra'] ?? null);
+                if ($mf < SANITY_MUF_FACTOR && ($rel >= SANITY_MUF_REL || $r >= 2)) {
+                    $out[] = ['rule' => 'over_muf', 'band' => $band, 'i' => $i, 'value' => max($rel, $r >= 2 ? (float)SANITY_ERROR_PP : 0.0),
+                        'basis' => $basis, 'values' => ['rel' => $rel, 'rating' => $r, 'muf' => $muf, 'mhz' => $mhz[$band]],
+                        'text' => sanity_num($mhz[$band], 2) . ' MHz med MUF ' . sanity_num($muf, 1) . ' MHz gir ' . round($rel) . ' % sjanse'
+                            . ($r >= 2 ? ' og rating «' . ($r >= 3 ? 'Meget godt' : 'Godt') . '»' : '') . '.'];
+                }
+            }
+            if (empty($c['es'])) {
+                if ($r >= 2 && $rel < SANITY_RATING_LOW) {
+                    $out[] = ['rule' => 'rating', 'band' => $band, 'i' => $i, 'value' => 100 - $rel, 'basis' => $basis,
+                        'values' => ['rel' => $rel, 'rating' => $r],
+                        'text' => 'Rating «' . ($r >= 3 ? 'Meget godt' : 'Godt') . '», men bare ' . round($rel) . ' % sjanse.'];
+                } elseif ($r === 0 && $rel >= SANITY_RATING_HIGH) {
+                    $out[] = ['rule' => 'rating', 'band' => $band, 'i' => $i, 'value' => $rel, 'basis' => $basis,
+                        'values' => ['rel' => $rel, 'rating' => $r], 'text' => 'Rating «Stengt», men ' . round($rel) . ' % sjanse.'];
+                }
+            }
+            $pc = $prev['bands'][$band] ?? null;
+            if ($pc !== null && isset($pc['rel'])) {
+                $d = abs($rel - (float)$pc['rel']);
+                // Rapporter fra ringqso løfter bare halvtimen nå, med vilje; det springet er ikke et funn.
+                if ($d >= SANITY_JUMP_TIME_PP && empty($pc['rqso']) && empty($c['rqso'])) {
+                    $out[] = ['rule' => 'jump_time', 'band' => $band, 'i' => $i, 'value' => $d, 'basis' => $basis,
+                        'values' => ['rel' => $rel, 'rel_before' => (float)$pc['rel']],
+                        'text' => 'Sjansen går fra ' . round((float)$pc['rel']) . ' % til ' . round($rel) . ' % på en halvtime.'];
+                }
+            }
+        }
+        $prev = $pd;
+    }
+    return $out;
+}
+
+/** Sjansen (rel) per steg og bånd: [i][bånd] => [rel, basis]. */
+function sanity_rels(array $hours): array
+{
+    $out = [];
+    foreach ($hours as $i => $h) {
+        foreach ($h['paths']['target']['bands'] ?? [] as $band => $c) {
+            if (isset($c['rel'])) $out[$i][$band] = [(float)$c['rel'], sanity_basis($c), (int)$c['rating']];
+        }
+    }
+    return $out;
+}
+
+/**
+ * Hele sjekken. $run(lat, lon, target, mode) gir prognosen (forecast_run), så testene kan
+ * sette inn sin egen. Gir dokumentet som skrives til data/sanity.json.
+ */
+function sanity_check(callable $run, int $now, ?array $homes = null, ?array $kms = null, ?array $azs = null,
+                      ?array $modes = null, ?float $deadline = null): array
+{
+    $t0 = microtime(true);
+    $homes = $homes ?? SANITY_HOMES;
+    $kms = $kms ?? SANITY_KM;
+    $azs = $azs ?? SANITY_AZ;
+    $modes = $modes ?? SANITY_MODES;
+    $deadline = $deadline ?? $t0 + SANITY_TIME_LIMIT_S;
+    $raw = [];   // alle funn før sammenslåingen
+    $runs = 0;
+    $complete = true;
+    $times = [];
+    $add = function (array $f, array $ctx) use (&$raw) { $raw[] = $f + $ctx; };
+
+    foreach ($homes as [$name, $lat, $lon]) {
+        foreach ($azs as $az) {
+            $prevRels = null; $prevKm = null; $prevCtx = null;
+            foreach ($kms as $km) {
+                if (microtime(true) > $deadline) { $complete = false; break 3; }
+                $to = destination((float)$lat, (float)$lon, (float)$az, (float)$km);
+                $rels = [];
+                $cls = null;
+                foreach ($modes as $mode) {
+                    $fc = $run((float)$lat, (float)$lon, $to, $mode);
+                    $runs++;
+                    $cls = $fc['target']['class'] ?? 'eu';
+                    foreach ($fc['hours'] as $i => $h) $times[$i] = $h['time'];
+                    $ctx = ['home' => $name, 'lat' => $lat, 'lon' => $lon, 'az' => $az, 'km' => $km, 'to' => $to, 'mode' => $mode, 'cls' => $cls];
+                    foreach (sanity_single($fc['hours'], $cls) as $f) $add($f, $ctx);
+                    $rels[$mode] = sanity_rels($fc['hours']);
+                }
+                $ctx = ['home' => $name, 'lat' => $lat, 'lon' => $lon, 'az' => $az, 'km' => $km, 'to' => $to, 'cls' => $cls];
+                // FT8 krever minst signal, så den skal aldri ha lavere sjanse enn CW og SSB.
+                if (isset($rels['ft8'])) {
+                    foreach ($rels['ft8'] as $i => $bands) {
+                        foreach ($bands as $band => [$rf, $basis]) {
+                            foreach (['cw', 'ssb'] as $m) {
+                                $ro = $rels[$m][$i][$band][0] ?? null;
+                                if ($ro !== null && $ro - $rf > SANITY_MODE_PP) {
+                                    $add(['rule' => 'mode', 'band' => $band, 'i' => $i, 'value' => $ro - $rf,
+                                        'basis' => array_values(array_unique(array_merge($basis, $rels[$m][$i][$band][1]))),
+                                        'values' => ['rel_ft8' => $rf, "rel_$m" => $ro],
+                                        'text' => 'FT8 får ' . round($rf) . ' %, men ' . SANITY_MODE_NAMES[$m] . ' ' . round($ro) . ' %.'],
+                                        $ctx + ['mode' => $m]);
+                                }
+                            }
+                        }
+                    }
+                }
+                // Nabomålet i samme retning: et lite skritt lenger skal ikke gi et stort sprang.
+                if ($prevRels !== null && ($km - $prevKm <= SANITY_JUMP_KM[0] || $km <= $prevKm * SANITY_JUMP_KM[1])) {
+                    foreach ($rels as $mode => $steps) {
+                        foreach ($steps as $i => $bands) {
+                            foreach ($bands as $band => [$r, $basis]) {
+                                $p = $prevRels[$mode][$i][$band] ?? null;
+                                if ($p === null) continue;
+                                $d = abs($r - $p[0]);
+                                if ($d < SANITY_JUMP_KM_PP) continue;
+                                $add(['rule' => 'jump_km', 'band' => $band, 'i' => $i, 'value' => $d,
+                                    'basis' => array_values(array_unique(array_merge($p[1], $basis))),
+                                    'values' => ['km_before' => $prevKm, 'rel_before' => $p[0], 'rel' => $r],
+                                    'text' => "$prevKm km gir " . round($p[0]) . " %, $km km gir " . round($r) . ' %'
+                                        . ($prevCtx['cls'] !== $cls ? " (avstandsklassen skifter fra {$prevCtx['cls']} til $cls)" : '') . '.'],
+                                    $ctx + ['mode' => $mode]);
+                            }
+                        }
+                    }
+                }
+                $prevRels = $rels; $prevKm = $km; $prevCtx = $ctx;
+            }
+        }
+    }
+
+    // Ett funn per regel, bånd og avstandsklasse (for sprang mellom nabomål: per avstand), med det
+    // verste tilfellet som eksempel: det samme spranget ved 400 km fra alle stedene og i alle
+    // retningene er én feil, ikke tjue.
+    $groups = [];
+    foreach ($raw as $f) {
+        $key = implode('|', [$f['rule'], $f['band'], $f['rule'] === 'jump_km' ? $f['km'] : $f['cls']]);
+        $g = $groups[$key] ?? ['worst' => null, 'cases' => [], 'places' => [], 'modes' => [], 'azimuths' => [], 'basis' => [], 'steps' => [], 'km' => []];
+        $g['km'][$f['km']] = true;
+        if ($g['worst'] === null || $f['value'] > $g['worst']['value']) $g['worst'] = $f;
+        $g['cases'][implode('|', [$f['home'], $f['az'], $f['mode']])] = true;
+        $g['steps'][$f['i']] = true;
+        $g['places'][$f['home']] = true; $g['modes'][$f['mode']] = true; $g['azimuths'][$f['az']] = true;
+        foreach ($f['basis'] as $b) $g['basis'][$b] = true;
+        $groups[$key] = $g;
+    }
+    $findings = [];
+    foreach ($groups as $g) {
+        $f = $g['worst'];
+        $sev = $f['value'] >= SANITY_ERROR_PP && !in_array($f['rule'], SANITY_WARN_ONLY, true) ? 'error' : 'warning';
+        $q = sprintf('lat=%s&lon=%s&to=%.4f,%.4f&mode=%s&step=%d&steps=%d', $f['lat'], $f['lon'], $f['to'][0], $f['to'][1], $f['mode'],
+            SANITY_STEP_MIN, SANITY_HOURS * 60 / SANITY_STEP_MIN);
+        ksort($g['steps']);
+        $findings[] = [
+            'rule' => $f['rule'], 'name' => SANITY_RULES[$f['rule']], 'severity' => $sev,
+            'band' => $f['band'], 'km' => $f['km'], 'km_range' => [min(array_keys($g['km'])), max(array_keys($g['km']))],
+            'class' => $f['cls'], 'text' => $f['text'],
+            'basis' => array_map(fn($b) => SANITY_BASIS_NAMES[$b] ?? $b, array_keys($g['basis'])),
+            'cases' => count($g['cases']), 'places' => array_keys($g['places']), 'modes' => array_keys($g['modes']),
+            'azimuths' => array_keys($g['azimuths']),
+            'from' => array_map(fn($i) => $times[$i] ?? null, [array_key_first($g['steps']), array_key_last($g['steps'])]),
+            'example' => ['place' => $f['home'], 'az' => $f['az'], 'km' => $f['km'], 'to' => sanity_locator($f['to'][0], $f['to'][1]),
+                'mode' => $f['mode'], 'time' => $times[$f['i']] ?? null, 'values' => $f['values'] ?? null, 'query' => "forecast.php?$q"],
+            'score' => round((float)$f['value'], 1),
+        ];
+    }
+    $rank = ['error' => 1, 'warning' => 0];
+    usort($findings, fn($a, $b) => [$rank[$b['severity']], $b['score'], $b['cases'], $a['km']] <=> [$rank[$a['severity']], $a['score'], $a['cases'], $b['km']]);
+    $counts = array_fill_keys(array_keys(SANITY_RULES), 0);
+    $errors = 0;
+    foreach ($findings as $f) { $counts[$f['rule']]++; if ($f['severity'] === 'error') $errors++; }
+    $cases = array_sum(array_map(fn($f) => $f['cases'], $findings));
+
+    return [
+        'time' => iso((float)$now), 'seconds' => round(microtime(true) - $t0, 1), 'complete' => $complete,
+        'checked' => ['places' => array_map(fn($h) => $h[0], $homes), 'azimuths' => $azs, 'km' => $kms, 'modes' => $modes,
+            'hours' => SANITY_HOURS, 'forecasts' => $runs],
+        'rules' => SANITY_RULES,
+        'total' => count($findings), 'errors' => $errors, 'cases' => $cases, 'by_rule' => $counts,
+        'findings' => array_slice($findings, 0, SANITY_MAX_FINDINGS),
+    ];
+}
+
+/** Skriver sjekken til $dataDir/sanity.json, med de siste kjøringene i "history". */
+function sanity_write(string $dataDir, array $doc): void
+{
+    $file = "$dataDir/sanity.json";
+    $prev = read_json_file($file);
+    $hist = $prev['history'] ?? [];
+    $hist[] = ['time' => $doc['time'], 'total' => $doc['total'], 'errors' => $doc['errors'], 'by_rule' => $doc['by_rule'],
+        'complete' => $doc['complete']];
+    $doc['history'] = array_slice($hist, -SANITY_HISTORY);
+    $tmp = "$file." . getmypid() . '.tmp';
+    file_put_contents($tmp, json_encode($doc, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION));
+    rename($tmp, $file);
+}
+
+/** Prognosen slik forecast.php regner den, for sjekken. */
+function sanity_forecast_runner(string $dataDir, int $now): callable
+{
+    $stations = [];
+    foreach (SANITY_MODES as $m) $stations[$m] = station_query(['mode' => $m])[0];
+    return fn(float $lat, float $lon, array $to, string $mode) =>
+        forecast_run($dataDir, $lat, $lon, $now, SANITY_HOURS * 60 / SANITY_STEP_MIN, SANITY_STEP_MIN, $to, $stations[$mode]);
+}
+
+if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
+    $dir = $argv[1] ?? (__DIR__ . '/../../../data');
+    $dataDir = realpath($dir);
+    if ($dataDir === false || !is_file("$dataDir/indices.json")) {
+        fwrite(STDERR, "Bruk: php sanity.php <data-mappen> (fant ikke indices.json i $dir)\n");
+        exit(2);
+    }
+    $now = time();
+    $doc = sanity_check(sanity_forecast_runner($dataDir, $now), $now);
+    sanity_write($dataDir, $doc);
+    printf("Rimelighetssjekk: %d prognoser på %s s, %d funn (%d feil)%s\n", $doc['checked']['forecasts'], $doc['seconds'],
+        $doc['total'], $doc['errors'], $doc['complete'] ? '' : ', stoppet før alt var sjekket');
+}
