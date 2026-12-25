@@ -94,7 +94,11 @@ def test_spot_obs_uses_station():
             s = ssb[pid][band]
             assert s["snr"] == o["snr"]  # SNR er fortsatt dB-Hz ved 100 W
             if o["obs"] is not None and o["obs"] > 0:
-                assert 1 <= s["obs"] <= o["obs"]
+                # Holder ikke styrken til «svakt» i SSB med 5 W, løfter spottene ikke ratingen.
+                if s.get("weak"):
+                    assert s["obs"] is None and not s["open"]
+                else:
+                    assert 1 <= s["obs"] <= o["obs"]
 
 
 STATIONS = [{"mode": "ft8", "power": 5, "gain": -6}, {"mode": "cw", "power": 400, "gain": 8},

@@ -1212,6 +1212,15 @@ const WSPR_TAU_H = 2.0;
 const WSPR_MAX_AGE_H = 2.0;
 const SPOT_WEIGHT = ['wspr' => 1.0, 'pskr' => 1.0, 'rbn' => 1.0, 'dxc' => 0.5];
 
+/** [obs, open, weak] når spottene sier at båndet går (som spot_obs i model.py): når styrken, omregnet
+ * til din stasjon, ikke holder til «svakt» i modusen, løfter spottene ikke ratingen. */
+function spot_obs(?float $snr, float $gain, ?array $levels): array
+{
+    if ($snr === null) return [null, true, false];
+    $r = snr_rate($snr + $gain, $levels);
+    return $r < 1 ? [null, false, true] : [$r, true, false];
+}
+
 function wspr_nowcast(float $lat, float $lon, array $cells, ?array $station = null): array
 {
     $gain = $station ? (float)$station['db'] : 0.0;
@@ -1244,10 +1253,13 @@ function wspr_nowcast(float $lat, float $lon, array $cells, ?array $station = nu
             $snr = $a['sw'] > 0 ? $a['snr'] / $a['sw'] : null;
             $obs = null;
             $open = $a['st'] >= WSPR_OPEN_MIN;
-            if ($open) $obs = $snr === null ? null : max(1, snr_rate($snr + $gain, $levels));
+            $weak = false;
+            if ($open) [$obs, $open, $weak] = spot_obs($snr, $gain, $levels);
             elseif (in_array($pid, WSPR_CLOSED_PATHS, true) && $a['raw'] == 0 && $a['act'] >= WSPR_ACTIVE_MIN) $obs = 0;
-            $out[$pid][$band] = ['st' => round2($a['st']), 'act' => round2($a['act']),
+            $o = ['st' => round2($a['st']), 'act' => round2($a['act']),
                 'snr' => $snr === null ? null : round($snr, 1), 'obs' => $obs, 'open' => $open, 'src' => (object)$a['src']];
+            if ($weak) $o['weak'] = true;
+            $out[$pid][$band] = $o;
         }
     }
     return $out;
@@ -1312,6 +1324,12 @@ const TARGET_SPOT_FAR = [0.15, 500.0, 1500.0];
 const TARGET_SPOT_OPEN_MIN = 1.0;
 const TARGET_SILENT_SRCS = ['wspr'];
 
+/** Vektede par før stien mot målet regnes som åpen: under Es-avstanden like mye som på kort hold. */
+function target_spot_open_min(float $km): float
+{
+    return $km < TARGET_ES_KM[0] ? WSPR_OPEN_MIN : TARGET_SPOT_OPEN_MIN;
+}
+
 function target_spot_radius(float $km): float
 {
     return clamp(TARGET_SPOT_FAR[0] * $km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2]);
@@ -1322,7 +1340,7 @@ function target_spots(float $lat, float $lon, array $path, ?array $spots, ?array
 {
     if (!$spots) return [];
     if ($path['class'] === 'nvis') {
-        $near = wspr_nowcast($lat, $lon, $spots['cells'] ?? [])['nvis'] ?? null;
+        $near = wspr_nowcast($lat, $lon, $spots['cells'] ?? [], $station)['nvis'] ?? null;
         return $near ? ['target' => $near] : [];
     }
     $tlat = (float)$path['lat']; $tlon = (float)$path['lon'];
@@ -1370,13 +1388,15 @@ function target_spots(float $lat, float $lon, array $path, ?array $spots, ?array
     foreach ($acc as $band => $a) {
         $snr = $a['sw'] > 0 ? $a['snr'] / $a['sw'] : null;
         $act = min($a['here'], $a['there']);
-        $open = $a['st'] >= TARGET_SPOT_OPEN_MIN;
+        $open = $a['st'] >= target_spot_open_min((float)$path['km']);
         $obs = null;
-        if ($open) $obs = $snr === null ? null : max(1, snr_rate($snr + ($station ? (float)$station['db'] : 0.0), $station['levels'] ?? null));
+        $weak = false;
+        if ($open) [$obs, $open, $weak] = spot_obs($snr, $station ? (float)$station['db'] : 0.0, $station['levels'] ?? null);
         elseif ($a['raw'] == 0 && $act >= WSPR_ACTIVE_MIN) $obs = 0;
         if ($a['raw'] == 0 && $obs === null) continue;
         $out[$band] = ['st' => round2($a['st']), 'act' => round2($act), 'snr' => $snr === null ? null : round($snr, 1),
             'obs' => $obs, 'open' => $open, 'src' => (object)$a['src']];
+        if ($weak) $out[$band]['weak'] = true;
     }
     return $out ? ['target' => $out] : [];
 }
