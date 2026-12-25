@@ -86,8 +86,85 @@ function rel_mix(array $parts, float $w): float
     return clamp($phys === null ? $hist : $w * $hist + (1 - $w) * $phys, REL_MIN, REL_MAX);
 }
 
+/** 0–1 som hel prosent, til forklaringen. */
+function rel_pct(float $x): int
+{
+    return (int)round(100 * clamp($x, 0.0, 1.0));
+}
+
+/** Tall med desimalkomma, til teksten. */
+function rel_num(float $x, int $dec = 1): string
+{
+    return str_replace('.', ',', (string)round($x, $dec));
+}
+
 /**
- * Legger "rel" (0–100 %) på hvert bånd i paths.target, og "snr" (median SNR i dB-Hz for din
+ * Hva sjansen for QSO bygger på, for ett bånd: "rel_basis" i paths.target. "main" er det som
+ * avgjorde prosenten mest, i denne rekkefølgen:
+ *   es      båndet går bare via sporadisk E, så sjansen er Es-sjansen
+ *   report  QSO-rapporter fra ringqso.no siste halvtime har hevet eller senket ratingen
+ *   spots   spotter (WSPR, PSKReporter, RBN, DX-cluster) mellom dere nå har hevet eller senket den
+ *   muf     frekvensen er trolig over MUF (under 50 % sjanse for at den er under)
+ *   snr     signalet er trolig for svakt for modusen (under 50 % sjanse for å nå kravet)
+ *   history MUF holder, uten SNR fra VOACAP: hvor ofte båndet har gått ved samme prognose
+ *   model   MUF og SNR holder: blandingen av historikken og det fysiske anslaget
+ * Delene er i prosent: "muf" (frekvensen under MUF), "snr" (SNR over kravet, null uten VOACAP),
+ * "history" (p_open før MUF-leddet), "w_history" (vekten på historikken) og "muf_exempt" (true
+ * når spotter eller rapporter gjorde at historikken ikke ble ganget med MUF-leddet). "text" er en
+ * ferdig setning på norsk. $parts er svaret fra rel_parts; prosenten selv kan i tillegg være
+ * etterjustert (recal_pct).
+ */
+function rel_basis(array $c, array $parts, ?float $snr, int $r0, float $mf, array $levels, float $w, float $muf, float $mhz): array
+{
+    $r = (int)$c['rating'];
+    $hist = ($c['p_open'] ?? ($r > 0 ? 60 : 10)) / 100;
+    [$histPart, $phys] = $parts;
+    $snrF = null;
+    $eff = null;
+    if ($snr !== null && !$c['es']) {
+        $eff = $snr + ($r - $r0) * ($levels[2] - $levels[0]) / 2;
+        $snrF = norm_cdf(($eff - $levels[0]) / REL_SNR_SIGMA_DB);
+    }
+    $exempt = !$c['es'] && $histPart > $hist * $mf + 1e-9;
+    $rq = (int)($c['rqso'] ?? 0);
+    $sp = (int)($c['wspr'] ?? 0);
+    $mufTxt = 'MUF ' . rel_num($muf) . ' MHz';
+    if ($c['es']) {
+        $main = 'es';
+        $text = 'Båndet går bare via sporadisk E' . (isset($c['es_p']) ? ' (sjanse for Es ' . (int)$c['es_p'] . ' %)' : '') . ', så prosenten er sjansen for Es.';
+    } elseif ($rq !== 0) {
+        $main = 'report';
+        $text = $rq > 0 ? 'QSO-rapporter fra ringqso.no siste halvtime viser at båndet går' . ($exempt ? ", selv om $mufTxt er under frekvensen" : '') . '.'
+            : 'QSO-rapporter fra ringqso.no siste halvtime viser at båndet er dårligere enn ventet.';
+    } elseif ($sp !== 0) {
+        $main = 'spots';
+        $text = $sp > 0 ? 'Spotter mellom dere siste time viser at båndet går' . ($exempt ? ", selv om $mufTxt er under frekvensen" : '') . '.'
+            : 'Spotter siste time viser at båndet er dårligere enn ventet.';
+    } elseif ($mf < 0.5) {
+        $main = 'muf';
+        $text = rel_num($mhz) . " MHz er trolig over $mufTxt (" . rel_pct($mf) . ' % sjanse for at den er under).';
+    } elseif ($snrF !== null && $snrF < 0.5) {
+        $main = 'snr';
+        $text = 'Signalet er trolig for svakt: ventet SNR ' . rel_num($eff, 0) . ' dB-Hz mot krav ' . rel_num((float)$levels[0], 0) . ' for modusen.';
+    } elseif ($snrF === null) {
+        $main = 'history';
+        $text = "Under $mufTxt. Prosenten er hvor ofte båndet har gått ved samme prognose (" . rel_pct($hist) . ' %).';
+    } else {
+        $main = 'model';
+        $text = "Under $mufTxt og ventet SNR " . rel_num($eff, 0) . ' dB-Hz mot krav ' . rel_num((float)$levels[0], 0) . ', sammen med hvor ofte båndet har gått ved samme prognose (' . rel_pct($hist) . ' %).';
+    }
+    $adjust = [];
+    if ($rq !== 0) $adjust['report'] = $rq;
+    if ($sp !== 0) $adjust['spots'] = $sp;
+    if ($r !== $r0 && $r - $r0 !== $rq + $sp) $adjust['other'] = $r - $r0 - $rq - $sp;
+    return ['main' => $main, 'text' => $text,
+        'muf' => $c['es'] ? null : rel_pct($mf), 'snr' => $snrF === null ? null : rel_pct($snrF),
+        'history' => rel_pct($hist), 'w_history' => $phys === null ? 1.0 : round($w, 2), 'muf_exempt' => $exempt,
+        'adjust' => $adjust ?: new \stdClass()];
+}
+
+/**
+ * Legger "rel" (0–100 %) og "rel_basis" (hva prosenten bygger på, se rel_basis) på hvert bånd i paths.target, og "snr" (median SNR i dB-Hz for din
  * stasjon, per bånd med VOACAP-tall) og "snr_required" på stien. Fjerner sporingsdataene fra
  * add_target(..., trace: true). Med $cal brukes vekten og etterjusteringen som er lært av
  * hvor ofte prosentene har slått til (lib/verify.php); $cls er avstandsklassen for målet.
@@ -115,9 +192,12 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
             } else {
                 $snr = null;
             }
-            $parts = rel_parts($c, $snr, (int)($tr['r0'][$name] ?? $r), rel_muf((float)$pd['muf'], $b['mhz'], $cls === 'nvis' ? $name : null, $pd['muf_extra'] ?? null), $levels);
+            $r0 = (int)($tr['r0'][$name] ?? $r);
+            $mf = rel_muf((float)$pd['muf'], $b['mhz'], $cls === 'nvis' ? $name : null, $pd['muf_extra'] ?? null);
+            $parts = rel_parts($c, $snr, $r0, $mf, $levels);
             $rel = (int)round(100 * rel_mix($parts, $w));
             $c['rel'] = $cls === null ? $rel : recal_pct($cal, 'rel', $cls, $ahead, $rel, $name);
+            $c['rel_basis'] = rel_basis($c, $parts, $snr, $r0, $mf, $levels, $w, (float)$pd['muf'], (float)$b['mhz']);
             $pd['bands'][$name] = $c;
         }
         if ($snrOut) $pd['snr'] = $snrOut;

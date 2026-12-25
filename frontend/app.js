@@ -714,6 +714,11 @@
     if (!c || c.p == null) return "";
     return " (" + c.p + " %" + (short || c.rating === 0 ? "" : ", går: " + c.p_open + " %") + ")";
   }
+  // Mot et mål (fra serveren): sjansen for QSO og hva den bygger på (rel_basis i API-et).
+  function relText(c) {
+    if (c.rel == null) return "";
+    return " · Sjanse for QSO " + c.rel + " %" + (c.rel_basis && c.rel_basis.text ? ". " + c.rel_basis.text : "");
+  }
   function firstBest(pd, max) {
     for (var i = 0; i < M.BANDS.length; i++) if (pd.bands[M.BANDS[i].name].rating === max) return pd.bands[M.BANDS[i].name];
     return null;
@@ -818,7 +823,8 @@
           (c.es_p != null && (c.es || c.es_p >= 10) ? " · sjanse for sporadisk E " + c.es_p + " %" : "") +
           (gl ? " (gråsone-forsterkning)" : "") +
           (c.wspr ? " (" + (c.wspr > 0 ? "hevet" : "senket") + " etter faktiske spotter)" : "") +
-          (c.rqso ? " (" + (c.rqso > 0 ? "hevet" : "senket") + " etter QSO-rapporter fra ringqso.no" + rqsoTime(b.name) + ")" : "") + '">' +
+          (c.rqso ? " (" + (c.rqso > 0 ? "hevet" : "senket") + " etter QSO-rapporter fra ringqso.no" + rqsoTime(b.name) + ")" : "") +
+          relText(c) + '">' +
           (c.rqso ? '<span class="rq">Q' + (c.rqso > 0 ? "↑" : "↓") + '</span>' : c.es ? "Es" : c.wspr ? (c.wspr > 0 ? "↑" : "↓") : "") + '</td>';
       });
       out += '</tr>';

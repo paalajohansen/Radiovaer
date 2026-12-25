@@ -321,10 +321,12 @@ function angle_link($dataDir, $lat, $lon, $to, $az, $km, $mhz, $t, $now, $statio
     if (!isset($b['rel']) && isset($b['p_open'])) {
         $m = $b['es'] ? 1.0 : Radiovaer\rel_muf((float)$pd['muf'], (float)$mhz, $cls === 'nvis' ? $band : null, $pd['muf_extra'] ?? null);
         $b['rel'] = (int)round(clampf($b['p_open'] * $m, 1, 99));
+        $r = (int)$b['rating'];
+        $b['rel_basis'] = Radiovaer\rel_basis($b, [$b['p_open'] / 100 * $m, null], null, $r, $m, Radiovaer\SNR_LEVELS, 1.0, (float)$pd['muf'], (float)$mhz);
     }
     return [
         'band' => $band, 'band_mhz' => Radiovaer\BANDS[$bi]['mhz'], 'time' => $h['time'], 'path' => $pid,
-        'rating' => $b['rating'], 'reliability' => $b['rel'] ?? null,
+        'rating' => $b['rating'], 'reliability' => $b['rel'] ?? null, 'reliability_basis' => $b['rel_basis'] ?? null,
         'snr' => $pd['snr'][$band] ?? null, 'snr_required' => $pd['snr_required'] ?? null,
         'p' => $b['p'] ?? null, 'p_open' => $b['p_open'] ?? null, 'es' => $b['es'] ?? false,
         'muf' => $pd['muf'], 'luf' => $pd['luf'],

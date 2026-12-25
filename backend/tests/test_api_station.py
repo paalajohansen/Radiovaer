@@ -342,3 +342,60 @@ def test_rel_muf_short_range_goes_above_muf():
     assert nv80lo < 0.05                           # MUF 1,6 MHz: stengt
     assert 0.2 < nv60 < 0.3                        # 60 m: Φ((4,3 + 0,6 − 5,36) / 0,6)
     assert nv20 < 0.01
+
+
+# ---------- Hva sjansen for QSO bygger på (rel_basis) ----------
+
+BASIS_MAIN = {"es", "report", "spots", "muf", "snr", "history", "model"}
+
+
+def test_rel_basis_on_target_bands(base):
+    _, fc = _rel(base, "&mode=ssb")
+    mains = set()
+    for h in fc["hours"]:
+        for name, b in h["paths"]["target"]["bands"].items():
+            rb = b["rel_basis"]
+            assert rb["main"] in BASIS_MAIN and rb["text"].endswith(".")
+            assert 0 <= rb["history"] <= 100 and 0 <= rb["w_history"] <= 1
+            assert (rb["muf"] is None) == b["es"]
+            if rb["main"] == "muf":
+                assert rb["muf"] < 50 and "MUF" in rb["text"]
+            if rb["main"] == "snr":
+                assert rb["snr"] < 50 and rb["muf"] >= 50
+            if rb["main"] == "model":
+                assert rb["snr"] >= 50 and rb["muf"] >= 50
+            mains.add(rb["main"])
+    assert {"muf"} <= mains and mains & {"model", "snr", "history"}
+    assert "rel_basis" not in fc["hours"][0]["paths"]["eu"]["bands"]["40m"]
+
+
+def test_rel_basis_in_angle_link(base):
+    q = "&mode=ssb&power=100&antenna=dipole"
+    link = get(base, "angle.php?locator=JO59jw&to=JO49hx&mhz=3.65" + q)["link"]
+    assert link["reliability_basis"]["main"] in BASIS_MAIN
+    km = get(base, "angle.php?km=800&mhz=28.5&link=1")["link"]["reliability_basis"]
+    assert km["main"] in BASIS_MAIN and km["snr"] is None
+
+
+def _basis(cell, parts, snr, r0, mf, muf=2.5, mhz=50.3):
+    php = ROOT / "frontend" / "api" / "v1" / "lib" / "reliability.php"
+    code = (f"require '{php}'; use Radiovaer as M;"
+            f"echo json_encode(M\\rel_basis(json_decode('{json.dumps(cell)}', true), {json.dumps(parts)}, "
+            f"{'null' if snr is None else snr}, {r0}, {mf}, [37.0, 45.0, 53.0], 0.5, {muf}, {mhz}));")
+    return json.loads(subprocess.run(["php", "-r", code], capture_output=True, text=True, check=True).stdout)
+
+
+def test_rel_basis_explains_spots_over_muf():
+    """Saken fra 25. desember: 6 m på 420 km med MUF 2,5 og en spott som hevet båndet."""
+    rb = _basis({"rating": 1, "es": False, "p_open": 80, "wspr": 1}, [0.8, None], None, 0, 0.0)
+    assert rb["main"] == "spots" and rb["muf_exempt"] is True and rb["muf"] == 0
+    assert "MUF 2,5 MHz" in rb["text"] and rb["adjust"] == {"spots": 1}
+    # Uten spotter: MUF avgjør.
+    rb = _basis({"rating": 0, "es": False, "p_open": 10}, [0.0, None], None, 0, 0.0)
+    assert rb["main"] == "muf" and rb["muf_exempt"] is False
+    rb = _basis({"rating": 2, "es": False, "p_open": 70, "rqso": 1}, [0.7, 0.6], 40.0, 1, 0.99, 9.0, 7.1)
+    assert rb["main"] == "report" and rb["adjust"] == {"report": 1}
+    rb = _basis({"rating": 1, "es": True, "p_open": 40, "es_p": 40}, [0.4, None], None, 0, 0.0)
+    assert rb["main"] == "es" and rb["muf"] is None and "40 %" in rb["text"]
+    rb = _basis({"rating": 1, "es": False, "p_open": 70}, [0.7, 0.1], 20.0, 1, 0.99, 9.0, 7.1)
+    assert rb["main"] == "snr" and "krav 37" in rb["text"]
