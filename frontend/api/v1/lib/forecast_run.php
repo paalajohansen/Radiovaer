@@ -241,6 +241,25 @@ function station_with_remote(array $st, ?float $toPowerW, ?float $toGainDbi, ?st
     return $st;
 }
 
+/** Forklaringen av sjansen for QSO ("rel_basis") nær grensene mellom avstandsklassene: forklaringen er fra
+ * klassen målet hører mest til, men prosenten er blandet av begge (blend_target), så det sies, og vektene
+ * står i "blend". */
+function blend_rel_basis(array $hours, array $blend): array
+{
+    $names = ['nvis' => 'kort hold', 'eu' => 'Europa-avstanden', 'dx' => 'DX'];
+    $txt = ' Nær grensen mellom ' . $names[$blend[0]['class']] . ' og ' . $names[$blend[1]['class']] . ' er prosenten blandet av begge ('
+        . implode(', ', array_map(fn($v) => (int)round(100 * $v['w']) . ' % ' . $names[$v['class']], $blend)) . ').';
+    foreach ($hours as $i => $h) {
+        foreach ($h['paths']['target']['bands'] ?? [] as $band => $c) {
+            if (!isset($c['rel_basis'])) continue;
+            $c['rel_basis']['blend'] = $blend;
+            $c['rel_basis']['text'] .= $txt;
+            $hours[$i]['paths']['target']['bands'][$band] = $c;
+        }
+    }
+    return $hours;
+}
+
 /**
  * Hele prognosen for ett sted, eventuelt med mål og egen stasjon, slik forecast.php svarer
  * (uten api-innpakningen). Kaster RuntimeException når romværdata mangler.
@@ -303,35 +322,29 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     $fc = forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin, $cal, $target !== null, $station);
 
     // Mål: prognose langs storsirkelen mot målet, med ionosonder der stien reflekteres og
-    // VOACAP-tabellene for den retningen og avstanden.
-    $tinfo = null;
-    if ($target) {
-        $path = target_path($lat, $lon, $target[0], $target[1]);
-        $tnc = nowcast_target($lat, $lon, $now, $stations, $sfi, $kpAt, $path, $tec);
-        $vt = null;
-        if ($meta && !empty($meta['targets']) && $path['class'] !== 'nvis') {
-            $corners = [];
-            foreach (target_corners($lat, $lon, $meta['lats'], $meta['lons']) as [$la, $lo]) {
-                $corners[] = read_json_file("$dataDir/voacap/dir/{$la}_{$lo}.json");
-            }
-            if (!in_array(null, $corners, true)) $vt = voacap_target($lat, $lon, $corners, $path['az'], $path['km']);
+    // VOACAP-tabellene for den retningen og avstanden. Nær grensene mellom avstandsklassene
+    // (300–500 km og 2000–3000 km) regnes målet for begge klassene og blandes til slutt
+    // (target_blend og blend_target), så sjansen ikke hopper ved 400 eller 2500 km.
+    $path = $target ? target_path($lat, $lon, $target[0], $target[1]) : null;
+    $blend = $path ? target_blend((float)$path['km']) : [];
+    $farClass = (bool)array_filter($blend, fn($v) => $v['class'] !== 'nvis');
+    $vt = null;
+    if ($path && $meta && !empty($meta['targets']) && $farClass) {
+        $corners = [];
+        foreach (target_corners($lat, $lon, $meta['lats'], $meta['lons']) as [$la, $lo]) {
+            $corners[] = read_json_file("$dataDir/voacap/dir/{$la}_{$lo}.json");
         }
-        $fc = add_target($fc, $lat, $lon, $path, $sfi, $kpAt, $tnc, $vt, $vsfi, $events, $cal, $station, true);
-        // SNR fra VOACAP (trace) trengs bare for sjansen for QSO mot målet; ikke med i svaret.
-        foreach ($fc as &$fh) foreach (PATHS as $pp) unset($fh['paths'][$pp['id']]['snr']);
-        unset($fh);
-        $tinfo = ['lat' => $target[0], 'lon' => $target[1], 'km' => $path['km'], 'az' => $path['az'], 'hops' => $path['hops'],
-            'class' => $path['class'], 'points' => $path['points'], 'voacap' => $vt !== null, 'nowcast' => $tnc];
+        if (!in_array(null, $corners, true)) $vt = voacap_target($lat, $lon, $corners, $path['az'], $path['km']);
     }
 
-    // Til slutt: flytt de nærmeste timene mot det spottene rundt stedet viser nå.
+    // Spottene rundt stedet nå, til slutt i hver variant under.
     if ($wspr) {
         array_unshift($sets, ['time' => $wspr['time'], 'cells' => $wspr['cells']]);
         $sources = ['wspr' => ['time' => $wspr['time'], 'from' => $wsrc, 'cells' => count($wspr['cells'])]] + $sources;
     }
     // Mot et mål: også WSPR-spotparene med én ende nær stedet (PSKReporter, RBN og
     // DX-cluster har sine par med i settene over).
-    if ($target && $tinfo['class'] !== 'nvis') {
+    if ($path && $farClass) {
         $wl = wspr_links_latest($lat, $lon, $now);
         if ($wl) {
             $sets[] = ['time' => $wl['time'], 'cells' => [], 'links' => $wl['links'], 'link_srcs' => ['wspr']];
@@ -339,49 +352,77 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
         }
     }
     $spots = merge_spots($sets);
-    $wn = null;
-    $cobs = null;
-    if ($spots) {
-        $wn = wspr_nowcast($lat, $lon, $spots['cells'], $station);
-        $fc = apply_wspr($fc, $wn, parse_time($spots['time']));
-        $cobs = $wn;
-        // Og stien mot målet mot det spotparene mellom stedet og målet viser.
-        if ($target) {
-            $tobs = target_spots($lat, $lon, $path, $spots, $station);
-            $fc = apply_wspr($fc, $tobs, parse_time($spots['time']));
-            $tinfo['spots'] = ['time' => $spots['time'], 'radius_km' => round(target_spot_radius((float)$path['km'])),
-                'obs' => (object)($tobs['target'] ?? [])];
-            if (!empty($tobs['target'])) $cobs['target'] = $tobs['target'];
-        }
-    }
-
-    // Rapporter fra ringqso.no siste halvtime (lib/ringqso.php): det deltakerne faktisk hørte. De kan
-    // heve bare steget som gjelder nå, og vekten faller med en tidskonstant på 10 minutter.
-    $rq = null;
+    $wn = $spots ? wspr_nowcast($lat, $lon, $spots['cells'], $station) : null;
     $rqRep = rqso_recent($now);
-    if ($rqRep) {
-        $rqObs = rqso_nowcast($lat, $lon, $rqRep, $now, $station, $target ? $path : null);
-        if ($rqObs) {
-            $fc = apply_rqso($fc, $rqObs, $now);
-            $rq = ['time' => iso((float)max(array_map(fn($r) => (int)$r['ts'], $rqRep))), 'obs' => $rqObs];
-        }
-    }
 
-    // Hvor sikker hver rating er ("p" og "p_open" i %), fra historikken i kalibreringen (lib/confidence.php)
-    // og spottene nå. Uten historikk brukes modellens startverdier.
-    $fc = apply_confidence($fc, $cal, $cobs, $spots ? parse_time($spots['time']) : null, $target ? $path['class'] : null);
-    // Mot et mål: sjansen for QSO i prosent ("rel") for stasjonene og modusen (lib/reliability.php).
-    if ($target) {
-        $fc = apply_reliability($fc, $station, $cal, $path['class']);
-        // Spotter mellom dere som var for svake for modusen (obs "weak"), og derfor ikke hevet båndet:
-        // nevnes i forklaringen for steget nå.
-        foreach ((array)($tinfo['spots']['obs'] ?? []) as $band => $o) {
-            $rb = $fc[0]['paths']['target']['bands'][$band]['rel_basis'] ?? null;
-            if (empty(((array)$o)['weak']) || $rb === null || $rb['main'] === 'spots') continue;
-            $rb['spots_weak'] = true;
-            $rb['text'] .= ' Spotter er hørt mellom dere, men for svake for modusen.';
-            $fc[0]['paths']['target']['bands'][$band]['rel_basis'] = $rb;
+    // Resten av prognosen for én avstandsklasse mot målet (eller uten mål).
+    $finish = function (array $fc, ?array $path) use ($lat, $lon, $now, $stations, $sfi, $kpAt, $tec, $vt, $vsfi,
+                                                      $events, $cal, $station, $spots, $wn, $rqRep): array {
+        $tinfo = null;
+        if ($path) {
+            $tnc = nowcast_target($lat, $lon, $now, $stations, $sfi, $kpAt, $path, $tec);
+            $pvt = $path['class'] !== 'nvis' ? $vt : null;
+            $fc = add_target($fc, $lat, $lon, $path, $sfi, $kpAt, $tnc, $pvt, $vsfi, $events, $cal, $station, true);
+            // SNR fra VOACAP (trace) trengs bare for sjansen for QSO mot målet; ikke med i svaret.
+            foreach ($fc as &$fh) foreach (PATHS as $pp) unset($fh['paths'][$pp['id']]['snr']);
+            unset($fh);
+            $tinfo = ['lat' => $path['lat'], 'lon' => $path['lon'], 'km' => $path['km'], 'az' => $path['az'], 'hops' => $path['hops'],
+                'class' => $path['class'], 'points' => $path['points'], 'voacap' => $pvt !== null, 'nowcast' => $tnc];
         }
+        // Flytt de nærmeste timene mot det spottene rundt stedet viser nå.
+        $cobs = null;
+        if ($spots) {
+            $fc = apply_wspr($fc, $wn, parse_time($spots['time']));
+            $cobs = $wn;
+            // Og stien mot målet mot det spotparene mellom stedet og målet viser.
+            if ($path) {
+                $tobs = target_spots($lat, $lon, $path, $spots, $station);
+                $fc = apply_wspr($fc, $tobs, parse_time($spots['time']));
+                $tinfo['spots'] = ['time' => $spots['time'], 'radius_km' => round(target_spot_radius((float)$path['km'])),
+                    'obs' => (object)($tobs['target'] ?? [])];
+                if (!empty($tobs['target'])) $cobs['target'] = $tobs['target'];
+            }
+        }
+        // Rapporter fra ringqso.no siste halvtime (lib/ringqso.php): det deltakerne faktisk hørte. De kan
+        // heve bare steget som gjelder nå, og vekten faller med en tidskonstant på 10 minutter.
+        $rq = null;
+        if ($rqRep) {
+            $rqObs = rqso_nowcast($lat, $lon, $rqRep, $now, $station, $path);
+            if ($rqObs) {
+                $fc = apply_rqso($fc, $rqObs, $now);
+                $rq = ['time' => iso((float)max(array_map(fn($r) => (int)$r['ts'], $rqRep))), 'obs' => $rqObs];
+            }
+        }
+        // Hvor sikker hver rating er ("p" og "p_open" i %), fra historikken i kalibreringen (lib/confidence.php)
+        // og spottene nå. Uten historikk brukes modellens startverdier.
+        $fc = apply_confidence($fc, $cal, $cobs, $spots ? parse_time($spots['time']) : null, $path ? $path['class'] : null);
+        // Mot et mål: sjansen for QSO i prosent ("rel") for stasjonene og modusen (lib/reliability.php).
+        if ($path) {
+            $fc = apply_reliability($fc, $station, $cal, $path['class']);
+            // Spotter mellom dere som var for svake for modusen (obs "weak"), og derfor ikke hevet båndet:
+            // nevnes i forklaringen for steget nå.
+            foreach ((array)($tinfo['spots']['obs'] ?? []) as $band => $o) {
+                $rb = $fc[0]['paths']['target']['bands'][$band]['rel_basis'] ?? null;
+                if (empty(((array)$o)['weak']) || $rb === null || $rb['main'] === 'spots') continue;
+                $rb['spots_weak'] = true;
+                $rb['text'] .= ' Spotter er hørt mellom dere, men for svake for modusen.';
+                $fc[0]['paths']['target']['bands'][$band]['rel_basis'] = $rb;
+            }
+        }
+        return [$fc, $tinfo, $rq];
+    };
+
+    if (!$path) {
+        [$fc, $tinfo, $rq] = $finish($fc, null);
+    } else {
+        $runs = [];
+        foreach ($blend as $v) $runs[] = $finish($fc, target_as_class($path, $v['class'])) + [3 => (float)$v['w']];
+        $main = (int)array_search($path['class'], array_column($blend, 'class'), true);
+        $fc = blend_target(array_map(fn($r) => [$r[0], $r[3]], $runs), $main);
+        [, $tinfo, $rq] = $runs[$main];
+        $tinfo['blend'] = count($blend) > 1 ? $blend : null;
+        $tinfo['voacap'] = $vt !== null;
+        if (count($blend) > 1) $fc = blend_rel_basis($fc, $blend);
     }
 
     return [
