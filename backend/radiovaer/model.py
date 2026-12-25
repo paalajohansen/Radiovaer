@@ -1503,6 +1503,23 @@ WSPR_MAX_AGE_H = 2.0
 SPOT_WEIGHT = {"wspr": 1.0, "pskr": 1.0, "rbn": 1.0, "dxc": 0.5}
 
 
+def spot_obs(snr: float | None, gain: float, levels) -> tuple[int | None, bool, bool]:
+    """(obs, open, weak) for et bånd der spottene sier at det går.
+
+    Spottene beviser bare at signalet kom fram med den styrken de ble hørt med.
+    Holder ikke styrken (omregnet til din stasjon) kravet for «svakt» i modusen,
+    for eksempel et svakt FT8-signal via tropo eller nordlys når du vil køre SSB,
+    løfter de ikke ratingen: da er obs None, open False og weak True.
+    Uten SNR (DX-cluster) er båndet bare åpent (obs None).
+    """
+    if snr is None:
+        return None, True, False
+    r = snr_rate(snr + gain, levels)
+    if r < 1:
+        return None, False, True
+    return r, True, False
+
+
 def wspr_nowcast(lat: float, lon: float, cells: list[dict], station: dict | None = None) -> dict:
     """Hva spottene rundt stedet sier om hvert bånd og hver avstand.
 
@@ -1541,13 +1558,16 @@ def wspr_nowcast(lat: float, lon: float, cells: list[dict], station: dict | None
             snr = a["snr"] / a["sw"] if a["sw"] > 0 else None
             obs = None
             is_open = a["st"] >= WSPR_OPEN_MIN
+            weak = False
             if is_open:
-                obs = None if snr is None else max(1, snr_rate(snr + gain, levels))
+                obs, is_open, weak = spot_obs(snr, gain, levels)
             elif pid in WSPR_CLOSED_PATHS and a["raw"] == 0 and a["act"] >= WSPR_ACTIVE_MIN:
                 obs = 0
-            out.setdefault(pid, {})[band] = {"st": round(a["st"], 2), "act": round(a["act"], 2),
-                                            "snr": None if snr is None else round(snr, 1), "obs": obs,
-                                            "open": is_open, "src": a["src"]}
+            o = {"st": round(a["st"], 2), "act": round(a["act"], 2),
+                 "snr": None if snr is None else round(snr, 1), "obs": obs, "open": is_open, "src": a["src"]}
+            if weak:
+                o["weak"] = True
+            out.setdefault(pid, {})[band] = o
     return out
 
 
@@ -1888,11 +1908,19 @@ TARGET_SPOT_FAR = (0.15, 500.0, 1500.0)  # andel, minst km, høyst km
 # Så mange par (vektet etter avstand i begge ender og kilde) før stien regnes
 # som åpen. Ett tydelig par holder: det er direkte bevis for akkurat denne stien.
 TARGET_SPOT_OPEN_MIN = 1.0
+# Under Es-avstanden (TARGET_ES_KM[0]) kreves like mye som på kort hold (WSPR_OPEN_MIN):
+# der kan ett enkelt par være tropo, nordlys eller meteorer, ikke ionosfæren banen regnes på,
+# og grensen mot kort hold ved 400 km skal ikke gi et sprang.
 # Bare disse kildene kan si at stien er stille. WSPR-stasjoner sender og lytter
 # i samme mønster over hele verden, så aktivitet i begge ender uten ett eneste par
 # betyr noe. RBN-skimmere hører bare dem som kaller CQ, og to skimmere hører
 # aldri hverandre, så der betyr stillhet ingenting.
 TARGET_SILENT_SRCS = ("wspr",)
+
+
+def target_spot_open_min(km: float) -> float:
+    """Så mange vektede par som trengs før stien mot målet regnes som åpen."""
+    return WSPR_OPEN_MIN if km < TARGET_ES_KM[0] else TARGET_SPOT_OPEN_MIN
 
 
 def target_spot_radius(km: float) -> float:
@@ -1915,7 +1943,7 @@ def target_spots(lat: float, lon: float, path: dict, spots: dict | None, station
     if not spots:
         return {}
     if path["class"] == "nvis":
-        near = wspr_nowcast(lat, lon, spots.get("cells") or []).get("nvis")
+        near = wspr_nowcast(lat, lon, spots.get("cells") or [], station).get("nvis")
         return {"target": near} if near else {}
     tlat, tlon = path["lat"], path["lon"]
     rt = target_spot_radius(path["km"])
@@ -1956,17 +1984,20 @@ def target_spots(lat: float, lon: float, path: dict, spots: dict | None, station
     for band, a in acc.items():
         snr = a["snr"] / a["sw"] if a["sw"] > 0 else None
         act = min(a["here"], a["there"])
-        is_open = a["st"] >= TARGET_SPOT_OPEN_MIN
+        is_open = a["st"] >= target_spot_open_min(path["km"])
         obs = None
+        weak = False
         if is_open:
-            obs = None if snr is None else max(1, snr_rate(snr + (station["db"] if station else 0.0),
-                                                           station["levels"] if station else SNR_LEVELS))
+            obs, is_open, weak = spot_obs(snr, station["db"] if station else 0.0,
+                                          station["levels"] if station else SNR_LEVELS)
         elif a["raw"] == 0 and act >= WSPR_ACTIVE_MIN:
             obs = 0
         if a["raw"] == 0 and obs is None:
             continue
         out[band] = {"st": round(a["st"], 2), "act": round(act, 2), "snr": None if snr is None else round(snr, 1),
                      "obs": obs, "open": is_open, "src": a["src"]}
+        if weak:
+            out[band]["weak"] = True
     return {"target": out} if out else {}
 
 

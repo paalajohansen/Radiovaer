@@ -904,6 +904,13 @@
   var WSPR_CLOSED_PATHS = ["eu", "dx"], WSPR_TAU_H = 2, WSPR_MAX_AGE_H = 2;
   var SPOT_WEIGHT = { wspr: 1, pskr: 1, rbn: 1, dxc: 0.5 };
 
+  // [obs, open, weak] når spottene sier at båndet går (som spot_obs i model.py): holder ikke styrken
+  // til «svakt» i modusen for din stasjon, løfter spottene ikke ratingen.
+  function spotObs(snr, gain, levels) {
+    if (snr == null) return [null, true, false];
+    var r = snrRate(snr + gain, levels);
+    return r < 1 ? [null, false, true] : [r, true, false];
+  }
   function wsprNowcast(lat, lon, cells, station) {
     var acc = {}, out = {}, gain = station ? station.db : 0, levels = station ? station.levels : SNR_LEVELS;
     (cells || []).forEach(function (c) {
@@ -924,11 +931,12 @@
     });
     Object.keys(acc).forEach(function (pid) {
       Object.keys(acc[pid]).forEach(function (band) {
-        var a = acc[pid][band], snr = a.sw > 0 ? a.snr / a.sw : null, obs = null, open = a.st >= WSPR_OPEN_MIN;
-        if (open) obs = snr == null ? null : Math.max(1, snrRate(snr + gain, levels));
+        var a = acc[pid][band], snr = a.sw > 0 ? a.snr / a.sw : null, obs = null, open = a.st >= WSPR_OPEN_MIN, weak = false;
+        if (open) { var so = spotObs(snr, gain, levels); obs = so[0]; open = so[1]; weak = so[2]; }
         else if (WSPR_CLOSED_PATHS.indexOf(pid) >= 0 && a.raw === 0 && a.act >= WSPR_ACTIVE_MIN) obs = 0;
         out[pid] = out[pid] || {};
         out[pid][band] = { st: round2(a.st), act: round2(a.act), snr: snr == null ? null : Math.round(snr * 10) / 10, obs: obs, open: open, src: a.src };
+        if (weak) out[pid][band].weak = true;
       });
     });
     return out;
@@ -1249,13 +1257,15 @@
   // ---------- Spotter mot målet (som target_spots i model.py) ----------
   var TARGET_SPOT_FAR = [0.15, 500, 1500], TARGET_SPOT_OPEN_MIN = 1, TARGET_SILENT_SRCS = ["wspr"];
 
+  // Under Es-avstanden kreves like mange par som på kort hold (som target_spot_open_min i model.py).
+  function targetSpotOpenMin(km) { return km < TARGET_ES_KM[0] ? WSPR_OPEN_MIN : TARGET_SPOT_OPEN_MIN; }
   function targetSpotRadius(km) { return clamp(TARGET_SPOT_FAR[0] * km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2]); }
 
   /* Spotpar mellom stedet og målet → {target: {bånd: {st, act, snr, obs, open, src}}} for applyWspr. */
   function targetSpots(lat, lon, path, spots, station) {
     if (!spots) return {};
     if (path["class"] === "nvis") {
-      var near = wsprNowcast(lat, lon, spots.cells || []).nvis;
+      var near = wsprNowcast(lat, lon, spots.cells || [], station).nvis;
       return near ? { target: near } : {};
     }
     var tlat = path.lat, tlon = path.lon, rt = targetSpotRadius(path.km), acc = {};
@@ -1283,11 +1293,12 @@
     });
     var out = {}, any = false;
     Object.keys(acc).forEach(function (band) {
-      var a = acc[band], snr = a.sw > 0 ? a.snr / a.sw : null, act = Math.min(a.here, a.there), open = a.st >= TARGET_SPOT_OPEN_MIN, obs = null;
-      if (open) obs = snr == null ? null : Math.max(1, snrRate(snr + (station ? station.db : 0), station ? station.levels : null));
+      var a = acc[band], snr = a.sw > 0 ? a.snr / a.sw : null, act = Math.min(a.here, a.there), open = a.st >= targetSpotOpenMin(path.km), obs = null, weak = false;
+      if (open) { var so = spotObs(snr, station ? station.db : 0, station ? station.levels : null); obs = so[0]; open = so[1]; weak = so[2]; }
       else if (a.raw === 0 && act >= WSPR_ACTIVE_MIN) obs = 0;
       if (a.raw === 0 && obs == null) return;
       out[band] = { st: round2(a.st), act: round2(act), snr: snr == null ? null : Math.round(snr * 10) / 10, obs: obs, open: open, src: a.src };
+      if (weak) out[band].weak = true;
       any = true;
     });
     return any ? { target: out } : {};

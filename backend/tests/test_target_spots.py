@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 OSLO = (59.91, 10.75)
 NEW_YORK = (40.71, -74.0)
 TOKYO = (35.68, 139.69)
+VERDAL = (63.79, 11.48)
 T = NOW.isoformat().replace("+00:00", "Z")
 
 
@@ -92,6 +93,28 @@ def test_near_target_uses_local_near_path_spots():
     assert t["target"] == model.wspr_nowcast(*OSLO, cells)["nvis"]
 
 
+def test_weak_or_single_spots_do_not_open_6m_below_es_distance():
+    """Pål 2026-12-25: ringqso viste 81 % for 6 m SSB mot Verdal (420 km) med MUF 2,5 og uten Es."""
+    path = model.target_path(*OSLO, *VERDAL)
+    assert path["class"] != "nvis" and path["km"] < model.TARGET_ES_KM[0]
+    ssb = model.station_profile("ssb", 100, 2)
+    one = {"src": "pskr", "band": "6m", "a": [59.5, 10.5], "b": [63.5, 11.0], "n": 1, "snr": 50.0}
+    # Ett par holder ikke under Es-avstanden (like mye som på kort hold kreves).
+    o = model.target_spots(*OSLO, path, _spots([one]), ssb)["target"]["6m"]
+    assert not o["open"] and o["obs"] is None
+    # Flere par, men for svake for SSB: båndet lever, men ratingen løftes ikke.
+    weak = {**one, "n": 3, "snr": 20.0}
+    o = model.target_spots(*OSLO, path, _spots([weak]), ssb)["target"]["6m"]
+    assert o["weak"] and not o["open"] and o["obs"] is None
+    # Uten modus (krav 15 dB-Hz) holder de samme parene til «svakt».
+    o = model.target_spots(*OSLO, path, _spots([weak]))["target"]["6m"]
+    assert o["open"] and o["obs"] >= 1 and "weak" not in o
+    # Over Es-avstanden holder fortsatt færre par (TARGET_SPOT_OPEN_MIN).
+    roma = model.target_path(*OSLO, 41.9, 12.5)
+    far = {**one, "b": [41.9, 12.5], "n": 2}
+    assert model.target_spots(*OSLO, roma, _spots([far]))["target"]["6m"]["open"]
+
+
 def test_apply_moves_target_path_and_decays():
     start = datetime(2026, 12, 8, 20, tzinfo=timezone.utc)
     hours = model.forecast(*OSLO, start, 6, 150, lambda _t: 2)
@@ -123,6 +146,13 @@ def _jobs():
     # Egen stasjon: QRP SSB og FT8 med beam mot New York.
     out.append({**out[0], "name": "new_york_ssb_qrp", "station": {"mode": "ssb", "power": 5, "gain": 0}})
     out.append({**out[0], "name": "new_york_ft8_beam", "station": {"mode": "ft8", "power": 100, "gain": 7}})
+    # 6 m mot Verdal (420 km, under Es-avstanden): ett svakt FT8-par, i SSB og uten modus.
+    six = [{"src": "pskr", "band": "6m", "a": [59.5, 10.5], "b": [63.5, 11.0], "n": 1, "snr": 20.0}]
+    vsets = [{"time": T, "cells": [], "links": six, "link_srcs": ["pskr"]}]
+    out.append({"name": "verdal_6m_ssb", "tlat": VERDAL[0], "tlon": VERDAL[1], "sets": vsets,
+                "station": {"mode": "ssb", "power": 100, "gain": 2}})
+    out.append({"name": "verdal_6m_strong", "tlat": VERDAL[0], "tlon": VERDAL[1],
+                "sets": [{**vsets[0], "links": [{**six[0], "n": 3, "snr": 50.0}]}]})
     return out
 
 
