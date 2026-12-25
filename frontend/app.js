@@ -120,28 +120,45 @@
     var sp = stationProfile();
     var ws = M.mergeSpots([state.wspr, state.spots]), wn = ws ? M.wsprNowcast(p.lat, p.lon, ws.cells, sp) : null;
     // Kalibreringen mot spotter over tid (data/calib/calibration.json, regnet ut på serveren hvert døgn).
-    var hours = M.forecast(p.lat, p.lon, now, STEPS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc), STEP_MIN, state.calib, false, sp);
-    // Mot et valgt mål: langs storsirkelen, med ionosonder der stien reflekteres og VOACAP for den retningen.
-    var tg = null;
-    if (state.target) {
-      var tp = M.targetPath(p.lat, p.lon, state.target.lat, state.target.lon);
-      var tnc = state.ionosondes ? M.nowcastTarget(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt, tp, tec) : none;
-      var vt = voacapTargetHere(tp), tsfi = meta ? M.sfiFromSsn(meta.ssn) : null;
-      M.addTarget(hours, p.lat, p.lon, tp, sfi, kpAt, tnc, vt, tsfi, events, state.calib, sp);
-      tg = { path: tp, nowcast: tnc, voacap: !!vt, vt: vt };
+    var base = M.forecast(p.lat, p.lon, now, STEPS, sfi, kpAt, corr, vc, vsfi, events, measuredPaths(nc), STEP_MIN, state.calib, false, sp);
+    // Resten av prognosen for én avstandsklasse mot målet (eller uten mål), på en kopi av timene.
+    function finish(tp) {
+      var hours = JSON.parse(JSON.stringify(base)), tg = null;
+      // Mot et valgt mål: langs storsirkelen, med ionosonder der stien reflekteres og VOACAP for den retningen.
+      if (tp) {
+        var tnc = state.ionosondes ? M.nowcastTarget(p.lat, p.lon, now, state.ionosondes.stations, sfi, kpAt, tp, tec) : none;
+        var vt = voacapTargetHere(tp), tsfi = meta ? M.sfiFromSsn(meta.ssn) : null;
+        M.addTarget(hours, p.lat, p.lon, tp, sfi, kpAt, tnc, vt, tsfi, events, state.calib, sp);
+        tg = { path: tp, nowcast: tnc, voacap: !!vt && tp["class"] !== "nvis", vt: vt };
+      }
+      if (wn) M.applyWspr(hours, wn, Date.parse(ws.time));
+      // Stien mot målet flyttes mot det spotparene mellom stedet og målet viser (RBN og DX-cluster
+      // fra timesjobben; serveren legger til WSPR og PSKReporter).
+      var cobs = wn ? Object.assign({}, wn) : null;
+      if (tg && ws) {
+        var tobs = M.targetSpots(p.lat, p.lon, tg.path, ws, sp);
+        M.applyWspr(hours, tobs, Date.parse(ws.time));
+        tg.spots = { time: ws.time, radius_km: Math.round(M.targetSpotRadius(tg.path.km)), obs: tobs.target || {} };
+        if (tobs.target) { cobs = cobs || {}; cobs.target = tobs.target; }
+      }
+      // Hvor sikker hver rating er (p og p_open i %), fra historikken i kalibreringen og spottene nå.
+      M.applyConfidence(hours, state.calib, cobs, ws ? Date.parse(ws.time) : null, tg ? tg.path["class"] : null);
+      return { hours: hours, tg: tg };
     }
-    if (wn) M.applyWspr(hours, wn, Date.parse(ws.time));
-    // Stien mot målet flyttes mot det spotparene mellom stedet og målet viser (RBN og DX-cluster
-    // fra timesjobben; serveren legger til WSPR og PSKReporter).
-    var cobs = wn ? Object.assign({}, wn) : null;
-    if (tg && ws) {
-      var tobs = M.targetSpots(p.lat, p.lon, tg.path, ws, sp);
-      M.applyWspr(hours, tobs, Date.parse(ws.time));
-      tg.spots = { time: ws.time, radius_km: Math.round(M.targetSpotRadius(tg.path.km)), obs: tobs.target || {} };
-      if (tobs.target) { cobs = cobs || {}; cobs.target = tobs.target; }
+    var hours, tg = null;
+    if (!state.target) hours = finish(null).hours;
+    else {
+      // Nær grensene mellom avstandsklassene (300–500 km og 2000–3000 km) regnes målet for begge
+      // klassene og blandes, så tallene ikke hopper ved 400 eller 2500 km (som forecast_run.php).
+      var tp0 = M.targetPath(p.lat, p.lon, state.target.lat, state.target.lon), blend = M.targetBlend(tp0.km);
+      var runs = blend.map(function (v) { return finish(M.targetAsClass(tp0, v["class"])); });
+      var main = Math.max(0, blend.map(function (v) { return v["class"]; }).indexOf(tp0["class"]));
+      hours = M.blendTarget(runs.map(function (r, i) { return [r.hours, blend[i].w]; }), main);
+      tg = runs[main].tg;
+      tg.path = tp0;
+      tg.blend = blend.length > 1 ? blend : null;
+      tg.voacap = runs.some(function (r) { return r.tg.voacap; });
     }
-    // Hvor sikker hver rating er (p og p_open i %), fra historikken i kalibreringen og spottene nå.
-    M.applyConfidence(hours, state.calib, cobs, ws ? Date.parse(ws.time) : null, tg ? tg.path["class"] : null);
     state.data = {
       sfi: sfi, kpNow: kpNow, ssn: Math.round(M.ssnFromSfi(sfi)),
       locator: toLocator(p.lat, p.lon), gm: M.geomagLat(p.lat, p.lon), nowcast: nc, voacap: !!vc,
@@ -168,7 +185,10 @@
       if (state.place !== place || state.data !== local || !f.hours || f.hours.length !== local.hours.length) return;
       if (state.target !== target || (target && !f.target)) return;
       local.hours = f.hours;
-      if (target) { local.target.nowcast = f.target.nowcast; local.target.voacap = f.target.voacap; local.target.spots = f.target.spots || null; }
+      if (target) {
+        local.target.nowcast = f.target.nowcast; local.target.voacap = f.target.voacap; local.target.spots = f.target.spots || null;
+        local.target.blend = f.target.blend || null;
+      }
       local.nowcast = f.nowcast;
       if (f.solar_wind) local.solarWind = f.solar_wind;
       local.wspr = f.wspr ? f.wspr.obs : null;
@@ -747,7 +767,13 @@
           " (" + ((nc.factor - 1) * 100 > 0 ? "+" : "") + Math.round((nc.factor - 1) * 100) + " % på foF2). " : "Ingen ionosonder med ferske målinger langs stien. ") +
         (nc.tec ? "TEC-kartet fra GNSS gir " + ((nc.tec.factor - 1) * 100 > 0 ? "+" : "") + Math.round((nc.tec.factor - 1) * 100) + " % på foF2 der. " : "") +
         (tg.voacap ? "VOACAP for denne retningen og avstanden." : "VOACAP-tabellene per retning er ikke lastet, så målet bruker den enkle modellen.") +
-        " " + targetSpotText(tg))) + more;
+        " " + targetSpotText(tg))) + (tg.blend ? " " + esc(blendText(tg.blend)) : "") + more;
+  }
+  // Overgangssonene mellom avstandsklassene: hvor mye av hver som er med.
+  function blendText(bl) {
+    var names = { nvis: "kort hold", eu: "Europa-avstanden", dx: "DX" };
+    return "Nær grensen mellom " + names[bl[0]["class"]] + " og " + names[bl[1]["class"]] + " blandes de to (" +
+      bl.map(function (v) { return Math.round(v.w * 100) + " % " + names[v["class"]]; }).join(", ") + "), så tallene ikke hopper ved grensen.";
   }
   // Det spotparene mellom stedet og målet sier: bånd som går (med SNR) og bånd som er stille.
   function targetSpotText(tg) {

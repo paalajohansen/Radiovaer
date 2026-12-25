@@ -188,12 +188,12 @@ function es_prob(array $pts, float $t, float $f, float $km, float $clim, ?array 
 
 function es_rating(float $p): int { return $p >= ES_RATING_P[1] ? 2 : ($p >= ES_RATING_P[0] ? 1 : 0); }
 
-function apply_es(array $pd, array $pts, float $t, float $km, array $at, array $ev): array
+function apply_es(array $pd, array $pts, float $t, float $km, array $at, array $ev, float $scale = 1.0): array
 {
     foreach (BANDS as $b) {
         if ($b['mhz'] < ES_MIN_MHZ) continue;
         $clim = es_climate($at[0], $at[1], $t, $b['mhz']);
-        $p = es_prob($pts, $t, $b['mhz'], $km, $clim, $ev['es'] ?? null, $ev['es_sondes'] ?? null);
+        $p = $scale * es_prob($pts, $t, $b['mhz'], $km, $clim, $ev['es'] ?? null, $ev['es_sondes'] ?? null);
         $old = $pd['bands'][$b['name']];
         $r = es_rating($p);
         if ($r > $old['rating']) $old = ['rating' => $r, 'es' => (int)$old['rating'] === 0 || $b['mhz'] > $pd['muf']];
@@ -1324,10 +1324,12 @@ const TARGET_SPOT_FAR = [0.15, 500.0, 1500.0];
 const TARGET_SPOT_OPEN_MIN = 1.0;
 const TARGET_SILENT_SRCS = ['wspr'];
 
-/** Vektede par før stien mot målet regnes som åpen: under Es-avstanden like mye som på kort hold. */
+/** Vektede par før stien mot målet regnes som åpen: under Es-avstanden like mye som på kort hold,
+ * lineært over sonen der Es tones inn (TARGET_ES_FADE_KM[0]), så kravet ikke hopper ved 500 km. */
 function target_spot_open_min(float $km): float
 {
-    return $km < TARGET_ES_KM[0] ? WSPR_OPEN_MIN : TARGET_SPOT_OPEN_MIN;
+    [$a, $b] = TARGET_ES_FADE_KM[0];
+    return WSPR_OPEN_MIN + (TARGET_SPOT_OPEN_MIN - WSPR_OPEN_MIN) * clamp(($km - $a) / ($b - $a), 0, 1);
 }
 
 function target_spot_radius(float $km): float
@@ -1538,6 +1540,10 @@ const TARGET_CP_END_KM = 2000.0;
 const TARGET_M = [[0.0, 1.05], [1300.0, 2.7], [3250.0, 3.2], [4000.0, 3.2]];
 const TARGET_PASSES_PER_HOP = 3.0;
 const TARGET_ES_KM = [500.0, 2500.0];
+// Myke grenser mellom avstandsklassene (som TARGET_BLEND_KM i model.py): [nedre klasse, øvre, fra km, til km].
+const TARGET_BLEND_KM = [['nvis', 'eu', 300.0, 500.0], ['eu', 'dx', 2000.0, 3000.0]];
+// Es tones inn og ut rundt TARGET_ES_KM (som TARGET_ES_FADE_KM i model.py).
+const TARGET_ES_FADE_KM = [[400.0, 600.0], [2300.0, 2700.0]];
 
 function bearing(float $lat1, float $lon1, float $lat2, float $lon2): float
 {
@@ -1558,6 +1564,75 @@ function interp_table(array $table, float $x): float
 }
 
 function target_class(float $km): string { return $km < TARGET_NVIS_KM ? 'nvis' : ($km <= 2500 ? 'eu' : 'dx'); }
+
+/** Klassene prognosen mot målet blandes av, med vekt (som target_blend i model.py): én klasse med
+ * vekt 1 utenfor overgangssonene, ellers to med vekt som går lineært over sonen. */
+function target_blend(float $km): array
+{
+    foreach (TARGET_BLEND_KM as [$a, $b, $lo, $hi]) {
+        if ($km > $lo && $km < $hi) {
+            $w = round(($km - $lo) / ($hi - $lo), 3);
+            return [['class' => $a, 'w' => round(1 - $w, 3)], ['class' => $b, 'w' => $w]];
+        }
+    }
+    return [['class' => target_class($km), 'w' => 1.0]];
+}
+
+/** Hvor mye av Es-sjansen som gjelder på en strekning (0–1, som target_es_fade i model.py). */
+function target_es_fade(float $km): float
+{
+    [[$a0, $a1], [$b0, $b1]] = TARGET_ES_FADE_KM;
+    return clamp(($km - $a0) / ($a1 - $a0), 0, 1) * clamp(($b1 - $km) / ($b1 - $b0), 0, 1);
+}
+
+/** Stien med en annen avstandsklasse (for blandingen i overgangssonene). */
+function target_as_class(array $path, string $cls): array { return ['class' => $cls] + $path; }
+
+const TARGET_BLEND_BAND_KEYS = ['rating', 'p', 'p_open', 'rel', 'es_p'];
+
+/**
+ * Blander paths.target fra prognosene for hver klasse (som blend_target i model.py). $variants er
+ * [[hours, w], ...] i samme rekkefølge som target_blend(); resten av svaret tas fra variant nummer
+ * $main (den med target_class() for avstanden). MUF, LUF, SNR og tallene på båndene veies lineært; ratingen avrundes. Es-sjansen er 0
+ * der en variant ikke har den.
+ */
+function blend_target(array $variants, int $main = 0): array
+{
+    $hours = $variants[$main][0];
+    if (count($variants) === 1) return $hours;
+    foreach ($hours as $i => $h) {
+        $pds = array_map(fn($v) => [$v[0][$i]['paths']['target'], (float)$v[1]], $variants);
+        $pd = $h['paths']['target'];
+        foreach (['muf', 'luf'] as $k) $pd[$k] = round2(array_sum(array_map(fn($x) => $x[1] * (float)$x[0][$k], $pds)));
+        if (isset($pd['snr'])) {
+            foreach ($pd['snr'] as $name => $v) {
+                $vals = array_map(fn($x) => $x[0]['snr'][$name] ?? null, $pds);
+                if (!in_array(null, $vals, true)) $pd['snr'][$name] = round(array_sum(array_map(fn($x) => $x[1] * $x[0]['snr'][$name], $pds)), 1);
+            }
+        }
+        foreach (BANDS as $b) {
+            $name = $b['name'];
+            $c = $pd['bands'][$name];
+            foreach (TARGET_BLEND_BAND_KEYS as $k) {
+                $sum = 0.0; $any = false;
+                foreach ($pds as [$x, $w]) {
+                    $v = $x['bands'][$name][$k] ?? null;
+                    if ($v !== null) $any = true;
+                    elseif ($k === 'es_p') $v = 0;
+                    else continue 2;
+                    $sum += $w * $v;
+                }
+                if ($any) $c[$k] = (int)floor($sum + 0.5);
+            }
+            $esW = 0.0;
+            foreach ($pds as [$x, $w]) if (!empty($x['bands'][$name]['es'])) $esW += $w;
+            $c['es'] = $esW >= 0.5 && $c['rating'] > 0;
+            $pd['bands'][$name] = $c;
+        }
+        $hours[$i]['paths']['target'] = $pd;
+    }
+    return $hours;
+}
 
 function target_path(float $lat, float $lon, float $tlat, float $tlon): array
 {
@@ -1735,9 +1810,8 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
         $ends = target_grayline($lat, $lon, (float)$path['lat'], (float)$path['lon'], $t);
         if ($ends) { $pd = apply_grayline($pd, $k >= ABSORB_REPORT_K); $pd['grayline_at'] = $ends; }
         $mid = $hopPts[0];
-        if ($path['hops'] === 1 && $path['km'] >= TARGET_ES_KM[0] && $path['km'] <= TARGET_ES_KM[1]) {
-            $pd = apply_es($pd, [$mid], $t, (float)$path['km'], $mid, $ev);
-        }
+        $esFade = $path['hops'] === 1 ? target_es_fade((float)$path['km']) : 0.0;
+        if ($esFade > 0) $pd = apply_es($pd, [$mid], $t, (float)$path['km'], $mid, $ev, $esFade);
         $pd = apply_absorption($pd, $k, 1.0);
         if ($k >= ABSORB_REPORT_K) {
             $peakPart = max($parts);

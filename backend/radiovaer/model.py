@@ -251,14 +251,15 @@ def es_rating(p: float) -> int:
 
 
 def apply_es(pd: dict, pts: list[tuple[float, float]], t: datetime, km: float, clim_at: tuple[float, float],
-             ev: dict) -> dict:
+             ev: dict, scale: float = 1.0) -> dict:
     """Åpner 17–6 m via sporadisk E der sannsynligheten (`es_prob`) er høy nok, og
-    legger "es_p" (prosent) på disse båndene. "es" er sann når båndet bare går via Es."""
+    legger "es_p" (prosent) på disse båndene. "es" er sann når båndet bare går via Es.
+    `scale` (0–1) demper sannsynligheten nær ytterkantene av Es-avstanden (`target_es_fade`)."""
     for b in BANDS:
         if b.mhz < ES_MIN_MHZ:
             continue
         clim = es_climate(clim_at[0], clim_at[1], t, b.mhz)
-        p = es_prob(pts, t, b.mhz, km, clim, ev.get("es"), ev.get("es_sondes"))
+        p = scale * es_prob(pts, t, b.mhz, km, clim, ev.get("es"), ev.get("es_sondes"))
         old = pd["bands"][b.name]
         r = es_rating(p)
         if r > old["rating"]:
@@ -1669,6 +1670,14 @@ TARGET_M = [(0.0, 1.05), (1300.0, 2.7), (3250.0, 3.2), (4000.0, 3.2)]
 TARGET_PASSES_PER_HOP = 3.0
 # Sporadisk E kan bære ett hopp på denne avstanden.
 TARGET_ES_KM = (500.0, 2500.0)
+# Myke grenser mellom avstandsklassene: (nedre klasse, øvre klasse, fra km, til km). Inne i
+# sonen regnes målet for begge klassene, og resultatet blandes med vekt som går lineært over
+# sonen (`target_blend`, `blend_target`). Ellers hopper sjansen ved 400 og 2500 km: på 399 km
+# var det kort hold (nær-avstandens rating), på 420 km Europa (VOACAP, Es og spotpar).
+TARGET_BLEND_KM = (("nvis", "eu", 300.0, 500.0), ("eu", "dx", 2000.0, 3000.0))
+# Es-sjansen tones inn og ut rundt TARGET_ES_KM i stedet for å slå brått på og av:
+# 0 under 400 km, full fra 600 til 2300 km, 0 over 2700 km.
+TARGET_ES_FADE_KM = ((400.0, 600.0), (2300.0, 2700.0))
 
 
 def bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -1691,6 +1700,71 @@ def _interp(table: list[tuple[float, float]], x: float) -> float:
 def target_class(km: float) -> str:
     """Avstandsklassen som passer til en stilengde (for LUF, Es og dempning)."""
     return "nvis" if km < TARGET_NVIS_KM else "eu" if km <= 2500 else "dx"
+
+
+def target_blend(km: float) -> list[dict]:
+    """Klassene prognosen mot målet blandes av, med vekt: én klasse med vekt 1 utenfor
+    overgangssonene i TARGET_BLEND_KM, ellers to med vekt som går lineært over sonen."""
+    for a, b, lo, hi in TARGET_BLEND_KM:
+        if lo < km < hi:
+            w = round((km - lo) / (hi - lo), 3)
+            return [{"class": a, "w": round(1 - w, 3)}, {"class": b, "w": w}]
+    return [{"class": target_class(km), "w": 1.0}]
+
+
+def target_es_fade(km: float) -> float:
+    """Hvor mye av Es-sjansen som gjelder på en strekning (0–1), se TARGET_ES_FADE_KM."""
+    (a0, a1), (b0, b1) = TARGET_ES_FADE_KM
+    return _clamp((km - a0) / (a1 - a0), 0, 1) * _clamp((b1 - km) / (b1 - b0), 0, 1)
+
+
+def target_as_class(path: dict, cls: str) -> dict:
+    """Stien med en annen avstandsklasse (for blandingen i overgangssonene)."""
+    return {**path, "class": cls}
+
+
+TARGET_BLEND_BAND_KEYS = ("rating", "p", "p_open", "rel", "es_p")
+
+
+def blend_target(variants: list, main: int = 0) -> list:
+    """Blander paths["target"] fra prognosene for hver klasse.
+
+    `variants` er [(hours, w), ...] i samme rekkefølge som `target_blend`; resten av
+    svaret tas fra variant nummer `main` (den med `target_class` for avstanden). MUF,
+    LUF, SNR og tallene på båndene (rating, p, p_open, rel, es_p) veies lineært, og
+    heltallene avrundes. Es-sjansen er 0 der en variant ikke har den, og "es" er sann
+    når varianter med minst halve vekten har Es og båndet er åpent.
+    """
+    hours = variants[main][0]
+    if len(variants) == 1:
+        return hours
+    out = []
+    for i, h in enumerate(hours):
+        pds = [(v[0][i]["paths"]["target"], float(v[1])) for v in variants]
+        pd = dict(h["paths"]["target"])
+        for k in ("muf", "luf"):
+            pd[k] = round(sum(w * x[k] for x, w in pds), 2)
+        if "snr" in pd:
+            snr = dict(pd["snr"])
+            for name in snr:
+                vals = [x.get("snr", {}).get(name) for x, _ in pds]
+                if None not in vals:
+                    snr[name] = round(sum(w * v for (_, w), v in zip(pds, vals)), 1)
+            pd["snr"] = snr
+        bands = {}
+        for b in BANDS:
+            c = dict(pd["bands"][b.name])
+            for k in TARGET_BLEND_BAND_KEYS:
+                vals = [x["bands"][b.name].get(k) for x, _ in pds]
+                if all(v is None for v in vals) or (k != "es_p" and None in vals):
+                    continue
+                c[k] = math.floor(sum(w * (v or 0) for (_, w), v in zip(pds, vals)) + 0.5)
+            es_w = sum(w for x, w in pds if x["bands"][b.name].get("es"))
+            c["es"] = es_w >= 0.5 and c["rating"] > 0
+            bands[b.name] = c
+        pd["bands"] = bands
+        out.append({**h, "paths": {**h["paths"], "target": pd}})
+    return out
 
 
 def target_path(lat: float, lon: float, tlat: float, tlon: float) -> dict:
@@ -1887,9 +1961,9 @@ def add_target(
             pd = apply_grayline(pd, k >= ABSORB_REPORT_K)
             pd["grayline_at"] = ends
         mid = hop_pts[0]
-        es_ok = path["hops"] == 1 and TARGET_ES_KM[0] <= path["km"] <= TARGET_ES_KM[1]
-        if es_ok:
-            pd = apply_es(pd, [mid], t, path["km"], mid, ev)
+        es_fade = target_es_fade(path["km"]) if path["hops"] == 1 else 0.0
+        if es_fade > 0:
+            pd = apply_es(pd, [mid], t, path["km"], mid, ev, es_fade)
         pd = apply_absorption(pd, k, 1.0)
         if k >= ABSORB_REPORT_K:
             peak = max(parts.values())
@@ -1919,8 +1993,11 @@ TARGET_SILENT_SRCS = ("wspr",)
 
 
 def target_spot_open_min(km: float) -> float:
-    """Så mange vektede par som trengs før stien mot målet regnes som åpen."""
-    return WSPR_OPEN_MIN if km < TARGET_ES_KM[0] else TARGET_SPOT_OPEN_MIN
+    """Så mange vektede par som trengs før stien mot målet regnes som åpen: under
+    Es-avstanden like mye som på kort hold, lineært over sonen der Es tones inn
+    (TARGET_ES_FADE_KM[0]), så kravet ikke hopper ved 500 km."""
+    a, b = TARGET_ES_FADE_KM[0]
+    return WSPR_OPEN_MIN + (TARGET_SPOT_OPEN_MIN - WSPR_OPEN_MIN) * _clamp((km - a) / (b - a), 0, 1)
 
 
 def target_spot_radius(km: float) -> float:

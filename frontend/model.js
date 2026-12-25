@@ -223,11 +223,12 @@
 
   function esRating(p) { return p >= ES_RATING_P[1] ? 2 : p >= ES_RATING_P[0] ? 1 : 0; }
 
-  function applyEs(pd, pts, t, km, at, ev) {
+  function applyEs(pd, pts, t, km, at, ev, scale) {
+    if (scale == null) scale = 1;
     BANDS.forEach(function (b) {
       if (b.mhz < ES_MIN_MHZ) return;
       var clim = esClimate(at[0], at[1], t, b.mhz);
-      var p = esProb(pts, t, b.mhz, km, clim, ev.es, ev.es_sondes);
+      var p = scale * esProb(pts, t, b.mhz, km, clim, ev.es, ev.es_sondes);
       var old = pd.bands[b.name], r = esRating(p);
       if (r > old.rating) old = { rating: r, es: old.rating === 0 || b.mhz > pd.muf };
       pd.bands[b.name] = withBand(old, { es_p: Math.floor(p * 100 + 0.5) });
@@ -1093,6 +1094,10 @@
   // ---------- Prognose mot et valgt mål (som target_path, voacap_target og add_target i model.py) ----------
   var TARGET_NVIS_KM = 400, TARGET_HOP_KM = 4000, TARGET_CP_SINGLE_KM = 4000, TARGET_CP_END_KM = 2000;
   var TARGET_M = [[0, 1.05], [1300, 2.7], [3250, 3.2], [4000, 3.2]], TARGET_PASSES_PER_HOP = 3, TARGET_ES_KM = [500, 2500];
+  // Myke grenser mellom avstandsklassene og Es-avstanden (som TARGET_BLEND_KM og TARGET_ES_FADE_KM i model.py).
+  var TARGET_BLEND_KM = [["nvis", "eu", 300, 500], ["eu", "dx", 2000, 3000]];
+  var TARGET_ES_FADE_KM = [[400, 600], [2300, 2700]];
+  var TARGET_BLEND_BAND_KEYS = ["rating", "p", "p_open", "rel", "es_p"];
 
   function bearing(lat1, lon1, lat2, lon2) {
     var p1 = lat1 * RAD, p2 = lat2 * RAD, dl = (lon2 - lon1) * RAD;
@@ -1105,6 +1110,57 @@
     return t[t.length - 1][1];
   }
   function targetClass(km) { return km < TARGET_NVIS_KM ? "nvis" : km <= 2500 ? "eu" : "dx"; }
+  /* Klassene prognosen mot målet blandes av, med vekt (se target_blend i model.py). */
+  function targetBlend(km) {
+    for (var i = 0; i < TARGET_BLEND_KM.length; i++) {
+      var z = TARGET_BLEND_KM[i];
+      if (km > z[2] && km < z[3]) {
+        var w = Math.round((km - z[2]) / (z[3] - z[2]) * 1000) / 1000;
+        return [{ "class": z[0], w: Math.round((1 - w) * 1000) / 1000 }, { "class": z[1], w: w }];
+      }
+    }
+    return [{ "class": targetClass(km), w: 1 }];
+  }
+  function targetEsFade(km) {
+    var a = TARGET_ES_FADE_KM[0], b = TARGET_ES_FADE_KM[1];
+    return clamp((km - a[0]) / (a[1] - a[0]), 0, 1) * clamp((b[1] - km) / (b[1] - b[0]), 0, 1);
+  }
+  function targetAsClass(path, cls) { var o = Object.assign({}, path); o["class"] = cls; return o; }
+  /* Blander paths.target fra prognosene for hver klasse; variants er [[hours, w], ...] (se blend_target i model.py). */
+  function blendTarget(variants, main) {
+    main = main || 0;
+    var hours = variants[main][0];
+    if (variants.length === 1) return hours;
+    return hours.map(function (h, i) {
+      var pds = variants.map(function (v) { return [v[0][i].paths.target, v[1]]; });
+      var pd = Object.assign({}, h.paths.target);
+      ["muf", "luf"].forEach(function (k) { pd[k] = round2(pds.reduce(function (s, x) { return s + x[1] * x[0][k]; }, 0)); });
+      if (pd.snr) {
+        var snr = Object.assign({}, pd.snr);
+        Object.keys(snr).forEach(function (name) {
+          if (pds.every(function (x) { return x[0].snr && x[0].snr[name] != null; })) {
+            snr[name] = Math.round(pds.reduce(function (s, x) { return s + x[1] * x[0].snr[name]; }, 0) * 10) / 10;
+          }
+        });
+        pd.snr = snr;
+      }
+      var bands = {};
+      BANDS.forEach(function (b) {
+        var c = Object.assign({}, pd.bands[b.name]);
+        TARGET_BLEND_BAND_KEYS.forEach(function (k) {
+          var vals = pds.map(function (x) { var v = x[0].bands[b.name][k]; return v == null ? null : v; });
+          if (vals.every(function (v) { return v === null; }) || (k !== "es_p" && vals.indexOf(null) >= 0)) return;
+          c[k] = Math.floor(pds.reduce(function (s, x, j) { return s + x[1] * (vals[j] || 0); }, 0) + 0.5);
+        });
+        var esW = pds.reduce(function (s, x) { return s + (x[0].bands[b.name].es ? x[1] : 0); }, 0);
+        c.es = esW >= 0.5 && c.rating > 0;
+        bands[b.name] = c;
+      });
+      pd.bands = bands;
+      var paths = Object.assign({}, h.paths); paths.target = pd;
+      return Object.assign({}, h, { paths: paths });
+    });
+  }
   function r3(q) { return [Math.round(q[0] * 1000) / 1000, Math.round(q[1] * 1000) / 1000]; }
 
   /* Geometrien mot målet: avstand, retning, hopp og punktene som styrer MUF (se target_path i model.py). */
@@ -1230,9 +1286,8 @@
       var ends = targetGrayline(lat, lon, path.lat, path.lon, t);
       if (ends.length) { pd = applyGrayline(pd, k >= ABSORB_REPORT_K); pd.grayline_at = ends; }
       var mid = hopPts[0];
-      if (path.hops === 1 && path.km >= TARGET_ES_KM[0] && path.km <= TARGET_ES_KM[1]) {
-        pd = applyEs(pd, [mid], t, path.km, mid, ev);
-      }
+      var esFade = path.hops === 1 ? targetEsFade(path.km) : 0;
+      if (esFade > 0) pd = applyEs(pd, [mid], t, path.km, mid, ev, esFade);
       pd = applyAbsorption(pd, k, 1);
       if (k >= ABSORB_REPORT_K) {
         var peakPart = Math.max(ab.parts.flare, ab.parts.pca, ab.parts.aurora);
@@ -1258,7 +1313,10 @@
   var TARGET_SPOT_FAR = [0.15, 500, 1500], TARGET_SPOT_OPEN_MIN = 1, TARGET_SILENT_SRCS = ["wspr"];
 
   // Under Es-avstanden kreves like mange par som på kort hold (som target_spot_open_min i model.py).
-  function targetSpotOpenMin(km) { return km < TARGET_ES_KM[0] ? WSPR_OPEN_MIN : TARGET_SPOT_OPEN_MIN; }
+  function targetSpotOpenMin(km) {
+    var z = TARGET_ES_FADE_KM[0];
+    return WSPR_OPEN_MIN + (TARGET_SPOT_OPEN_MIN - WSPR_OPEN_MIN) * clamp((km - z[0]) / (z[1] - z[0]), 0, 1);
+  }
   function targetSpotRadius(km) { return clamp(TARGET_SPOT_FAR[0] * km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2]); }
 
   /* Spotpar mellom stedet og målet → {target: {bånd: {st, act, snr, obs, open, src}}} for applyWspr. */
@@ -1321,6 +1379,7 @@
     wsprNowcast: wsprNowcast, spotsNowcast: wsprNowcast, mergeSpots: mergeSpots, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM,
     bearing: bearing, targetPath: targetPath, targetCorners: targetCorners, voacapTarget: voacapTarget,
     nowcastTarget: nowcastTarget, addTarget: addTarget, TARGET_NVIS_KM: TARGET_NVIS_KM,
+    targetBlend: targetBlend, targetEsFade: targetEsFade, targetAsClass: targetAsClass, blendTarget: blendTarget, TARGET_BLEND_KM: TARGET_BLEND_KM,
     targetSpots: targetSpots, targetSpotRadius: targetSpotRadius,
     CONF_LEADS: CONF_LEADS, confidencePrior: confidencePrior, confidenceDist: confidenceDist, applyConfidence: applyConfidence, recalPct: recalPct
   };
