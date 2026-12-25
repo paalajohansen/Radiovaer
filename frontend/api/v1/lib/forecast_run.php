@@ -371,7 +371,18 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     // og spottene nå. Uten historikk brukes modellens startverdier.
     $fc = apply_confidence($fc, $cal, $cobs, $spots ? parse_time($spots['time']) : null, $target ? $path['class'] : null);
     // Mot et mål: sjansen for QSO i prosent ("rel") for stasjonene og modusen (lib/reliability.php).
-    if ($target) $fc = apply_reliability($fc, $station, $cal, $path['class']);
+    if ($target) {
+        $fc = apply_reliability($fc, $station, $cal, $path['class']);
+        // Spotter mellom dere som var for svake for modusen (obs "weak"), og derfor ikke hevet båndet:
+        // nevnes i forklaringen for steget nå.
+        foreach ((array)($tinfo['spots']['obs'] ?? []) as $band => $o) {
+            $rb = $fc[0]['paths']['target']['bands'][$band]['rel_basis'] ?? null;
+            if (empty(((array)$o)['weak']) || $rb === null || $rb['main'] === 'spots') continue;
+            $rb['spots_weak'] = true;
+            $rb['text'] .= ' Spotter er hørt mellom dere, men for svake for modusen.';
+            $fc[0]['paths']['target']['bands'][$band]['rel_basis'] = $rb;
+        }
+    }
 
     return [
         'generated_at' => iso($now),
