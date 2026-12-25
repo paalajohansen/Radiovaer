@@ -19,6 +19,9 @@ Gjør det samme som publiseringen på GitHub gjorde hver time, i samme rekkeføl
    minutt, og tabellene byttes inn som én mappe. Mangler programmet, bes GitHub om å regne
    dem ut i stedet (workflow voacap.yml), høyst hver sjette time.
 5. `api_build` skriver lese-API-et (api/v1) med flere prosesser.
+6. Rimelighetssjekken (api/v1/lib/sanity.php, med PHP) regner prognosen mot mange mål fra noen
+   faste steder og leter etter tall som ikke henger sammen, som høy sjanse for QSO langt over MUF
+   eller store sprang mellom nabomål. Funnene havner i data/sanity.json og på driftssiden.
 
 Underveis skrives data/status.json: når jobben startet og ble ferdig, hvert steg med tid,
 resultat og eventuell feilmelding, hvilke kilder som ble hentet, sist hvert steg gikk bra, og de
@@ -28,7 +31,8 @@ og viser helsa på treffsikkerhetssiden. Stopper jobben midt i, står den som "r
 Svarer ikke NOAA, beholdes alle forrige datafiler og lese-API-et, som før.
 Miljøvariabler: RADIOVAER_WORK (arbeidsmappe, standard ~/.cache/radiovaer-timesjobb),
 RADIOVAER_JOBS (prosesser til lese-API-et), RADIOVAER_GH_TOKEN_FILE (standard ~/.radiovaer-token),
-RADIOVAER_GH_REPO (standard paalajohansen/Radiovaer), SITE_URL (adressen i index.json).
+RADIOVAER_GH_REPO (standard paalajohansen/Radiovaer), SITE_URL (adressen i index.json),
+RADIOVAER_PHP (PHP-programmet til rimelighetssjekken, standard php).
 """
 
 from __future__ import annotations
@@ -53,6 +57,7 @@ KEEP_IF_MISSING = {"validation.json"}
 SHARED_DIRS = ["voacap", "calib"]
 VOACAP_DISPATCH_EVERY_S = 6 * 3600
 VOACAP_WORKERS = 4
+SANITY_TIMEOUT_S = 600   # sanity.php stopper selv etter 5 minutter; dette er bare en nødbrems
 STATUS_FILE = "status.json"
 STATUS_HISTORY = 48
 # Kildene static_build henter, etter fila de havner i (mangler fila, feilet kilden).
@@ -278,6 +283,23 @@ def dispatch_voacap(ssn: int, stamp: Path, now: float, client=None) -> str:
     return f"ba GitHub regne ut VOACAP-tabeller for SSN {ssn}"
 
 
+def run_sanity(site: Path, timeout: float = SANITY_TIMEOUT_S) -> tuple[bool | None, str]:
+    """Rimelighetssjekken (api/v1/lib/sanity.php) mot dataene som nettopp ble lagt ut. Gir
+    (ok, melding); ok er None når PHP ikke finnes på serveren."""
+    import subprocess
+    php = os.environ.get("RADIOVAER_PHP", "php")
+    script = site / "api" / "v1" / "lib" / "sanity.php"
+    if not script.is_file():
+        return None, "fant ikke api/v1/lib/sanity.php"
+    try:
+        r = subprocess.run([php, "-d", "memory_limit=256M", str(script), str(site / "data")],
+                           capture_output=True, text=True, timeout=timeout, check=True)
+    except FileNotFoundError:
+        return None, f"fant ikke PHP ({php}), sett RADIOVAER_PHP"
+    lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+    return True, lines[-1] if lines else "ferdig"
+
+
 def run(site: Path, work_root: Path, status: Status | None = None) -> int:
     from . import api_build, static_build, validate
 
@@ -354,6 +376,15 @@ def run(site: Path, work_root: Path, status: Status | None = None) -> int:
     except Exception as e:  # noqa: BLE001 - forrige API-filer beholdes
         _log(f"Lese-API-et feilet: {_err(e)}")
         status.step("api_build", False, time.time() - t2, _err(e))
+
+    t3 = time.time()
+    try:
+        ok, msg = run_sanity(site)
+        _log(msg)
+        status.step("sanity", ok, time.time() - t3, msg)
+    except Exception as e:  # noqa: BLE001 - forrige sanity.json beholdes
+        _log(f"Rimelighetssjekken feilet: {_err(e)}")
+        status.step("sanity", False, time.time() - t3, _err(e))
 
     _log(f"Ferdig på {time.time() - t0:.0f} s")
     failed = [k for k, v in status.doc["steps"].items() if v["ok"] is False]
