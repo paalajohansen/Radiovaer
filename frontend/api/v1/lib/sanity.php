@@ -11,10 +11,14 @@
  *  - over_muf:  høy sjanse for QSO (rel) eller rating minst «Godt» på et bånd langt over MUF på stien,
  *               uten at det er sporadisk E.
  *  - jump_km:   stort sprang i sjansen mellom to nabomål i samme retning (for eksempel 400 og 420 km).
+ *               Rundt 400, 2500 og 4000 km er tallene blandet (target.blend), så der skal det ikke skje.
+ *               Sprang der MUF eller LUF selv endrer seg mye (grålinja), teller ikke (sanity_iono_explained).
  *  - mode:      FT8 får lavere sjanse enn CW eller SSB på samme sti og tid (FT8 krever minst signal).
  *  - jump_time: stort sprang i sjansen fra en halvtime til den neste.
  *  - rating:    ratingen og sjansen spriker («Godt» med nesten 0 %, «Stengt» med høy sjanse).
  *  - range:     prosenter utenfor 0–100, eller p (riktig rating) større enn p_open (åpent) for et åpent bånd.
+ *  - muf_split: nær en klassegrense gir de to klassene MUF som skiller seg med mer enn en faktor 1,5
+ *               (bånd "-"): da blir blandingen et kompromiss mellom to modeller som er uenige.
  *
  * Hvert funn har grunnlaget for tallet ("basis": modell, spotter, ringqso-rapport, sporadisk E) og
  * forecast.php-spørringen som gir det samme svaret, så det kan sjekkes for hånd.
@@ -44,13 +48,15 @@ const SANITY_TIME_LIMIT_S = 300;   // stopper (og sier fra) heller enn å holde 
 const SANITY_MUF_FACTOR = 0.05;    // MUF-leddet (rel_muf): under 5 % = langt over MUF
 const SANITY_MUF_REL = 30;         // … og likevel minst 30 % sjanse
 const SANITY_JUMP_KM = [60, 1.15];  // nabomål: høyst 60 km eller 15 % lengre (lenger unna kan antall hopp skifte)
-const SANITY_JUMP_KM_PP = 40;      // prosentpoeng mellom nabomål
-const SANITY_JUMP_TIME_PP = 60;    // prosentpoeng fra én halvtime til neste
+const SANITY_JUMP_KM_PP = 50;      // prosentpoeng mellom nabomål (skipsonen kan gi ekte sprang på 30–40)
+const SANITY_MUF_SPLIT = 1.5;      // klassene i en blanding er uenige om MUF med mer enn en faktor 1,5
+const SANITY_IONO_CHANGE = 0.15;   // MUF eller LUF ±15 % mellom nabomål: spranget har en forklaring
+const SANITY_JUMP_TIME_PP = 70;    // prosentpoeng fra én halvtime til neste (solnedgang lukker raskt)
 const SANITY_MODE_PP = 10;         // FT8 lavere enn CW/SSB med mer enn dette
 const SANITY_RATING_LOW = 10;      // «Godt» eller bedre med under 10 %
 const SANITY_RATING_HIGH = 60;     // «Stengt» med minst 60 %
 const SANITY_ERROR_PP = 60;        // fra 60 (prosent eller prosentpoeng) er funnet en feil, ellers en advarsel
-const SANITY_WARN_ONLY = ['jump_time', 'rating'];   // kan ha en forklaring (solnedgang, grålinje): alltid bare advarsel
+const SANITY_WARN_ONLY = ['jump_time', 'rating', 'muf_split'];   // kan ha en forklaring (solnedgang, grålinje): alltid bare advarsel
 const SANITY_MAX_FINDINGS = 40;    // i fila; tellingene per regel tar med alle
 const SANITY_HISTORY = 48;
 
@@ -61,6 +67,7 @@ const SANITY_RULES = [
     'jump_time' => 'Sprang fra én halvtime til neste',
     'rating' => 'Rating og prosent spriker',
     'range' => 'Ugyldige prosenter',
+    'muf_split' => 'Klassene er uenige om MUF',
 ];
 const SANITY_MODE_NAMES = ['ft8' => 'FT8', 'cw' => 'CW', 'ssb' => 'SSB'];
 const SANITY_BASIS_NAMES = ['model' => 'modell', 'spots' => 'spotter', 'rqso' => 'ringqso-rapport', 'es' => 'sporadisk E'];
@@ -93,10 +100,14 @@ function sanity_locator(float $lat, float $lon): string
 
 /**
  * Sjekkene for én prognose (forecast_run med mål), uten sammenligning mot andre prognoser.
- * Gir funn som [rule, band, i (steg), value, ...]. $cls er avstandsklassen for målet.
+ * Gir funn som [rule, band, i (steg), value, ...]. $cls er avstandsklassen for målet, og $blend
+ * klassene prognosen er blandet av nær grensene (target.blend): da er MUF-leddet veid likt, siden
+ * kort hold regner med et tillegg over MUF som Europa-avstanden ikke har.
  */
-function sanity_single(array $hours, string $cls): array
+function sanity_single(array $hours, string $cls, ?array $blend = null): array
 {
+    $classes = $blend ? array_map(fn($v) => [$v['class'], (float)$v['w']], $blend) : [[$cls, 1.0]];
+    $names = ['nvis' => 'kort hold', 'eu' => 'Europa-avstanden', 'dx' => 'DX'];
     $out = [];
     $mhz = [];
     foreach (BANDS as $b) $mhz[$b['name']] = $b['mhz'];
@@ -105,6 +116,14 @@ function sanity_single(array $hours, string $cls): array
         $pd = $h['paths']['target'] ?? null;
         if (!$pd) continue;
         $muf = (float)($pd['muf'] ?? 0);
+        $mv = $pd['muf_variants'] ?? null;
+        // Klassene i blandingen skal være omtrent enige om MUF på samme strekning.
+        if ($blend && $mv && count($mv) === count($classes) && min($mv) > 0 && max($mv) / min($mv) > SANITY_MUF_SPLIT
+            && $classes[0][0] !== $classes[1][0]) {
+            $out[] = ['rule' => 'muf_split', 'band' => '-', 'i' => $i, 'value' => round(100 * log(max($mv) / min($mv)), 1), 'basis' => ['model'],
+                'values' => ['muf_variants' => $mv],
+                'text' => ucfirst($names[$classes[0][0]]) . ' gir MUF ' . sanity_num($mv[0]) . ' MHz, ' . $names[$classes[1][0]] . ' ' . sanity_num($mv[1]) . ' MHz på samme strekning.'];
+        }
         foreach ($pd['bands'] as $band => $c) {
             $rel = $c['rel'] ?? null;
             $r = (int)$c['rating'];
@@ -122,7 +141,12 @@ function sanity_single(array $hours, string $cls): array
             if ($rel === null) continue;
             $rel = (float)$rel;
             if (empty($c['es']) && $muf > 0) {
-                $mf = rel_muf($muf, $mhz[$band], $cls === 'nvis' ? $band : null, $pd['muf_extra'] ?? null);
+                // I blandingssonen: hver klasse med sin egen MUF (muf_variants), veid som prosenten.
+                $mf = 0.0;
+                foreach ($classes as $j => [$k, $w]) {
+                    $mf += $w * ($mv && isset($mv[$j]) ? rel_muf((float)$mv[$j], $mhz[$band], $k === 'nvis' ? $band : null, $pd['muf_extra'] ?? null)
+                        : rel_muf_smooth($hours, $i, $mhz[$band], $k === 'nvis' ? $band : null));
+                }
                 if ($mf < SANITY_MUF_FACTOR && ($rel >= SANITY_MUF_REL || $r >= 2)) {
                     $out[] = ['rule' => 'over_muf', 'band' => $band, 'i' => $i, 'value' => max($rel, $r >= 2 ? (float)SANITY_ERROR_PP : 0.0),
                         'basis' => $basis, 'values' => ['rel' => $rel, 'rating' => $r, 'muf' => $muf, 'mhz' => $mhz[$band]],
@@ -156,16 +180,34 @@ function sanity_single(array $hours, string $cls): array
     return $out;
 }
 
-/** Sjansen (rel) per steg og bånd: [i][bånd] => [rel, basis]. */
+/** Sjansen (rel) per steg og bånd: [i][bånd] => [rel, basis, rating, muf, luf]. */
 function sanity_rels(array $hours): array
 {
     $out = [];
     foreach ($hours as $i => $h) {
-        foreach ($h['paths']['target']['bands'] ?? [] as $band => $c) {
-            if (isset($c['rel'])) $out[$i][$band] = [(float)$c['rel'], sanity_basis($c), (int)$c['rating']];
+        $pd = $h['paths']['target'] ?? [];
+        foreach ($pd['bands'] ?? [] as $band => $c) {
+            if (isset($c['rel'])) {
+                $out[$i][$band] = [(float)$c['rel'], sanity_basis($c), (int)$c['rating'], (float)($pd['muf'] ?? 0), (float)($pd['luf'] ?? 0)];
+            }
         }
     }
     return $out;
+}
+
+/**
+ * Om et sprang mellom to nabomål har en forklaring i ionosfæren: MUF eller LUF endrer seg minst
+ * SANITY_IONO_CHANGE (i ln) mellom dem, for eksempel når den ene enden krysser grålinja og D-laget
+ * i dagslys tar 160 m. Et brått skifte i regnemåten (klasse eller antall hopp uten blanding på
+ * noen av sidene) er aldri forklart, siden MUF og LUF da hopper av seg selv.
+ */
+function sanity_iono_explained(array $a, array $b, array $ga, array $gb): bool
+{
+    $switch = $ga['class'] !== $gb['class'] || $ga['hops'] !== $gb['hops'];
+    if ($switch && !$ga['blend'] && !$gb['blend']) return false;
+    [, , , $ma, $la] = $a; [, , , $mb, $lb] = $b;
+    $ch = fn(float $x, float $y) => $x > 0 && $y > 0 ? abs(log($y / $x)) : 0.0;
+    return max($ch($ma, $mb), $ch($la, $lb)) >= SANITY_IONO_CHANGE;
 }
 
 /**
@@ -189,20 +231,22 @@ function sanity_check(callable $run, int $now, ?array $homes = null, ?array $kms
 
     foreach ($homes as [$name, $lat, $lon]) {
         foreach ($azs as $az) {
-            $prevRels = null; $prevKm = null; $prevCtx = null;
+            $prevRels = null; $prevKm = null; $prevCtx = null; $prevGeo = null;
             foreach ($kms as $km) {
                 if (microtime(true) > $deadline) { $complete = false; break 3; }
                 $to = destination((float)$lat, (float)$lon, (float)$az, (float)$km);
                 $rels = [];
                 $cls = null;
+                $geo = null;
                 foreach ($modes as $mode) {
                     $fc = $run((float)$lat, (float)$lon, $to, $mode);
                     $runs++;
                     $cls = $fc['target']['class'] ?? 'eu';
                     foreach ($fc['hours'] as $i => $h) $times[$i] = $h['time'];
                     $ctx = ['home' => $name, 'lat' => $lat, 'lon' => $lon, 'az' => $az, 'km' => $km, 'to' => $to, 'mode' => $mode, 'cls' => $cls];
-                    foreach (sanity_single($fc['hours'], $cls) as $f) $add($f, $ctx);
+                    foreach (sanity_single($fc['hours'], $cls, $fc['target']['blend'] ?? null) as $f) $add($f, $ctx);
                     $rels[$mode] = sanity_rels($fc['hours']);
+                    $geo = ['class' => $cls, 'hops' => $fc['target']['hops'] ?? null, 'blend' => !empty($fc['target']['blend'])];
                 }
                 $ctx = ['home' => $name, 'lat' => $lat, 'lon' => $lon, 'az' => $az, 'km' => $km, 'to' => $to, 'cls' => $cls];
                 // FT8 krever minst signal, så den skal aldri ha lavere sjanse enn CW og SSB.
@@ -230,7 +274,7 @@ function sanity_check(callable $run, int $now, ?array $homes = null, ?array $kms
                                 $p = $prevRels[$mode][$i][$band] ?? null;
                                 if ($p === null) continue;
                                 $d = abs($r - $p[0]);
-                                if ($d < SANITY_JUMP_KM_PP) continue;
+                                if ($d < SANITY_JUMP_KM_PP || sanity_iono_explained($p, $steps[$i][$band], $prevGeo, $geo)) continue;
                                 $add(['rule' => 'jump_km', 'band' => $band, 'i' => $i, 'value' => $d,
                                     'basis' => array_values(array_unique(array_merge($p[1], $basis))),
                                     'values' => ['km_before' => $prevKm, 'rel_before' => $p[0], 'rel' => $r],
@@ -241,7 +285,7 @@ function sanity_check(callable $run, int $now, ?array $homes = null, ?array $kms
                         }
                     }
                 }
-                $prevRels = $rels; $prevKm = $km; $prevCtx = $ctx;
+                $prevRels = $rels; $prevKm = $km; $prevCtx = $ctx; $prevGeo = $geo;
             }
         }
     }

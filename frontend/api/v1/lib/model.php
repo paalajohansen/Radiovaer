@@ -1544,6 +1544,8 @@ const TARGET_ES_KM = [500.0, 2500.0];
 const TARGET_BLEND_KM = [['nvis', 'eu', 300.0, 500.0], ['eu', 'dx', 2000.0, 3000.0]];
 // Es tones inn og ut rundt TARGET_ES_KM (som TARGET_ES_FADE_KM i model.py).
 const TARGET_ES_FADE_KM = [[400.0, 600.0], [2300.0, 2700.0]];
+// Myk overgang der ett hopp blir to (som TARGET_HOP_BLEND_KM i model.py): ± km rundt hver TARGET_HOP_KM.
+const TARGET_HOP_BLEND_KM = 400.0;
 
 function bearing(float $lat1, float $lon1, float $lat2, float $lon2): float
 {
@@ -1575,7 +1577,22 @@ function target_blend(float $km): array
             return [['class' => $a, 'w' => round(1 - $w, 3)], ['class' => $b, 'w' => $w]];
         }
     }
+    $k = (int)round($km / TARGET_HOP_KM);
+    if ($k >= 1 && abs($km - $k * TARGET_HOP_KM) < TARGET_HOP_BLEND_KM) {
+        $w = round(($km - ($k * TARGET_HOP_KM - TARGET_HOP_BLEND_KM)) / (2 * TARGET_HOP_BLEND_KM), 3);
+        $cls = target_class($km);
+        return [['class' => $cls, 'w' => round(1 - $w, 3), 'hops' => $k], ['class' => $cls, 'w' => $w, 'hops' => $k + 1]];
+    }
     return [['class' => target_class($km), 'w' => 1.0]];
+}
+
+/** Varianten som styrer resten av svaret (som target_blend_main i model.py). */
+function target_blend_main(array $blend, array $path): int
+{
+    foreach ($blend as $i => $v) {
+        if ($v['class'] === $path['class'] && ($v['hops'] ?? $path['hops']) === $path['hops']) return $i;
+    }
+    return 0;
 }
 
 /** Hvor mye av Es-sjansen som gjelder på en strekning (0–1, som target_es_fade i model.py). */
@@ -1585,8 +1602,22 @@ function target_es_fade(float $km): float
     return clamp(($km - $a0) / ($a1 - $a0), 0, 1) * clamp(($b1 - $km) / ($b1 - $b0), 0, 1);
 }
 
-/** Stien med en annen avstandsklasse (for blandingen i overgangssonene). */
-function target_as_class(array $path, string $cls): array { return ['class' => $cls] + $path; }
+/** Stien med en annen avstandsklasse eller et annet antall hopp (som target_as_class i model.py). */
+function target_as_class(array $path, string $cls, ?int $hops = null): array
+{
+    $out = ['class' => $cls] + $path;
+    if ($hops === null || $hops === $path['hops']) return $out;
+    [$lat, $lon] = $path['samples'][0];
+    $km = (float)$path['km']; $az = (float)$path['az']; $hop = $km / $hops;
+    $points = $hops === 1 ? [destination($lat, $lon, $az, $km / 2)]
+        : [destination($lat, $lon, $az, TARGET_CP_END_KM), destination($lat, $lon, $az, $km - TARGET_CP_END_KM)];
+    $hp = [];
+    for ($i = 0; $i < $hops; $i++) $hp[] = destination($lat, $lon, $az, $hop * ($i + 0.5));
+    $r3 = fn(array $ps) => array_map(fn($q) => [round($q[0], 3), round($q[1], 3)], $ps);
+    $out['hops'] = $hops; $out['hop_km'] = (int)round($hop); $out['m'] = round(interp_table(TARGET_M, $hop), 3);
+    $out['points'] = $r3($points); $out['hop_points'] = $r3($hp);
+    return $out;
+}
 
 const TARGET_BLEND_BAND_KEYS = ['rating', 'p', 'p_open', 'rel', 'es_p'];
 
@@ -1604,6 +1635,8 @@ function blend_target(array $variants, int $main = 0): array
         $pds = array_map(fn($v) => [$v[0][$i]['paths']['target'], (float)$v[1]], $variants);
         $pd = $h['paths']['target'];
         foreach (['muf', 'luf'] as $k) $pd[$k] = round2(array_sum(array_map(fn($x) => $x[1] * (float)$x[0][$k], $pds)));
+        // MUF for hver variant (samme rekkefølge som target.blend, som "muf_variants" i model.py).
+        $pd['muf_variants'] = array_map(fn($x) => round2((float)$x[0]['muf']), $pds);
         if (isset($pd['snr'])) {
             foreach ($pd['snr'] as $name => $v) {
                 $vals = array_map(fn($x) => $x[0]['snr'][$name] ?? null, $pds);
@@ -1627,6 +1660,8 @@ function blend_target(array $variants, int $main = 0): array
             $esW = 0.0;
             foreach ($pds as [$x, $w]) if (!empty($x['bands'][$name]['es'])) $esW += $w;
             $c['es'] = $esW >= 0.5 && $c['rating'] > 0;
+            // p og p_open blandes hver for seg; ratingen avrundes (som _blend_consistent i model.py).
+            if (isset($c['p'], $c['p_open'])) $c['p'] = $c['rating'] > 0 ? min($c['p'], $c['p_open']) : 100 - $c['p_open'];
             $pd['bands'][$name] = $c;
         }
         $hours[$i]['paths']['target'] = $pd;
@@ -1783,7 +1818,9 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
             if ($best === null || $fo < $best[1]) $best = [$q, $fo];
         }
         $muf = $best[1] * $path['m'];
-        $absorption = max(array_map(fn($q) => iono($q[0], $q[1], $t, $sfi, $kp)['absorption'], $hopPts));
+        // Dempningen i D-laget skjer der strålen krysser det, to steder per hopp (ikke midt på hoppet),
+        // så LUF ikke hopper når ett hopp blir to og midtpunktet flytter seg.
+        $absorption = max(array_map(fn($q) => iono($q[0], $q[1], $t, $sfi, $kp)['absorption'], $dpts[0]));
         $luf = $p['luf_base'] + $p['luf_day'] * $absorption;
         // Ekstra D-lagsdempning (nordlys, PCA, utbrudd) der strålen krysser D-laget.
         [$ks, $parts] = absorption_k((float)$passes, $dpts, $t, $ahead, $kp, $ev, subsolar_mlon($t), ovation_weight($ov, $t));

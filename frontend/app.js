@@ -149,10 +149,11 @@
     if (!state.target) hours = finish(null).hours;
     else {
       // Nær grensene mellom avstandsklassene (300–500 km og 2000–3000 km) regnes målet for begge
-      // klassene og blandes, så tallene ikke hopper ved 400 eller 2500 km (som forecast_run.php).
+      // klassene og blandes, så tallene ikke hopper ved 400 eller 2500 km, og rundt 4000 km med
+      // både ett og to hopp (som forecast_run.php).
       var tp0 = M.targetPath(p.lat, p.lon, state.target.lat, state.target.lon), blend = M.targetBlend(tp0.km);
-      var runs = blend.map(function (v) { return finish(M.targetAsClass(tp0, v["class"])); });
-      var main = Math.max(0, blend.map(function (v) { return v["class"]; }).indexOf(tp0["class"]));
+      var runs = blend.map(function (v) { return finish(M.targetAsClass(tp0, v["class"], v.hops)); });
+      var main = M.targetBlendMain(blend, tp0);
       hours = M.blendTarget(runs.map(function (r, i) { return [r.hours, blend[i].w]; }), main);
       tg = runs[main].tg;
       tg.path = tp0;
@@ -777,6 +778,11 @@
   // Overgangssonene mellom avstandsklassene: hvor mye av hver som er med.
   function blendText(bl) {
     var names = { nvis: "kort hold", eu: "Europa-avstanden", dx: "DX" };
+    if (bl[0].hops != null) {
+      var hop = function (n) { return n === 1 ? "ett hopp" : n === 2 ? "to hopp" : n + " hopp"; };
+      return "Nær avstanden der " + hop(bl[0].hops) + " blir " + hop(bl[1].hops) + " blandes de to (" +
+        bl.map(function (v) { return Math.round(v.w * 100) + " % " + hop(v.hops); }).join(", ") + "), så tallene ikke hopper der.";
+    }
     return "Nær grensen mellom " + names[bl[0]["class"]] + " og " + names[bl[1]["class"]] + " blandes de to (" +
       bl.map(function (v) { return Math.round(v.w * 100) + " % " + names[v["class"]]; }).join(", ") + "), så tallene ikke hopper ved grensen.";
   }

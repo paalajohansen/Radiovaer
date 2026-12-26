@@ -247,8 +247,14 @@ function station_with_remote(array $st, ?float $toPowerW, ?float $toGainDbi, ?st
 function blend_rel_basis(array $hours, array $blend): array
 {
     $names = ['nvis' => 'kort hold', 'eu' => 'Europa-avstanden', 'dx' => 'DX'];
-    $txt = ' Nær grensen mellom ' . $names[$blend[0]['class']] . ' og ' . $names[$blend[1]['class']] . ' er prosenten blandet av begge ('
-        . implode(', ', array_map(fn($v) => (int)round(100 * $v['w']) . ' % ' . $names[$v['class']], $blend)) . ').';
+    $hopTxt = fn(int $n) => $n === 1 ? 'ett hopp' : ($n === 2 ? 'to hopp' : "$n hopp");
+    if (isset($blend[0]['hops'])) {
+        $txt = ' Nær avstanden der ' . $hopTxt($blend[0]['hops']) . ' blir ' . $hopTxt($blend[1]['hops']) . ' er prosenten blandet av begge ('
+            . implode(', ', array_map(fn($v) => (int)round(100 * $v['w']) . ' % ' . $hopTxt($v['hops']), $blend)) . ').';
+    } else {
+        $txt = ' Nær grensen mellom ' . $names[$blend[0]['class']] . ' og ' . $names[$blend[1]['class']] . ' er prosenten blandet av begge ('
+            . implode(', ', array_map(fn($v) => (int)round(100 * $v['w']) . ' % ' . $names[$v['class']], $blend)) . ').';
+    }
     foreach ($hours as $i => $h) {
         foreach ($h['paths']['target']['bands'] ?? [] as $band => $c) {
             if (!isset($c['rel_basis'])) continue;
@@ -324,7 +330,8 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     // Mål: prognose langs storsirkelen mot målet, med ionosonder der stien reflekteres og
     // VOACAP-tabellene for den retningen og avstanden. Nær grensene mellom avstandsklassene
     // (300–500 km og 2000–3000 km) regnes målet for begge klassene og blandes til slutt
-    // (target_blend og blend_target), så sjansen ikke hopper ved 400 eller 2500 km.
+    // (target_blend og blend_target), så sjansen ikke hopper ved 400 eller 2500 km. Rundt 4000 km
+    // (3600–4400) regnes det på samme måte med både ett og to hopp.
     $path = $target ? target_path($lat, $lon, $target[0], $target[1]) : null;
     $blend = $path ? target_blend((float)$path['km']) : [];
     $farClass = (bool)array_filter($blend, fn($v) => $v['class'] !== 'nvis');
@@ -416,8 +423,8 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
         [$fc, $tinfo, $rq] = $finish($fc, null);
     } else {
         $runs = [];
-        foreach ($blend as $v) $runs[] = $finish($fc, target_as_class($path, $v['class'])) + [3 => (float)$v['w']];
-        $main = (int)array_search($path['class'], array_column($blend, 'class'), true);
+        foreach ($blend as $v) $runs[] = $finish($fc, target_as_class($path, $v['class'], $v['hops'] ?? null)) + [3 => (float)$v['w']];
+        $main = target_blend_main($blend, $path);
         $fc = blend_target(array_map(fn($r) => [$r[0], $r[3]], $runs), $main);
         [, $tinfo, $rq] = $runs[$main];
         $tinfo['blend'] = count($blend) > 1 ? $blend : null;

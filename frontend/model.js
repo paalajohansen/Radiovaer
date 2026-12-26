@@ -1097,6 +1097,7 @@
   // Myke grenser mellom avstandsklassene og Es-avstanden (som TARGET_BLEND_KM og TARGET_ES_FADE_KM i model.py).
   var TARGET_BLEND_KM = [["nvis", "eu", 300, 500], ["eu", "dx", 2000, 3000]];
   var TARGET_ES_FADE_KM = [[400, 600], [2300, 2700]];
+  var TARGET_HOP_BLEND_KM = 400;  // myk overgang der ett hopp blir to (som TARGET_HOP_BLEND_KM i model.py)
   var TARGET_BLEND_BAND_KEYS = ["rating", "p", "p_open", "rel", "es_p"];
 
   function bearing(lat1, lon1, lat2, lon2) {
@@ -1119,13 +1120,38 @@
         return [{ "class": z[0], w: Math.round((1 - w) * 1000) / 1000 }, { "class": z[1], w: w }];
       }
     }
+    var k = Math.round(km / TARGET_HOP_KM);
+    if (k >= 1 && Math.abs(km - k * TARGET_HOP_KM) < TARGET_HOP_BLEND_KM) {
+      var wh = Math.round((km - (k * TARGET_HOP_KM - TARGET_HOP_BLEND_KM)) / (2 * TARGET_HOP_BLEND_KM) * 1000) / 1000;
+      var cls = targetClass(km);
+      return [{ "class": cls, w: Math.round((1 - wh) * 1000) / 1000, hops: k }, { "class": cls, w: wh, hops: k + 1 }];
+    }
     return [{ "class": targetClass(km), w: 1 }];
+  }
+  /* Varianten som styrer resten av svaret (se target_blend_main i model.py). */
+  function targetBlendMain(blend, path) {
+    for (var i = 0; i < blend.length; i++) {
+      if (blend[i]["class"] === path["class"] && (blend[i].hops == null ? path.hops : blend[i].hops) === path.hops) return i;
+    }
+    return 0;
   }
   function targetEsFade(km) {
     var a = TARGET_ES_FADE_KM[0], b = TARGET_ES_FADE_KM[1];
     return clamp((km - a[0]) / (a[1] - a[0]), 0, 1) * clamp((b[1] - km) / (b[1] - b[0]), 0, 1);
   }
-  function targetAsClass(path, cls) { var o = Object.assign({}, path); o["class"] = cls; return o; }
+  /* Stien med en annen avstandsklasse eller et annet antall hopp (se target_as_class i model.py). */
+  function targetAsClass(path, cls, hops) {
+    var o = Object.assign({}, path); o["class"] = cls;
+    if (hops == null || hops === path.hops) return o;
+    var lat = path.samples[0][0], lon = path.samples[0][1], km = path.km, az = path.az, hop = km / hops, i;
+    var points = hops === 1 ? [destination(lat, lon, az, km / 2)]
+      : [destination(lat, lon, az, TARGET_CP_END_KM), destination(lat, lon, az, km - TARGET_CP_END_KM)];
+    var hp = [];
+    for (i = 0; i < hops; i++) hp.push(destination(lat, lon, az, hop * (i + 0.5)));
+    o.hops = hops; o.hop_km = Math.round(hop); o.m = Math.round(interpTable(TARGET_M, hop) * 1000) / 1000;
+    o.points = points.map(r3); o.hop_points = hp.map(r3);
+    return o;
+  }
   /* Blander paths.target fra prognosene for hver klasse; variants er [[hours, w], ...] (se blend_target i model.py). */
   function blendTarget(variants, main) {
     main = main || 0;
@@ -1135,6 +1161,7 @@
       var pds = variants.map(function (v) { return [v[0][i].paths.target, v[1]]; });
       var pd = Object.assign({}, h.paths.target);
       ["muf", "luf"].forEach(function (k) { pd[k] = round2(pds.reduce(function (s, x) { return s + x[1] * x[0][k]; }, 0)); });
+      pd.muf_variants = pds.map(function (x) { return round2(x[0].muf); });
       if (pd.snr) {
         var snr = Object.assign({}, pd.snr);
         Object.keys(snr).forEach(function (name) {
@@ -1154,6 +1181,8 @@
         });
         var esW = pds.reduce(function (s, x) { return s + (x[0].bands[b.name].es ? x[1] : 0); }, 0);
         c.es = esW >= 0.5 && c.rating > 0;
+        // p og p_open blandes hver for seg; ratingen avrundes (se _blend_consistent i model.py).
+        if (c.p != null && c.p_open != null) c.p = c.rating > 0 ? Math.min(c.p, c.p_open) : 100 - c.p_open;
         bands[b.name] = c;
       });
       pd.bands = bands;
@@ -1272,7 +1301,8 @@
         if (!best || fo < best[1]) best = [q, fo];
       });
       var muf = best[1] * path.m;
-      var absorption = Math.max.apply(null, hopPts.map(function (q) { return iono(q[0], q[1], t, sfi, kp).absorption; }));
+      // Dempningen i D-laget skjer der strålen krysser det, to steder per hopp (se add_target i model.py).
+      var absorption = Math.max.apply(null, dpts[0].map(function (q) { return iono(q[0], q[1], t, sfi, kp).absorption; }));
       var luf = p.lufBase + p.lufDay * absorption, bands = {};
       // Ekstra D-lagsdempning (nordlys, PCA, utbrudd) der strålen krysser D-laget.
       var ab = absorptionK(passes, dpts, t, ahead, kp, ev, subsolarMlon(t), ovationWeight(ov, t)), k = ab.ks[0];
@@ -1379,7 +1409,7 @@
     wsprNowcast: wsprNowcast, spotsNowcast: wsprNowcast, mergeSpots: mergeSpots, applyWspr: applyWspr, WSPR_RADIUS_KM: WSPR_RADIUS_KM,
     bearing: bearing, targetPath: targetPath, targetCorners: targetCorners, voacapTarget: voacapTarget,
     nowcastTarget: nowcastTarget, addTarget: addTarget, TARGET_NVIS_KM: TARGET_NVIS_KM,
-    targetBlend: targetBlend, targetEsFade: targetEsFade, targetAsClass: targetAsClass, blendTarget: blendTarget, TARGET_BLEND_KM: TARGET_BLEND_KM,
+    targetBlend: targetBlend, targetBlendMain: targetBlendMain, targetEsFade: targetEsFade, targetAsClass: targetAsClass, blendTarget: blendTarget, TARGET_BLEND_KM: TARGET_BLEND_KM,
     targetSpots: targetSpots, targetSpotRadius: targetSpotRadius,
     CONF_LEADS: CONF_LEADS, confidencePrior: confidencePrior, confidenceDist: confidenceDist, applyConfidence: applyConfidence, recalPct: recalPct
   };
