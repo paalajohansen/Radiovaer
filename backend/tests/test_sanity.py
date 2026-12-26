@@ -119,7 +119,7 @@ def test_real_forecast_runs_and_writes_history(tmp_path):
     subprocess.run(["php", "-r", code], check=True, env=env)
     d = json.loads((data / "sanity.json").read_text())
     assert d["checked"]["forecasts"] == 9 and len(d["history"]) == 2
-    assert set(d["by_rule"]) == {"over_muf", "jump_km", "mode", "jump_time", "rating", "range"}
+    assert set(d["by_rule"]) == {"over_muf", "jump_km", "mode", "jump_time", "rating", "range", "muf_split"}
 
 
 def test_health_shows_findings_but_status_ignores_them(tmp_path):
@@ -148,3 +148,38 @@ def test_serverjobb_runs_sanity_with_php(tmp_path, monkeypatch):
     monkeypatch.setenv("RADIOVAER_PHP", str(tmp_path / "finnes-ikke"))
     ok, msg = serverjobb.run_sanity(site)
     assert ok is None and "RADIOVAER_PHP" in msg
+
+
+def test_jump_explained_by_ionosphere_is_not_a_finding():
+    # Samme klasse og hopp, men LUF dobles mellom 400 og 420 km (grålinja): ikke et funn.
+    code = RUNNER.replace("'muf' => %(muf)s,", "'muf' => %(muf)s, 'luf' => $km > 410 ? 4.0 : 2.0,")
+    homes = [["A", 63.4, 10.4]]
+    spec = "return $km <= 400 ? ['160m' => ['rating' => 3, 'p' => 60, 'p_open' => 98, 'rel' => 98]] : [];"
+    script = code % {"lib": LIB, "spec": spec, "muf": 30.0, "homes": json.dumps(homes).replace('"', "'"),
+                     "kms": json.dumps([600, 650])}
+    # Begge målene i Europa-klassen uten blanding, så bare LUF forklarer spranget.
+    script = script.replace("$km <= 400 ? ['160m'", "$km <= 600 ? ['160m'")
+    out = json.loads(subprocess.run(["php", "-r", script.replace("$km > 410", "$km > 610")],
+                                    capture_output=True, text=True, check=True).stdout)
+    assert out["by_rule"]["jump_km"] == 0
+    # Uten endring i LUF er det samme spranget et funn.
+    out = json.loads(subprocess.run(["php", "-r", script.replace("$km > 410 ? 4.0 : 2.0", "2.0")],
+                                    capture_output=True, text=True, check=True).stdout)
+    assert out["by_rule"]["jump_km"] == 1
+
+
+def test_classes_disagreeing_on_muf_in_blend_zone():
+    code = f"""
+require "{LIB}";
+use Radiovaer as M;
+$bands = [];
+foreach (M\\BANDS as $b) $bands[$b['name']] = ['rating' => 0, 'es' => false, 'p' => 70, 'p_open' => 30, 'rel' => 1];
+$bands['40m'] = ['rating' => 2, 'es' => false, 'p' => 55, 'p_open' => 87, 'rel' => 39];
+$h = [['time' => '2026-12-26T19:30:00Z', 'paths' => ['target' => ['muf' => 5.76, 'muf_variants' => [7.7, 3.8], 'bands' => $bands]]]];
+echo json_encode(M\\sanity_single($h, 'nvis', [['class' => 'nvis', 'w' => 0.5], ['class' => 'eu', 'w' => 0.5]]), JSON_UNESCAPED_UNICODE);
+"""
+    f = json.loads(subprocess.run(["php", "-r", code], capture_output=True, text=True, check=True).stdout)
+    rules = [x["rule"] for x in f]
+    # 40 m med 39 % er rimelig når kort hold har MUF 7,7 MHz; at klassene er uenige, er funnet.
+    assert rules == ["muf_split"]
+    assert "Kort hold gir MUF 7,7 MHz, Europa-avstanden 3,8 MHz" in f[0]["text"]

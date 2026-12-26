@@ -1678,6 +1678,10 @@ TARGET_BLEND_KM = (("nvis", "eu", 300.0, 500.0), ("eu", "dx", 2000.0, 3000.0))
 # Es-sjansen tones inn og ut rundt TARGET_ES_KM i stedet for å slå brått på og av:
 # 0 under 400 km, full fra 600 til 2300 km, 0 over 2700 km.
 TARGET_ES_FADE_KM = ((400.0, 600.0), (2300.0, 2700.0))
+# Myk overgang der antall hopp skifter (hver TARGET_HOP_KM): innenfor ± så mange km regnes målet
+# med begge antallene hopp og blandes, som mellom klassene. Ellers hopper LUF, dempningen og
+# punktene som styrer MUF brått ved 4000 km (ett hopp blir to).
+TARGET_HOP_BLEND_KM = 400.0
 
 
 def bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -1703,13 +1707,28 @@ def target_class(km: float) -> str:
 
 
 def target_blend(km: float) -> list[dict]:
-    """Klassene prognosen mot målet blandes av, med vekt: én klasse med vekt 1 utenfor
-    overgangssonene i TARGET_BLEND_KM, ellers to med vekt som går lineært over sonen."""
+    """Variantene prognosen mot målet blandes av, med vekt: én med vekt 1 utenfor
+    overgangssonene, ellers to med vekt som går lineært over sonen. I sonene i TARGET_BLEND_KM
+    er det to avstandsklasser; ± TARGET_HOP_BLEND_KM rundt hver TARGET_HOP_KM er det samme
+    klasse med to antall hopp ("hops")."""
     for a, b, lo, hi in TARGET_BLEND_KM:
         if lo < km < hi:
             w = round((km - lo) / (hi - lo), 3)
             return [{"class": a, "w": round(1 - w, 3)}, {"class": b, "w": w}]
+    k = round(km / TARGET_HOP_KM)
+    if k >= 1 and abs(km - k * TARGET_HOP_KM) < TARGET_HOP_BLEND_KM:
+        w = round((km - (k * TARGET_HOP_KM - TARGET_HOP_BLEND_KM)) / (2 * TARGET_HOP_BLEND_KM), 3)
+        cls = target_class(km)
+        return [{"class": cls, "w": round(1 - w, 3), "hops": k}, {"class": cls, "w": w, "hops": k + 1}]
     return [{"class": target_class(km), "w": 1.0}]
+
+
+def target_blend_main(blend: list[dict], path: dict) -> int:
+    """Varianten som styrer resten av svaret: den med stiens egen klasse og antall hopp."""
+    for i, v in enumerate(blend):
+        if v["class"] == path["class"] and v.get("hops", path["hops"]) == path["hops"]:
+            return i
+    return 0
 
 
 def target_es_fade(km: float) -> float:
@@ -1718,12 +1737,35 @@ def target_es_fade(km: float) -> float:
     return _clamp((km - a0) / (a1 - a0), 0, 1) * _clamp((b1 - km) / (b1 - b0), 0, 1)
 
 
-def target_as_class(path: dict, cls: str) -> dict:
-    """Stien med en annen avstandsklasse (for blandingen i overgangssonene)."""
-    return {**path, "class": cls}
+def target_as_class(path: dict, cls: str, hops: int | None = None) -> dict:
+    """Stien med en annen avstandsklasse, eller et annet antall hopp (for blandingen i
+    overgangssonene). Med `hops` regnes hoppene, hopplengden, M-faktoren og punktene som styrer
+    MUF på nytt fra starten av stien (ett punkt midtveis for ett hopp, ellers to inn fra endene)."""
+    out = {**path, "class": cls}
+    if hops is None or hops == path["hops"]:
+        return out
+    lat, lon = path["samples"][0]
+    km, az = float(path["km"]), float(path["az"])
+    hop = km / hops
+    points = ([destination(lat, lon, az, km / 2)] if hops == 1
+              else [destination(lat, lon, az, TARGET_CP_END_KM), destination(lat, lon, az, km - TARGET_CP_END_KM)])
+    out.update(hops=hops, hop_km=round(hop), m=round(_interp(TARGET_M, hop), 3),
+               points=[[round(a, 3), round(b, 3)] for a, b in points],
+               hop_points=[[round(a, 3), round(b, 3)] for a, b in
+                           (destination(lat, lon, az, hop * (i + 0.5)) for i in range(hops))])
+    return out
 
 
 TARGET_BLEND_BAND_KEYS = ("rating", "p", "p_open", "rel", "es_p")
+
+
+def _blend_consistent(c: dict) -> None:
+    """p og p_open blandes hver for seg, men ratingen avrundes: sørg for at de passer sammen igjen.
+    For et åpent bånd kan sjansen for akkurat denne ratingen ikke være større enn sjansen for at
+    båndet er åpent; for «Stengt» er den sjansen for at båndet er stengt."""
+    if c.get("p") is None or c.get("p_open") is None:
+        return
+    c["p"] = min(c["p"], c["p_open"]) if c["rating"] > 0 else 100 - c["p_open"]
 
 
 def blend_target(variants: list, main: int = 0) -> list:
@@ -1744,6 +1786,9 @@ def blend_target(variants: list, main: int = 0) -> list:
         pd = dict(h["paths"]["target"])
         for k in ("muf", "luf"):
             pd[k] = round(sum(w * x[k] for x, w in pds), 2)
+        # MUF for hver variant (samme rekkefølge som target.blend): kort hold regner med et tillegg
+        # over MUF som de lengre klassene ikke har, så den blandede MUF-en alene forklarer ikke båndene.
+        pd["muf_variants"] = [round(x["muf"], 2) for x, _ in pds]
         if "snr" in pd:
             snr = dict(pd["snr"])
             for name in snr:
@@ -1761,6 +1806,7 @@ def blend_target(variants: list, main: int = 0) -> list:
                 c[k] = math.floor(sum(w * (v or 0) for (_, w), v in zip(pds, vals)) + 0.5)
             es_w = sum(w for x, w in pds if x["bands"][b.name].get("es"))
             c["es"] = es_w >= 0.5 and c["rating"] > 0
+            _blend_consistent(c)
             bands[b.name] = c
         pd["bands"] = bands
         out.append({**h, "paths": {**h["paths"], "target": pd}})
@@ -1941,7 +1987,9 @@ def add_target(
             if best is None or fo < best[1]:
                 best = (q, fo)
         muf = best[1] * path["m"]
-        absorption = max(iono(q[0], q[1], t, sfi, kp).absorption for q in hop_pts)
+        # Dempningen i D-laget skjer der strålen krysser det, to steder per hopp (ikke midt på
+        # hoppet), så LUF ikke hopper når ett hopp blir to og midtpunktet flytter seg.
+        absorption = max(iono(q[0], q[1], t, sfi, kp).absorption for q in dpts[0])
         luf = p.luf_base + p.luf_day * absorption
         # Ekstra D-lagsdempning (nordlys, PCA, utbrudd) der strålen krysser D-laget.
         ks, parts = absorption_k(passes, dpts, t, ahead, kp, ev, subsolar_mlon(t), ovation_weight(ov, t))

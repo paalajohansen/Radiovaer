@@ -16,8 +16,10 @@
  *     spottene viser nå. Også den ganges med MUF-leddet, så frekvenser godt over MUF får nær 0 %,
  *     unntatt når spotter eller rapporter nå har hevet ratingen.
  *
- * Sporadisk E bruker bare p_open. Bånd uten SNR fra VOACAP (160 m, 6 m, eller uten tabellene)
- * bruker p_open ganget med MUF-leddet. Kravet for QSO er den nederste grensen for modusen
+ * MUF-leddet jevnes ut over ± en halvtime (rel_muf_smooth), siden tidspunktet båndet lukker ved
+ * solnedgang er usikkert. Sporadisk E bruker bare p_open. Bånd uten SNR fra VOACAP (160 m, 6 m,
+ * eller uten tabellene) har som fysisk anslag MUF-leddet ganger LUF-leddet Φ(ln(f/LUF)/σ_LUF),
+ * σ_LUF = REL_LUF_SIGMA, og veies med p_open ganget med MUF-leddet som de andre. Kravet for QSO er den nederste grensen for modusen
  * (station.levels[0], «svakt»): FT8 13, CW 22, SSB 37 dB-Hz, eller 15 uten modus.
  */
 declare(strict_types=1);
@@ -30,6 +32,8 @@ const REL_SNR_SIGMA_DB = 8.0;    // SNR fra dag til dag (VOACAP-desilene ligger 
 const REL_MUF_SIGMA = 0.12;       // ln(MUF) fra dag til dag (desilene rundt ±15 %)
 const REL_HISTORY_WEIGHT = 0.5;   // vekten på p_open mot det fysiske anslaget (til lib/verify.php har lært en)
 const REL_MIN = 0.01, REL_MAX = 0.99;   // aldri helt sikkert
+const REL_LUF_SIGMA = 0.15;       // ln(LUF): dempningen i D-laget varierer mer enn MUF
+const REL_MUF_SMOOTH_MIN = 30.0;  // når båndet lukker ved solnedgang, er usikkert med om lag en halvtime
 
 function norm_cdf(float $x): float
 {
@@ -53,6 +57,32 @@ function rel_muf(float $muf, float $mhz, ?string $nvisBand = null, ?array $mx = 
     return norm_cdf(log($muf / $mhz) / REL_MUF_SIGMA);
 }
 
+/** Sjansen for at $mhz er over dagens LUF (dempningen i D-laget) når prognosens LUF er $luf. */
+function rel_luf(float $luf, float $mhz): float
+{
+    return $luf <= 0 ? 1.0 : norm_cdf(log($mhz / $luf) / REL_LUF_SIGMA);
+}
+
+/**
+ * MUF-leddet for steg $i, jevnet ut over ± REL_MUF_SMOOTH_MIN (vekt 1/4, 1/2, 1/4), med MUF lineært
+ * mellom stegene. Akkurat når MUF faller under båndet ved solnedgang, vet vi ikke bedre enn på en
+ * halvtime, og uten utjevningen kunne sjansen falle fra over 90 % til under 10 % på én halvtime.
+ */
+function rel_muf_smooth(array $hours, int $i, float $mhz, ?string $nvisBand): float
+{
+    $pd = $hours[$i]['paths']['target'];
+    $at = function (int $dir) use ($hours, $i, $pd): float {
+        $j = $i + $dir;
+        if (!isset($hours[$j]['paths']['target']['muf'])) return (float)$pd['muf'];
+        $dt = abs(parse_time($hours[$j]['time']) - parse_time($hours[$i]['time'])) / 60;
+        $f = $dt > 0 ? min(1.0, REL_MUF_SMOOTH_MIN / $dt) : 0.0;
+        return (1 - $f) * (float)$pd['muf'] + $f * (float)$hours[$j]['paths']['target']['muf'];
+    };
+    $mx = $pd['muf_extra'] ?? null;
+    return 0.25 * rel_muf($at(-1), $mhz, $nvisBand, $mx) + 0.5 * rel_muf((float)$pd['muf'], $mhz, $nvisBand, $mx)
+        + 0.25 * rel_muf($at(1), $mhz, $nvisBand, $mx);
+}
+
 /** Vekten på p_open (historikken) mot det fysiske anslaget: valgt av lib/verify.php ut fra hvilken
  * vekt som har truffet best (lavest Brier-score), ellers REL_HISTORY_WEIGHT. */
 function rel_weight(?array $cal): float
@@ -61,10 +91,12 @@ function rel_weight(?array $cal): float
     return is_numeric($w) ? clamp((float)$w, 0.0, 1.0) : REL_HISTORY_WEIGHT;
 }
 
-/** Det fysiske anslaget for ett bånd (null for Es og bånd uten SNR fra VOACAP, der bare
- * historikken brukes), og historikken (p_open). $snr er median SNR med kalibrering og stasjon,
- * $r0 ratingen rett etter VOACAP, $r ratingen til slutt. */
-function rel_parts(array $c, ?float $snr, int $r0, float $muf, array $levels): array
+/** Det fysiske anslaget for ett bånd (null for Es, der bare historikken brukes), og historikken
+ * (p_open). $snr er median SNR med kalibrering og stasjon, $r0 ratingen rett etter VOACAP, $r
+ * ratingen til slutt. Uten SNR fra VOACAP (160 m, 6 m) er det fysiske anslaget MUF-leddet ganger
+ * LUF-leddet $luf (rel_luf) når det er gitt, ellers null. Da følger prosenten ikke bare ratingen,
+ * som hopper ett trinn når LUF passerer båndet. */
+function rel_parts(array $c, ?float $snr, int $r0, float $muf, array $levels, ?float $luf = null): array
 {
     $r = (int)$c['rating'];
     $hist = ($c['p_open'] ?? ($r > 0 ? 60 : 10)) / 100;
@@ -73,7 +105,7 @@ function rel_parts(array $c, ?float $snr, int $r0, float $muf, array $levels): a
     // begge anslagene. Unntak for historikken når spotter eller rapporter nå har hevet ratingen
     // ("wspr" > 0): da viser de at stien går likevel, og p_open er allerede dratt mot dem.
     $histMuf = ($c['wspr'] ?? 0) > 0 ? $hist : $hist * $muf;
-    if ($snr === null) return [$histMuf, null];
+    if ($snr === null) return [$histMuf, $luf === null ? null : $muf * $luf];
     $gap = ($levels[2] - $levels[0]) / 2;
     $eff = $snr + ($r - $r0) * $gap;
     return [$histMuf, norm_cdf(($eff - $levels[0]) / REL_SNR_SIGMA_DB) * $muf];
@@ -114,7 +146,8 @@ function rel_num(float $x, int $dec = 1): string
  * ferdig setning på norsk. $parts er svaret fra rel_parts; prosenten selv kan i tillegg være
  * etterjustert (recal_pct).
  */
-function rel_basis(array $c, array $parts, ?float $snr, int $r0, float $mf, array $levels, float $w, float $muf, float $mhz): array
+function rel_basis(array $c, array $parts, ?float $snr, int $r0, float $mf, array $levels, float $w, float $muf, float $mhz,
+                   ?float $lufF = null, ?float $luf = null): array
 {
     $r = (int)$c['rating'];
     $hist = ($c['p_open'] ?? ($r > 0 ? 60 : 10)) / 100;
@@ -143,12 +176,17 @@ function rel_basis(array $c, array $parts, ?float $snr, int $r0, float $mf, arra
     } elseif ($mf < 0.5) {
         $main = 'muf';
         $text = rel_num($mhz) . " MHz er trolig over $mufTxt (" . rel_pct($mf) . ' % sjanse for at den er under).';
+    } elseif ($snrF === null && $lufF !== null && $lufF < 0.5) {
+        $main = 'luf';
+        $text = rel_num($mhz) . ' MHz er trolig under LUF ' . rel_num((float)$luf) . ' MHz, så dempningen i D-laget tar signalet ('
+            . rel_pct($lufF) . ' % sjanse for at den er over).';
     } elseif ($snrF !== null && $snrF < 0.5) {
         $main = 'snr';
         $text = 'Signalet er trolig for svakt: ventet SNR ' . rel_num($eff, 0) . ' dB-Hz mot krav ' . rel_num((float)$levels[0], 0) . ' for modusen.';
     } elseif ($snrF === null) {
         $main = 'history';
-        $text = "Under $mufTxt. Prosenten er hvor ofte båndet har gått ved samme prognose (" . rel_pct($hist) . ' %).';
+        $text = "Under $mufTxt. Prosenten er hvor ofte båndet har gått ved samme prognose (" . rel_pct($hist) . ' %)'
+            . ($lufF !== null ? ', sammen med sjansen for at frekvensen er over LUF ' . rel_num((float)$luf) . ' MHz (' . rel_pct($lufF) . ' %)' : '') . '.';
     } else {
         $main = 'model';
         $text = "Under $mufTxt og ventet SNR " . rel_num($eff, 0) . ' dB-Hz mot krav ' . rel_num((float)$levels[0], 0) . ', sammen med hvor ofte båndet har gått ved samme prognose (' . rel_pct($hist) . ' %).';
@@ -159,6 +197,7 @@ function rel_basis(array $c, array $parts, ?float $snr, int $r0, float $mf, arra
     if ($r !== $r0 && $r - $r0 !== $rq + $sp) $adjust['other'] = $r - $r0 - $rq - $sp;
     return ['main' => $main, 'text' => $text,
         'muf' => $c['es'] ? null : rel_pct($mf), 'snr' => $snrF === null ? null : rel_pct($snrF),
+        'luf' => ($c['es'] || $snrF !== null || $lufF === null) ? null : rel_pct($lufF),
         'history' => rel_pct($hist), 'w_history' => $phys === null ? 1.0 : round($w, 2), 'muf_exempt' => $exempt,
         'adjust' => $adjust ?: new \stdClass()];
 }
@@ -193,11 +232,12 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
                 $snr = null;
             }
             $r0 = (int)($tr['r0'][$name] ?? $r);
-            $mf = rel_muf((float)$pd['muf'], $b['mhz'], $cls === 'nvis' ? $name : null, $pd['muf_extra'] ?? null);
-            $parts = rel_parts($c, $snr, $r0, $mf, $levels);
+            $mf = rel_muf_smooth($hours, $i, $b['mhz'], $cls === 'nvis' ? $name : null);
+            $lufF = $snr === null && isset($pd['luf']) ? rel_luf((float)$pd['luf'], $b['mhz']) : null;
+            $parts = rel_parts($c, $snr, $r0, $mf, $levels, $lufF);
             $rel = (int)round(100 * rel_mix($parts, $w));
             $c['rel'] = $cls === null ? $rel : recal_pct($cal, 'rel', $cls, $ahead, $rel, $name);
-            $c['rel_basis'] = rel_basis($c, $parts, $snr, $r0, $mf, $levels, $w, (float)$pd['muf'], (float)$b['mhz']);
+            $c['rel_basis'] = rel_basis($c, $parts, $snr, $r0, $mf, $levels, $w, (float)$pd['muf'], (float)$b['mhz'], $lufF, isset($pd['luf']) ? (float)$pd['luf'] : null);
             $pd['bands'][$name] = $c;
         }
         if ($snrOut) $pd['snr'] = $snrOut;
