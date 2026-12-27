@@ -139,13 +139,54 @@ function rel_parts(array $c, ?float $snr, int $r0, float $muf, array $levels, ?f
     $hist = ($c['p_open'] ?? ($r > 0 ? 60 : 10)) / 100;
     if ($c['es']) return [$hist, null];
     // Over MUF går det ikke, uansett hva historikken for ratingen sier: MUF-leddet ganges inn i
-    // begge anslagene. Unntak for historikken når spotter eller rapporter nå har hevet ratingen
-    // ("wspr" > 0): da viser de at stien går likevel, og p_open er allerede dratt mot dem.
-    $histMuf = ($c['wspr'] ?? 0) > 0 ? $hist : $hist * $muf;
-    if ($snr === null) return [$histMuf, $luf === null ? null : $muf * $luf];
+    // begge anslagene. Mot et mål har apply_reliability allerede løftet MUF-leddet gradvis med det
+    // spottene viser ("spot_q", se rel_spot_q), så da ganges begge med det. Uten (verify.php,
+    // ringqso.php): unntak for historikken når spotter eller rapporter har hevet ratingen ("wspr" > 0).
+    $soft = array_key_exists('spot_q', $c);
+    $histMufOf = fn(float $h) => (!$soft && ($c['wspr'] ?? 0) > 0) ? $h : $h * $muf;
+    if ($snr === null) return [$histMufOf($hist), $luf === null ? null : $muf * $luf, $hist];
     $gap = ($levels[2] - $levels[0]) / 2;
     $eff = $snr + ($r - $r0) * $gap;
-    return [$histMuf, norm_cdf(($eff - $levels[0]) / rel_tune()['snr_sigma']) * $muf];
+    // Mot et mål med målt SNR fra spottene ("spot_snr", for din stasjon): SNR dras mot den med samme
+    // vekt som MUF-leddet (spot_q), i stedet for at spottene bare flytter ett trinn.
+    if ($soft && isset($c['spot_snr']) && $c['spot_q'] > 0) {
+        $eff = $snr + ($r - (int)($c['wspr'] ?? 0) - $r0) * $gap;
+        $eff += $c['spot_q'] * ((float)$c['spot_snr'] - $eff);
+    }
+    $sig = rel_tune()['snr_sigma'];
+    // Historikken for ratingene SNR kan gi (p_open_r fra apply_confidence), veid med hvor sannsynlig hver
+    // rating er når SNR varierer med σ: ellers hopper prosenten når SNR krysser en grense og ratingen
+    // skifter (for eksempel 91 % ved 1400 km og 30 % ved 1600 km). Høyere rating gir aldri lavere
+    // historikk. Ikke når spotter eller rapporter har flyttet ratingen: da gjelder p_open, som er dratt mot dem.
+    if (isset($c['p_open_r']) && empty($c['wspr']) && empty($c['rqso'])) {
+        $po = []; $m = 0.0;
+        foreach ($c['p_open_r'] as $k => $v) { $m = max($m, (float)$v); $po[$k] = $m / 100; }
+        $ge = array_map(fn($l) => norm_cdf(($eff - $l) / $sig), $levels);   // P(rating ≥ 1, 2, 3)
+        $pk = [1 - $ge[0], $ge[0] - $ge[1], $ge[1] - $ge[2], $ge[2]];
+        $hist = 0.0;
+        foreach ($pk as $k => $q) $hist += max(0.0, $q) * $po[$k];
+    }
+    $snrF = norm_cdf(($eff - $levels[0]) / $sig);
+    // Historikken (p_open) er hvor ofte båndet gikk for WSPR, uten modus. For en modus som krever mer
+    // signal (CW, SSB) ganges den med hvor mye mindre sannsynlig det er å nå kravet for modusen enn
+    // kravet uten modus (SNR_LEVELS[0]), så SSB ikke får 99 % fra historikken når SNR er for svak.
+    $snrRef = norm_cdf(($eff - SNR_LEVELS[0]) / $sig);
+    if ($levels[0] > SNR_LEVELS[0] && $snrRef > 0) $hist *= min(1.0, $snrF / $snrRef);
+    return [$histMufOf($hist), $snrF * $muf, $hist, $eff];
+}
+
+/**
+ * Hvor sterkt spottene mellom stedet og målet viser at båndet går under MUF, 0–1, for et steg $ahead
+ * timer etter spottene: 1 − exp(−st/krav) for de vektede parene (target_spots), og så avtagende med
+ * WSPR_TAU_H. Spotter som er for svake for modusen teller også: de viser at frekvensen er under MUF,
+ * selv om SNR-leddet sier at signalet er svakt. Gradvis, så sjansen ikke hopper mellom nabomål der
+ * parene akkurat når eller ikke når grensen for «åpen», eller når løftet i ratingen tar slutt.
+ */
+function rel_spot_q(?array $o, float $km, float $ahead): float
+{
+    if (!$o || empty($o['st']) || (($o['obs'] ?? null) === 0 && empty($o['open']))) return 0.0;
+    $min = $km > 0 ? target_spot_open_min($km) : WSPR_OPEN_MIN;
+    return (1 - exp(-(float)$o['st'] / $min)) * exp(-max(0.0, $ahead) / WSPR_TAU_H);
 }
 
 /** Sjansen (0–1, før etterjusteringen) fra delene over med vekten $w på historikken. */
@@ -187,12 +228,12 @@ function rel_basis(array $c, array $parts, ?float $snr, int $r0, float $mf, arra
                    ?float $lufF = null, ?float $luf = null): array
 {
     $r = (int)$c['rating'];
-    $hist = ($c['p_open'] ?? ($r > 0 ? 60 : 10)) / 100;
+    $hist = $parts[2] ?? ($c['p_open'] ?? ($r > 0 ? 60 : 10)) / 100;
     [$histPart, $phys] = $parts;
     $snrF = null;
     $eff = null;
     if ($snr !== null && !$c['es']) {
-        $eff = $snr + ($r - $r0) * ($levels[2] - $levels[0]) / 2;
+        $eff = $parts[3] ?? $snr + ($r - $r0) * ($levels[2] - $levels[0]) / 2;
         $snrF = norm_cdf(($eff - $levels[0]) / rel_tune()['snr_sigma']);
     }
     $exempt = !$c['es'] && $histPart > $hist * $mf + 1e-9;
@@ -245,7 +286,8 @@ function rel_basis(array $c, array $parts, ?float $snr, int $r0, float $mf, arra
  * add_target(..., trace: true). Med $cal brukes vekten og etterjusteringen som er lært av
  * hvor ofte prosentene har slått til (lib/verify.php); $cls er avstandsklassen for målet.
  */
-function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?string $cls = null): array
+function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?string $cls = null, ?array $spotObs = null,
+                           ?float $spotTime = null, float $km = 0.0): array
 {
     $levels = $station['levels'] ?? SNR_LEVELS;
     $db = $station ? (float)$station['db'] : 0.0;
@@ -269,14 +311,28 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
                 $snr = null;
             }
             $r0 = (int)($tr['r0'][$name] ?? $r);
+            // Grålinja løfter ett trinn, men ikke over «Meget godt»: da teller løftet likevel i SNR, så en
+            // modus som alt var på toppen (FT8) ikke får lavere sjanse enn en som fikk trinnet (CW).
+            if ($r0 === 3 && in_array($name, $tr['gl'] ?? [], true)) $r0 = 2;
             $mf = rel_muf_smooth($hours, $i, $b['mhz'], $cls === 'nvis' ? $name : null);
             $lufF = $snr === null && isset($pd['luf']) ? rel_luf((float)$pd['luf'], $b['mhz']) : null;
-            $parts = rel_parts($c, $snr, $r0, $mf, $levels, $lufF);
+            // Spotter mot målet løfter MUF-leddet gradvis (rel_spot_q), i stedet for å slå det av.
+            $mfEff = $mf;
+            if ($spotObs !== null) {
+                $q = $spotTime === null ? 0.0 : rel_spot_q($spotObs[$name] ?? null, $km, (parse_time($h['time']) - $spotTime) / 3600);
+                $c['spot_q'] = $q;
+                $sso = $spotObs[$name]['snr'] ?? null;
+                if ($sso !== null && $snr !== null) $c['spot_snr'] = (float)$sso + (float)($tr['db'][$name] ?? $db);
+                $mfEff = $mf + (1 - $mf) * $q;
+            }
+            $parts = rel_parts($c, $snr, $r0, $mfEff, $levels, $lufF);
             $rel = (int)round(100 * rel_mix($parts, $w));
             $c['rel'] = $cls === null ? $rel : rel_recal($cal, $cls, $ahead, $rel, $name);
             $c['rel_basis'] = rel_basis($c, $parts, $snr, $r0, $mf, $levels, $w, (float)$pd['muf'], (float)$b['mhz'], $lufF, isset($pd['luf']) ? (float)$pd['luf'] : null);
             // Før etterjusteringen, så det synes hvor mye den flyttet prosenten (rimelighetssjekken bruker det).
             $c['rel_basis']['rel_model'] = $rel;
+            if (isset($c['spot_q']) && $c['spot_q'] > 0.005) $c['rel_basis']['spot_q'] = round($c['spot_q'], 2);
+            unset($c['p_open_r'], $c['spot_q'], $c['spot_snr']);
             $pd['bands'][$name] = $c;
         }
         if ($snrOut) $pd['snr'] = $snrOut;

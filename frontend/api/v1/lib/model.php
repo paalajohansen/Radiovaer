@@ -1486,7 +1486,8 @@ function recal_pct(?array $cal, string $kind, string $cls, float $ahead, int $x,
 
 /** Legger "p" (sannsynlighet i % for akkurat denne ratingen) og "p_open" (i % for at båndet går)
  * på hvert bånd. $obs er spottene rundt stedet (wspr_nowcast) fra $obsTime. Kjøres etter apply_wspr. */
-function apply_confidence(array $hours, ?array $cal = null, ?array $obs = null, ?float $obsTime = null, ?string $targetClass = null): array
+function apply_confidence(array $hours, ?array $cal = null, ?array $obs = null, ?float $obsTime = null, ?string $targetClass = null,
+                          bool $byRating = false): array
 {
     if (!$hours) return $hours;
     $t0 = parse_time($hours[0]['time']);
@@ -1512,16 +1513,27 @@ function apply_confidence(array $hours, ?array $cal = null, ?array $obs = null, 
                     if ($r === 0 && $pes) { $d[1] += $d[0] * $pes; $d[0] *= 1 - $pes; }
                 }
                 $o = $po[$name] ?? null;
-                if ($o && $obsTime !== null && ($o['obs'] !== null || !empty($o['open']))) {
-                    $age = max(0.0, ($t - $obsTime) / 3600);
-                    $n = $o['obs'] === 0 ? $o['act'] / 2 : $o['st'];
-                    $w = min(1.0, $n / CONF_SPOT_FULL_ST) * exp(-$age / WSPR_TAU_H);
-                    $sd = conf_peaked($o['obs'] !== null ? (int)$o['obs'] : max(1, $r), CONF_SPOT_HIT);
-                    for ($k = 0; $k < 4; $k++) $d[$k] = (1 - $w) * $d[$k] + $w * $sd[$k];
-                }
+                $spot = function (array $d, int $r) use ($o, $obsTime, $t): array {
+                    if ($o && $obsTime !== null && ($o['obs'] !== null || !empty($o['open']))) {
+                        $age = max(0.0, ($t - $obsTime) / 3600);
+                        $n = $o['obs'] === 0 ? $o['act'] / 2 : $o['st'];
+                        $w = min(1.0, $n / CONF_SPOT_FULL_ST) * exp(-$age / WSPR_TAU_H);
+                        $sd = conf_peaked($o['obs'] !== null ? (int)$o['obs'] : max(1, $r), CONF_SPOT_HIT);
+                        for ($k = 0; $k < 4; $k++) $d[$k] = (1 - $w) * $d[$k] + $w * $sd[$k];
+                    }
+                    return $d;
+                };
+                $d = $spot($d, $r);
                 // Til slutt etterjusteringen mot det som faktisk skjedde (tom tabell: uendret).
                 $open0 = conf_pct(1 - $d[0]);
                 $open = recal_pct($cal, 'open', $cls, $ahead, $open0, $name);
+                // Mot et mål, med $byRating (bare PHP-API-et): p_open for hver rating 0–3, så sjansen for
+                // QSO kan bruke historikken for ratingene SNR kan gi (rel_parts), og ikke hopper når SNR
+                // krysser en grense. Fjernes igjen i apply_reliability.
+                if ($byRating && $pid === 'target' && !$c['es']) {
+                    $c['p_open_r'] = array_map(fn($k) => recal_pct($cal, 'open', $cls, $ahead,
+                        conf_pct(1 - $spot(confidence_dist($cal, $cls, $name, $ahead, (float)$h['kp'], $k), $k)[0]), $name), [0, 1, 2, 3]);
+                }
                 if ($r === 0) $c['p'] = $open === $open0 ? conf_pct($d[0]) : 100 - $open;
                 else $c['p'] = min($open, recal_pct($cal, 'exact', $cls, $ahead, conf_pct($d[$r]), $name));
                 $c['p_open'] = $open;
@@ -1845,7 +1857,12 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
             $pd = apply_station_simple($pd, $st);
         }
         $ends = target_grayline($lat, $lon, (float)$path['lat'], (float)$path['lon'], $t);
-        if ($ends) { $pd = apply_grayline($pd, $k >= ABSORB_REPORT_K); $pd['grayline_at'] = $ends; }
+        if ($ends) {
+            $pd = apply_grayline($pd, $k >= ABSORB_REPORT_K);
+            $pd['grayline_at'] = $ends;
+            // Bånd som alt var på «Meget godt» får ikke trinnet, men SNR-tillegget skal med i sjansen for QSO.
+            if (isset($pd['trace'])) $pd['trace']['gl'] = $pd['grayline'];
+        }
         $mid = $hopPts[0];
         $esFade = $path['hops'] === 1 ? target_es_fade((float)$path['km']) : 0.0;
         if ($esFade > 0) $pd = apply_es($pd, [$mid], $t, (float)$path['km'], $mid, $ev, $esFade);

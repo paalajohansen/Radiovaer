@@ -38,8 +38,8 @@ def test_muf_factor_is_smoothed_over_half_an_hour():
 
 def test_bands_without_snr_get_a_luf_estimate():
     c = "['rating' => 3, 'es' => false, 'p_open' => 97]"
-    assert php(f"M\\rel_parts({c}, null, 3, 1.0, M\\SNR_LEVELS)") == [0.97, None]
-    hist, phys = php(f"M\\rel_parts({c}, null, 3, 1.0, M\\SNR_LEVELS, M\\rel_luf(1.6, 1.85))")
+    assert php(f"M\\rel_parts({c}, null, 3, 1.0, M\\SNR_LEVELS)")[:2] == [0.97, None]
+    hist, phys, _ = php(f"M\\rel_parts({c}, null, 3, 1.0, M\\SNR_LEVELS, M\\rel_luf(1.6, 1.85))")
     assert hist == 0.97 and 0.8 < phys < 0.9
     # Godt under LUF (dagslys i D-laget): nesten 0.
     assert php("M\\rel_luf(3.7, 1.85)") < 0.01

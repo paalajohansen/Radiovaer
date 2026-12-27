@@ -404,10 +404,11 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
         }
         // Hvor sikker hver rating er ("p" og "p_open" i %), fra historikken i kalibreringen (lib/confidence.php)
         // og spottene nå. Uten historikk brukes modellens startverdier.
-        $fc = apply_confidence($fc, $cal, $cobs, $spots ? parse_time($spots['time']) : null, $path ? $path['class'] : null);
+        $fc = apply_confidence($fc, $cal, $cobs, $spots ? parse_time($spots['time']) : null, $path ? $path['class'] : null, $path !== null);
         // Mot et mål: sjansen for QSO i prosent ("rel") for stasjonene og modusen (lib/reliability.php).
         if ($path) {
-            $fc = apply_reliability($fc, $station, $cal, $path['class']);
+            $fc = apply_reliability($fc, $station, $cal, $path['class'], (array)($tinfo['spots']['obs'] ?? []),
+                $spots ? parse_time($spots['time']) : null, (float)$path['km']);
             // Spotter mellom dere som var for svake for modusen (obs "weak"), og derfor ikke hevet båndet:
             // nevnes i forklaringen for steget nå.
             foreach ((array)($tinfo['spots']['obs'] ?? []) as $band => $o) {
