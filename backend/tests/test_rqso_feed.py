@@ -31,6 +31,8 @@ def test_reports_without_locators_or_calls(site):  # noqa: F811
     assert newest["time"] > older["time"]
     assert not newest["heard"] and newest["bound"] and newest["rating"] == 0
     assert older["heard"] and older["band"] == "80m" and older["path"] == "nvis" and older["km"] % 10 == 0
+    # Ratingen for den som lyttet: 59+20 over S5 er 44 dB i SSB, «godt»; uhørt er «stengt».
+    assert older["rating_own"] == 3 and newest["rating_own"] == 0
     # Timen er ikke gjort opp ennå: regnet ut nå, på samme skala som rapporten.
     exp = older["expected"]
     assert exp is not None and exp["from"] == "now" and isinstance(exp["snr_ref"], float)
@@ -68,3 +70,15 @@ def test_filters_and_errors(site):  # noqa: F811
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(site["url"] + "reports.php?" + q, timeout=10)
         assert e.value.code == 400
+
+
+def test_own_rating_with_assumed_noise(site):  # noqa: F811
+    # 59 uten støygulv på 160 m: S4 antas, 30 dB over støyen er «godt» for den som lyttet,
+    # selv om standardstasjonen (støy i boligstrøk) bare får «svakt» eller «ok».
+    clear(site)
+    now = int(time.time())
+    b = {k: v for k, v in BASE.items() if k != "noise"}
+    assert post(site, {**b, "id": "s4", "band": "160m", "report": "59", "time": now - 60})[0] == 201
+    r = get(site, "reports.php?hours=1")["reports"][0]
+    assert r["noise_assumed"] and r["snr_db"] == pytest.approx(30.0, abs=0.1)
+    assert r["rating_own"] == 3 and r["rating"] in (1, 2)

@@ -98,7 +98,7 @@ td.neg { color: var(--muted); }
   <section class="panel">
     <h2>Rapportene</h2>
     <div class="scroll" id="table"></div>
-    <p class="muted">Avstanden er rundet til 10 km. «Ventet» er modellens rating og sjanse for QSO for gruppen, uten rapportene selv. Avvik er rapportert minus ventet styrke for standardstasjonen; for en stasjon som ikke ble hørt, er det en øvre grense. Timer som ikke er gjort opp av timesjobben ennå, regnes ut med en gang. Samme data som JSON: <a href="api.html#rapporter"><code>reports.php</code></a>. Over lengre tid: <a href="treffsikkerhet.html#ringqso">treffsikkerhet mot ringqso</a>.</p>
+    <p class="muted">Avstanden er rundet til 10 km. «Rapportert» er ratingen for den som lyttet, ut fra signal over støygulvet (S4 når støygulvet ikke er oppgitt); hold pekeren over for ratingen omregnet til standardstasjonen. «Ventet» er modellens rating for standardstasjonen og sjanse for QSO for gruppen, uten rapportene selv. Avvik er rapportert minus ventet styrke for standardstasjonen; for en stasjon som ikke ble hørt, er det en øvre grense. Timer som ikke er gjort opp av timesjobben ennå, regnes ut med en gang. Samme data som JSON: <a href="api.html#rapporter"><code>reports.php</code></a>. Over lengre tid: <a href="treffsikkerhet.html#ringqso">treffsikkerhet mot ringqso</a>.</p>
   </section>
 </div>
 
@@ -249,7 +249,7 @@ td.neg { color: var(--muted); }
       if (!best) { tip.style.display = "none"; return; }
       var r = best.r, e = r.expected;
       tip.innerHTML = '<span class="' + cls(r.band) + '"><i style="background:var(--c)"></i></span><b>' + esc(r.band) + " kl. " + hm(r.time) + "</b>, " + r.km + " km<br>" +
-        (r.heard ? "Rapport " + esc(r.report) + (r.noise ? ", støy " + esc(r.noise) : r.noise_assumed ? ", støy ikke oppgitt (regnet som S4)" : "") : "Ikke hørt") + ": " + RATING[r.rating].toLowerCase() +
+        (r.heard ? "Rapport " + esc(r.report) + (r.noise ? ", støy " + esc(r.noise) : r.noise_assumed ? ", støy ikke oppgitt (regnet som S4)" : "") : "Ikke hørt") + ": " + RATING[r.rating_own != null ? r.rating_own : r.rating].toLowerCase() + (r.rating_own != null && r.rating_own !== r.rating ? " (standardstasjonen: " + RATING[r.rating].toLowerCase() + ")" : "") +
         (e ? "<br>Ventet: " + RATING[e.rating].toLowerCase() + (e.rel != null ? ", " + e.rel + " % sjanse" : "") +
           "<br>" + (r.heard ? signed(r.diff, 0) + " dB mot ventet" : "minst " + signed(-r.diff, 0).replace("+", "") + " dB svakere enn ventet") : "");
       tip.style.display = "block";
@@ -267,7 +267,7 @@ td.neg { color: var(--muted); }
       var e = r.expected;
       return "<tr><td>" + (multiDay ? esc(day(r.time)) + " " : "") + hm(r.time) + '</td><td class="' + cls(r.band) + '"><span class="sw"></span>' + esc(r.band) +
         "</td><td>" + esc(r.mode.toUpperCase()) + "</td><td>" + r.km + " km (" + esc(PATHS[r.path] || r.path) + ")</td><td>" +
-        (r.heard ? esc(r.report) : "ikke hørt") + "</td><td>" + (r.noise ? esc(r.noise) : r.noise_assumed ? '<span class="muted" title="Ikke oppgitt, regnet som S4">S4?</span>' : "–") + "</td><td>" + RATING[r.rating] + "</td><td>" +
+        (r.heard ? esc(r.report) : "ikke hørt") + "</td><td>" + (r.noise ? esc(r.noise) : r.noise_assumed ? '<span class="muted" title="Ikke oppgitt, regnet som S4">S4?</span>' : "–") + "</td><td title=\"For standardstasjonen: " + RATING[r.rating].toLowerCase() + "\">" + RATING[r.rating_own != null ? r.rating_own : r.rating] + "</td><td>" +
         (e ? RATING[e.rating] : "–") + "</td><td>" + (e && e.rel != null ? e.rel + " %" : "–") + "</td><td" + (r.heard ? "" : ' class="neg"') + ">" +
         (r.diff == null ? "–" : (r.heard ? "" : "≤ ") + signed(r.diff, 0) + " dB") + "</td></tr>";
     }).join("");
