@@ -55,7 +55,8 @@ def test_uses_logged_hour_when_present(site):  # noqa: F811
         # Ruten midt mellom endene, regnet som i PHP.
         sq = php('$a = M\\parse_target("JO59jw"); $b = M\\parse_target("JP31ab");'
                  ' echo json_encode(M\\square_of(($a[0] + $b[0]) / 2, ($a[1] + $b[1]) / 2));')
-        c.execute("INSERT INTO rqso_eval VALUES (?, '80m', 'nvis', ?, 'ssb', 300, 1, 1, 42, 2, 2, 3, 60, 40.0, 5.0, 6.0)", (hour, sq))
+        c.execute("INSERT INTO rqso_eval (ts, band, path, loc, mode, km, n, h, rel, r_model, r_cal, r_meas, snr_meas, snr_model, snr_off, muf)"
+                  " VALUES (?, '80m', 'nvis', ?, 'ssb', 300, 1, 1, 42, 2, 2, 3, 60, 40.0, 5.0, 6.0)", (hour, sq))
     r = get(site, "reports.php?hours=1")["reports"][0]
     assert r["expected"]["from"] == "hourly" and r["expected"]["snr_ref"] == 45.0 and r["expected"]["rel"] == 42
     assert r["expected"]["rating"] == 2  # 45 dB-Hz er «ok» i SSB, 3,6 MHz er under MUF 6

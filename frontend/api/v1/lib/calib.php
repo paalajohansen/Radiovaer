@@ -50,6 +50,7 @@ require_once __DIR__ . '/calib_dist.php';
 require_once __DIR__ . '/ringqso.php';    // rapportene fra ringqso som kilde (rqso_calib_fetch)
 require_once __DIR__ . '/spotstore.php';  // eget spottarkiv (spot_pairs, spot_long)
 require_once __DIR__ . '/calib_muf.php';  // MUF-grensen på kort hold (calibration.json "muf")
+require_once __DIR__ . '/tune.php';       // parametrene i sjansen for QSO mot ringqso (calibration.json "tune")
 
 const CALIB_VERSION = 1;
 const CALIB_MIN_SPOTS = 3;
@@ -731,6 +732,8 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
 {
     $calFile = "$dataDir/calib/calibration.json";
     $cal = calib_read_json($calFile);
+    // Sjansen for QSO som logges for rapportene (rqso_eval), med parametrene som er i bruk (lib/tune.php).
+    rel_tune($cal['tune']['params'] ?? []);
     // Kalibrering per strekning (calib_dist.php): WSPR gruppert etter avstand (i testene kilden 'wspr_dist').
     $distFetch = $sources === null ? null : ($sources[CALIB_DIST_SRC . '_dist'] ?? fn(int $h) => null);
     if ($sources !== null) unset($sources[CALIB_DIST_SRC . '_dist']);
@@ -762,6 +765,14 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
         // Hvor langt over MUF kort hold går, per bånd og soltid (calib_muf.php).
         $new['muf'] = calib_muf_compute(calib_muf_rows($db, $now - CALIB_WINDOW_D * 86400), $cal['muf'] ?? null, $now);
         $new['recal'] = verify_recal($db, $now); // etterjustering av prosentene (verify.php)
+        // Parametrene i sjansen for QSO, prøvd mot QSO-rapportene fra ringqso (tune.php). Feiler det,
+        // beholdes de forrige.
+        try {
+            $new['tune'] = tune_compute(tune_rows($db, $now), $new, $now);
+        } catch (\Throwable $e) {
+            $new['tune'] = ($cal['tune'] ?? []) + ['error' => $e->getMessage()];
+        }
+        rel_tune($new['tune']['params'] ?? []);
         verify_prune($db, $now);
         calib_write($calFile, $new);
         $db->prepare('REPLACE INTO calib_runs (ts, groups, body) VALUES (?, ?, ?)')
@@ -779,6 +790,6 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
     $msg .= "; {$stations['stations']} stasjonsnivåer";
     calib_write("$dataDir/calib/accuracy.json", calib_accuracy($db, $now, $cal) + ['by_lead' => conf_by_lead($db, $now),
         'reliability' => verify_report($db, $now), 'by_distance' => calib_dist_accuracy($db, $now, $cal),
-        'rqso' => rqso_report($db, $now)]);
+        'rqso' => rqso_report($db, $now), 'tune' => isset($cal['tune']) ? array_diff_key($cal['tune'], ['tried' => 1]) + ['tried_n' => count($cal['tune']['tried'] ?? [])] : null]);
     return $msg;
 }

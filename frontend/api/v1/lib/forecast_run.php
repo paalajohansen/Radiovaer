@@ -325,6 +325,8 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
 
     // Kalibreringen mot WSPR over tid (lib/calib.php, regnes ut én gang i døgnet på serveren).
     $cal = read_json_file("$dataDir/calib/calibration.json");
+    // Parametrene i sjansen for QSO som er lært mot ringqso-rapportene (lib/tune.php), ellers standardverdiene.
+    rel_tune($cal['tune']['params'] ?? []);
     $fc = forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin, $cal, $target !== null, $station);
 
     // Mål: prognose langs storsirkelen mot målet, med ionosonder der stien reflekteres og

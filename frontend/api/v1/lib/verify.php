@@ -116,7 +116,7 @@ function verify_probs(array $fc, float $lat, float $lon, ?array $cal, ?array $ob
                     'r' => (int)$c['rating'],
                     'o' => [(int)$rc['p_open'], (int)$c['p_open']],
                     'e' => [(int)$rc['p'], (int)$c['p']],
-                    'rel' => recal_pct($cal, 'rel', $pid, $ahead, (int)round(100 * rel_mix($parts, $w)), $name),
+                    'rel' => rel_recal($cal, $pid, $ahead, (int)round(100 * rel_mix($parts, $w)), $name),
                     'w' => $relw,
                 ];
             }
