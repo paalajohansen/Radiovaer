@@ -39,6 +39,7 @@ const RQSO_MIN_KM = 50.0;          // kortere er bakkebølge, ikke ionosfæren
 const RQSO_W_MIN = 0.25;           // minste samlede vekt for å flytte en rating
 const RQSO_BOUND_MARGIN = 6.0;     // en øvre grense teller som så mange dB under grensen i snittet
 const RQSO_AT_NOISE_DB = 1.0;      // signal som leses så nær støygulvet, regnes som SNR 0 dB
+const RQSO_DEFAULT_NOISE = 'S4';   // støygulvet vi går ut fra når en hørt rapport ikke har noise (Pål, 2026-12-27)
 const RQSO_BW = ['ssb' => 2400.0, 'cw' => 500.0, 'ft8' => 2500.0];
 const RQSO_MAX_BATCH = 50;
 const RQSO_LOCAL_TZ = 'Europe/Oslo';  // tid uten sone fra ringqso
@@ -179,6 +180,11 @@ function rqso_derive(array $q, int $now): array
     $thr = MODE_LEVELS[$mode][0] - 10 * log10($bw);   // SNR i båndbredden modusen trenger for «svakt»
 
     $unheard = $rep['dbm'] === null || ($rep['r'] !== null && $rep['r'] <= 2);
+    // Hørt uten oppgitt støygulv: vi går ut fra S4. Uten det ble S-meterets signal målt mot hele støyen i
+    // boligstrøk, og 59 på 160/80 m om kvelden ble «stengt». For uhørt beholdes støyen i boligstrøk, så en
+    // ukjent (kanskje høy) støy ikke gir en for streng øvre grense.
+    $noiseAssumed = false;
+    if (!$noise && !$unheard) { $noise = rqso_parse_s(RQSO_DEFAULT_NOISE, false); $noiseAssumed = true; }
     $sig = $rep['dbm']; $snrDb = null; $atNoise = false;
     if ($noise && $sig !== null) {
         $p = 10 ** ($sig / 10) - 10 ** ($noise['dbm'] / 10);
@@ -214,7 +220,8 @@ function rqso_derive(array $q, int $now): array
         'call_rx' => rqso_call($q['call'] ?? null), 'call_tx' => rqso_call($q['to_call'] ?? null),
         'report' => $unheard && $rep['dbm'] === null ? '0' : substr($str('report'), 0, 16),
         'r' => $rep['r'], 'sig_dbm' => $rep['dbm'] === null ? null : round($rep['dbm'], 1),
-        'noise' => $noise['s'] ?? null, 'noise_dbm' => $noise === null ? null : round($noise['dbm'], 1),
+        'noise' => $noiseAssumed ? null : ($noise['s'] ?? null), 'noise_dbm' => $noise === null ? null : round($noise['dbm'], 1),
+        'noise_assumed' => $noiseAssumed ? 1 : 0,
         'heard' => $unheard ? 0 : 1, 'at_noise' => $atNoise ? 1 : 0,
         'snr_db' => $snrDb === null ? null : round($snrDb, 1), 'snr_ref' => round($snrRef, 1), 'bound' => $unheard ? 1 : 0,
         'fa_ref' => round($faRef, 1), 'fa_nat' => round($faNat, 1), 'fa_eff' => $faEff === null ? null : round($faEff, 1),
@@ -237,7 +244,7 @@ function rqso_path(float $km): ?string
 
 const RQSO_COLS = ['rid', 'ts', 'received', 'band', 'mhz', 'mode', 'bw', 'loc', 'lat', 'lon', 'to_loc', 'to_lat', 'to_lon', 'km', 'path',
     'call_rx', 'call_tx', 'report', 'r', 'sig_dbm', 'noise', 'noise_dbm', 'heard', 'at_noise', 'snr_db', 'snr_ref', 'bound', 'fa_ref',
-    'power', 'gain', 'antenna', 'to_power', 'to_gain', 'to_antenna'];
+    'power', 'gain', 'antenna', 'to_power', 'to_gain', 'to_antenna', 'noise_assumed'];
 
 function rqso_schema(\PDO $db): void
 {
@@ -248,7 +255,8 @@ function rqso_schema(\PDO $db): void
         loc VARCHAR(8) NOT NULL, lat REAL, lon REAL, to_loc VARCHAR(8) NOT NULL, to_lat REAL, to_lon REAL, km REAL, path VARCHAR(4) NULL,
         call_rx VARCHAR(16) NULL, call_tx VARCHAR(16) NULL, report VARCHAR(16), r INTEGER NULL, sig_dbm REAL NULL,
         noise VARCHAR(16) NULL, noise_dbm REAL NULL, heard INTEGER, at_noise INTEGER, snr_db REAL NULL, snr_ref REAL, bound INTEGER, fa_ref REAL,
-        power REAL NULL, gain REAL NULL, antenna VARCHAR(32) NULL, to_power REAL NULL, to_gain REAL NULL, to_antenna VARCHAR(32) NULL)');
+        power REAL NULL, gain REAL NULL, antenna VARCHAR(32) NULL, to_power REAL NULL, to_gain REAL NULL, to_antenna VARCHAR(32) NULL,
+        noise_assumed INTEGER NULL)');
     $db->exec('CREATE INDEX IF NOT EXISTS rqso_reports_ts ON rqso_reports (ts)');
     $db->exec('CREATE TABLE IF NOT EXISTS rqso_attempts (ts INTEGER NOT NULL, code INTEGER NOT NULL, error VARCHAR(255) NULL,
         stored INTEGER, ctype VARCHAR(64) NULL, auth VARCHAR(16) NULL)');
@@ -259,6 +267,31 @@ function rqso_schema(\PDO $db): void
     } catch (\PDOException $e) {
         $db->exec('ALTER TABLE rqso_attempts ADD COLUMN body TEXT NULL');
     }
+    // Tabeller fra før standard støygulv (S4): legg til kolonnen og regn om hørte rapporter uten støygulv.
+    try {
+        $db->query('SELECT noise_assumed FROM rqso_reports LIMIT 1');
+    } catch (\PDOException $e) {
+        $db->exec('ALTER TABLE rqso_reports ADD COLUMN noise_assumed INTEGER NULL');
+        rqso_rederive_no_noise($db);
+    }
+}
+
+/** Regner om lagrede hørte rapporter uten støygulv med standard støygulv (RQSO_DEFAULT_NOISE). Gir antallet. */
+function rqso_rederive_no_noise(\PDO $db): int
+{
+    $rows = $db->query('SELECT * FROM rqso_reports WHERE noise IS NULL AND bound = 0 AND (noise_assumed IS NULL OR noise_assumed = 0)')
+        ->fetchAll(\PDO::FETCH_ASSOC);
+    $up = $db->prepare('UPDATE rqso_reports SET noise_dbm = ?, at_noise = ?, snr_db = ?, snr_ref = ?, noise_assumed = 1 WHERE rid = ?');
+    $n = 0;
+    foreach ($rows as $r) {
+        $q = ['loc' => $r['loc'], 'to_loc' => $r['to_loc'], 'report' => $r['report'], 'mhz' => $r['mhz'], 'mode' => $r['mode'],
+            'bw' => $r['bw'], 'time' => (int)$r['ts'], 'gain' => $r['gain'], 'to_power' => $r['to_power'], 'to_gain' => $r['to_gain']];
+        [$d] = rqso_derive(array_filter($q, fn($v) => $v !== null), (int)$r['ts']);
+        if (!$d || !$d['noise_assumed']) continue;
+        $up->execute([$d['noise_dbm'], $d['at_noise'], $d['snr_db'], $d['snr_ref'], $r['rid']]);
+        $n++;
+    }
+    return $n;
 }
 
 const RQSO_MASK_KEYS = ['loc', 'to_loc', 'call', 'to_call'];

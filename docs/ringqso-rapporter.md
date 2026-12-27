@@ -41,7 +41,7 @@ Kroppen er én rapport som JSON-objekt, en liste, eller `{"reports": [...]}` (h�
 | `to_loc` | ja | Motstasjonens lokator |
 | `report` | ja* | S-rapporten du leste av på motstasjonen: `S9+20`, `S7`, `9+20`, eller RS(T) som `59+20`, `57`, `579`, `5/9`. `0`, `nil` eller `uleselig` = ikke hørt / uleselig |
 | `heard` | nei | `false` = ikke hørt (da trengs ikke `report`) |
-| `noise` | nei, men viktig | Ditt støygulv på S-meteret: `S5`, `S9+10` |
+| `noise` | nei, men viktig | Ditt støygulv på S-meteret: `S5`, `S9+10`. Mangler det på en hørt rapport, regnes det som `S4` (`noise_assumed` i svaret) |
 | `band` eller `mhz`/`khz` | ja | `80m` (eller `80`), eller frekvens innenfor et amatørbånd 160–6 m |
 | `mode` | nei | `ssb` (standard; også `lsb`, `usb`, `am`, `fm`), `cw` eller `ft8` (også `ft4`). Ukjent modus regnes som SSB |
 | `bw` | nei | Båndbredden S-meteret måler i, Hz (standard ssb 2400, cw 500, ft8 2500) |
@@ -99,6 +99,9 @@ S-meter etter IARU: S9 = −73 dBm, 6 dB per S-enhet (som `smeter=` i forecast.p
    `snr_ref = snr_db + 10·log10(bw) + Fa_eff − Fa_ref − tx-tillegg`, der `Fa_eff` er støygulvet som
    støyfaktor, men aldri under den naturlige støyen (atmosfærisk + galaktisk, `fa_nat`). S-metre viser ofte
    for lite; S4 på 80 m om kvelden er under den naturlige støyen, og da er det S-meteret som viser lavt.
+   Mangler støygulvet på en hørt rapport, går vi ut fra S4 (`RQSO_DEFAULT_NOISE`) og regner som over.
+   Før (til 2026-12-27) ble S-meterets signal målt mot hele støyen i boligstrøk, og 59 på 160/80 m om
+   kvelden ble «stengt». Lagrede rapporter uten støygulv ble regnet om én gang (`rqso_rederive_no_noise`).
 3. Ikke hørt / uleselig gir en **øvre grense** (`bound`): signalet var under det modusen trenger for
    «svakt» (`MODE_LEVELS`) over støygulvet ditt (eller over støyen i boligstrøk når støygulvet mangler).
    En øvre grense kan bare senke prognosen. Et høyt støygulv gir derfor en svak grense: den som har S9

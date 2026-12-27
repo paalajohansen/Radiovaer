@@ -125,7 +125,7 @@ log_attempt(201, null, count($rows));
 http_response_code(201);
 $out = array_map(fn($r) => [
     'id' => $r['rid'], 'time' => M\iso((float)$r['ts']), 'band' => $r['band'], 'km' => $r['km'], 'path' => $r['path'],
-    'heard' => (bool)$r['heard'], 'signal_dbm' => $r['sig_dbm'], 'noise_dbm' => $r['noise_dbm'], 'snr_db' => $r['snr_db'],
+    'heard' => (bool)$r['heard'], 'signal_dbm' => $r['sig_dbm'], 'noise_dbm' => $r['noise_dbm'], 'noise_assumed' => (bool)$r['noise_assumed'], 'snr_db' => $r['snr_db'],
     'snr_ref' => $r['snr_ref'], 'bound' => (bool)$r['bound'],
     'live_until' => $r['path'] === null ? null : M\iso((float)($r['ts'] + M\RQSO_MAX_AGE_S)),
 ], $rows);

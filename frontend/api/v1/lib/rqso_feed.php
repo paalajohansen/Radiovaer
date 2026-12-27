@@ -89,7 +89,7 @@ function rqso_feed(\PDO $db, string $dataDir, int $now, int $from, int $to, arra
     foreach (['band', 'path'] as $k) {
         if (($filters[$k] ?? null) !== null) { $where[] = "$k = ?"; $args[] = $filters[$k]; }
     }
-    $st = $db->prepare('SELECT ts, received, band, mhz, mode, bw, lat, lon, to_lat, to_lon, km, path, report, noise, heard, at_noise,
+    $st = $db->prepare('SELECT ts, received, band, mhz, mode, bw, lat, lon, to_lat, to_lon, km, path, report, noise, noise_assumed, heard, at_noise,
         snr_db, snr_ref, bound FROM rqso_reports WHERE ' . implode(' AND ', $where) . ' ORDER BY ts DESC, received DESC LIMIT '
         . (RQSO_FEED_LIMIT + 1));
     $st->execute($args);
@@ -135,7 +135,7 @@ function rqso_feed(\PDO $db, string $dataDir, int $now, int $from, int $to, arra
         }
         $item = [
             'time' => iso((float)$r['ts']), 'band' => $r['band'], 'mode' => $mode, 'km' => (int)(round((float)$r['km'] / 10) * 10),
-            'path' => $r['path'], 'report' => $r['report'], 'noise' => $r['noise'], 'heard' => $heard, 'at_noise' => (bool)$r['at_noise'],
+            'path' => $r['path'], 'report' => $r['report'], 'noise' => $r['noise'], 'noise_assumed' => (bool)($r['noise_assumed'] ?? false), 'heard' => $heard, 'at_noise' => (bool)$r['at_noise'],
             'snr_db' => $r['snr_db'] === null ? null : (float)$r['snr_db'], 'snr_ref' => $snrRef, 'bound' => (bool)$r['bound'],
             'rating' => $heard ? snr_rate($snrRef, MODE_LEVELS[$mode] ?? MODE_LEVELS['ssb']) : 0,
             'expected' => $exp,
