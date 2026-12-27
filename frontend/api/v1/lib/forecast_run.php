@@ -438,7 +438,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     return [
         'generated_at' => iso($now),
         'place' => ['lat' => $lat, 'lon' => $lon],
-        'sfi' => $sfi, 'kp_now' => $live['kp_now'], 'ssn' => round(ssn_from_sfi($sfi)),
+        'sfi' => $sfi, 'kp_now' => $live['kp_now'], 'a_index' => $live['a_index'] ?? null, 'ssn' => round(ssn_from_sfi($sfi)),
         'voacap' => $vc !== null, 'step_minutes' => $stepMin,
         'ovation' => $ovation['time'] ?? null,
         'calibration' => ($cal && $vc !== null) ? ['generated_at' => $cal['generated_at'] ?? null, 'groups' => $cal['groups'] ?? null] : null,
