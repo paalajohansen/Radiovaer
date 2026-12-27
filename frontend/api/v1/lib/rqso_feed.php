@@ -138,6 +138,10 @@ function rqso_feed(\PDO $db, string $dataDir, int $now, int $from, int $to, arra
             'path' => $r['path'], 'report' => $r['report'], 'noise' => $r['noise'], 'noise_assumed' => (bool)($r['noise_assumed'] ?? false), 'heard' => $heard, 'at_noise' => (bool)$r['at_noise'],
             'snr_db' => $r['snr_db'] === null ? null : (float)$r['snr_db'], 'snr_ref' => $snrRef, 'bound' => (bool)$r['bound'],
             'rating' => $heard ? snr_rate($snrRef, MODE_LEVELS[$mode] ?? MODE_LEVELS['ssb']) : 0,
+            // Ratingen for den som lyttet, ut fra målt SNR (signal over støygulvet i båndbredden). En hørt og
+            // lesbar rapport er minst «svakt». Uten SNR (gammel rapport som ikke kunne regnes om): som rating.
+            'rating_own' => !$heard ? 0 : ($r['snr_db'] === null ? snr_rate($snrRef, MODE_LEVELS[$mode] ?? MODE_LEVELS['ssb'])
+                : max(1, snr_rate((float)$r['snr_db'] + 10 * log10((float)($r['bw'] ?: RQSO_BW[$mode] ?? 2400.0)), MODE_LEVELS[$mode] ?? MODE_LEVELS['ssb']))),
             'expected' => $exp,
             // Målt minus ventet (dB). For uhørte rapporter en øvre grense.
             'diff' => $exp ? round($snrRef - $exp['snr_ref'], 1) : null,
