@@ -25,8 +25,8 @@
  * ("cause", sanity_cause): hva i utregningen som ga tallet (etterjusteringen, historikken for ratingen,
  * spotter, MUF-, SNR- eller LUF-leddet). Da ser en med én gang om det er en regnefeil i koden.
  *
- * Ett sted per time (rundgang, sanity_homes_for), så hver kjøring rekker å bli ferdig; sanity.json
- * har de siste funnene fra hvert sted (sanity_write). Med RADIOVAER_SANITY_ALL=1 sjekkes alle.
+ * Ett sted og to av retningene per time (rundgang over 8 timer, sanity_slot_for), så hver kjøring
+ * rekker å bli ferdig; sanity.json har de siste funnene fra hvert sted og retningspar (sanity_write). Med RADIOVAER_SANITY_ALL=1 sjekkes alle.
  *
  * Kjøres av timesjobben (backend/radiovaer/serverjobb.py) etter lese-API-et:
  *
@@ -64,7 +64,7 @@ const SANITY_ERROR_PP = 60;        // fra 60 (prosent eller prosentpoeng) er fun
 const SANITY_WARN_ONLY = ['jump_time', 'rating', 'muf_split'];   // kan ha en forklaring (solnedgang, grålinje): alltid bare advarsel
 const SANITY_MAX_FINDINGS = 40;    // i fila; tellingene per regel tar med alle
 const SANITY_HISTORY = 48;
-const SANITY_PART_MAX_H = 6;       // funn fra et sted som ikke er sjekket på så mange timer, tas ut
+const SANITY_PART_MAX_H = 10;      // funn fra et sted og retningspar som ikke er sjekket på så mange timer, tas ut
 
 const SANITY_RULES = [
     'over_muf' => 'Høy sjanse langt over MUF',
@@ -443,13 +443,15 @@ function sanity_write(string $dataDir, array $doc): void
     $prev = read_json_file($file);
     $now = parse_time($doc['time']);
     $places = $doc['checked']['places'];
+    $azs = $doc['checked']['azimuths'];
     $parts = [];
     foreach ($prev['parts'] ?? [] as $p) {
-        if (array_intersect($p['places'], $places)) continue;   // erstattes av kjøringen nå
+        // Erstattes av kjøringen nå: samme sted og minst én av de samme retningene.
+        if (array_intersect($p['places'], $places) && array_intersect($p['azimuths'] ?? SANITY_AZ, $azs)) continue;
         if ($now - parse_time($p['time']) > SANITY_PART_MAX_H * 3600) continue;
         $parts[] = $p;
     }
-    $parts[] = ['time' => $doc['time'], 'places' => $places, 'complete' => $doc['complete'],
+    $parts[] = ['time' => $doc['time'], 'places' => $places, 'azimuths' => $azs, 'complete' => $doc['complete'],
         'forecasts' => $doc['checked']['forecasts'], 'seconds' => $doc['seconds'], 'findings' => $doc['all']];
     usort($parts, fn($a, $b) => strcmp($a['time'], $b['time']));
 
@@ -463,8 +465,13 @@ function sanity_write(string $dataDir, array $doc): void
         if ($f['cause'] !== null) $causes[$f['cause']] = ($causes[$f['cause']] ?? 0) + 1;
     }
     $covered = array_merge(...array_map(fn($p) => $p['places'], $parts));
-    $complete = !array_diff(array_map(fn($h) => $h[0], SANITY_HOMES), $covered)
-        && !array_filter($parts, fn($p) => !$p['complete']);
+    // Ferdig når hvert sted er sjekket i alle retningene, og ingen av kjøringene stoppet på tiden.
+    $complete = !array_filter($parts, fn($p) => !$p['complete']);
+    foreach (SANITY_HOMES as [$name]) {
+        $seen = [];
+        foreach ($parts as $p) if (in_array($name, $p['places'], true)) $seen = array_merge($seen, $p['azimuths'] ?? SANITY_AZ);
+        if (array_diff(SANITY_AZ, $seen)) $complete = false;
+    }
     unset($doc['all']);
     $out = [
         'time' => $doc['time'], 'seconds' => $doc['seconds'], 'complete' => $complete,
@@ -472,7 +479,7 @@ function sanity_write(string $dataDir, array $doc): void
         'total' => count($all), 'errors' => $errors, 'cases' => array_sum(array_map(fn($f) => $f['cases'], $all)),
         'by_rule' => $counts, 'by_cause' => $causes ?: new \stdClass(),
         'findings' => array_slice($all, 0, SANITY_MAX_FINDINGS),
-        'run' => ['time' => $doc['time'], 'places' => $places, 'complete' => $doc['complete'], 'seconds' => $doc['seconds'],
+        'run' => ['time' => $doc['time'], 'places' => $places, 'azimuths' => $azs, 'complete' => $doc['complete'], 'seconds' => $doc['seconds'],
             'forecasts' => $doc['checked']['forecasts'], 'total' => $doc['total']],
         'parts' => $parts,
     ];
@@ -487,11 +494,25 @@ function sanity_write(string $dataDir, array $doc): void
     rename($tmp, $file);
 }
 
-/** Stedet timesjobben sjekker denne timen (rundgang), eller alle med RADIOVAER_SANITY_ALL. */
+/** Retningene som sjekkes sammen i én kjøring: to og to, så ett sted og to retninger rekker seg innen tidsgrensen. */
+const SANITY_AZ_SLOTS = [[0, 180], [90, 270]];
+
+/**
+ * Stedet og retningene timesjobben sjekker denne timen: [steder, retninger], på rundgang over alle
+ * stedene og begge retningsparene (8 timer for alt), eller alt med RADIOVAER_SANITY_ALL.
+ */
+function sanity_slot_for(int $now): array
+{
+    if (getenv('RADIOVAER_SANITY_ALL')) return [SANITY_HOMES, SANITY_AZ];
+    $n = count(SANITY_HOMES);
+    $k = intdiv($now, 3600) % ($n * count(SANITY_AZ_SLOTS));
+    return [[SANITY_HOMES[$k % $n]], SANITY_AZ_SLOTS[intdiv($k, $n)]];
+}
+
+/** Bare stedene (for kall som ikke bryr seg om retningene). */
 function sanity_homes_for(int $now): array
 {
-    if (getenv('RADIOVAER_SANITY_ALL')) return SANITY_HOMES;
-    return [SANITY_HOMES[intdiv($now, 3600) % count(SANITY_HOMES)]];
+    return sanity_slot_for($now)[0];
 }
 
 /** Prognosen slik forecast.php regner den, for sjekken. */
@@ -511,7 +532,8 @@ if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
         exit(2);
     }
     $now = time();
-    $doc = sanity_check(sanity_forecast_runner($dataDir, $now), $now, sanity_homes_for($now));
+    [$homes, $azs] = sanity_slot_for($now);
+    $doc = sanity_check(sanity_forecast_runner($dataDir, $now), $now, $homes, null, $azs);
     sanity_write($dataDir, $doc);
     printf("Rimelighetssjekk (%s): %d prognoser på %s s, %d funn (%d feil)%s\n", implode(', ', $doc['checked']['places']),
         $doc['checked']['forecasts'], $doc['seconds'], $doc['total'], $doc['errors'], $doc['complete'] ? '' : ', stoppet før alt var sjekket');
