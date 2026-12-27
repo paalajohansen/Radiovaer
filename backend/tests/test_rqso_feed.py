@@ -82,3 +82,42 @@ def test_own_rating_with_assumed_noise(site):  # noqa: F811
     r = get(site, "reports.php?hours=1")["reports"][0]
     assert r["noise_assumed"] and r["snr_db"] == pytest.approx(30.0, abs=0.1)
     assert r["rating_own"] == 3 and r["rating"] in (1, 2)
+
+
+def test_chain_received_report_without_noise_from_strong_station(site):  # noqa: F811
+    # Som på ringen.html 2026-12-27 (80 m, ca. 330 km): samme QSO begge veier. Den ene med støy S2, den
+    # andre (motstasjonens rapport på en sterk stasjon, 1 kW) uten støygulv. Den uten støy skal vises
+    # som «godt» for den som lyttet (59 over S4 = 30 dB), selv om standardstasjonen får lite.
+    clear(site)
+    now = int(time.time())
+    b = {k: v for k, v in BASE.items() if k != "noise"}
+    assert post(site, {"reports": [
+        {**BASE, "id": "s2", "noise": "S2", "report": "59", "time": now - 120},
+        {**b, "id": "s4", "loc": BASE["to_loc"], "to_loc": BASE["loc"], "report": "59", "to_power": 1000, "time": now - 120},
+    ]})[0] == 201
+    reps = {r["noise"] or "S4?": r for r in get(site, "reports.php?hours=1")["reports"]}
+    s2, s4 = reps["S2"], reps["S4?"]
+    assert s4["heard"] and s4["noise_assumed"] and s4["snr_db"] == pytest.approx(30.0, abs=0.1)
+    assert s4["rating_own"] == 3 and s2["rating_own"] == 3
+    # Standardstasjonen: 12 dB mindre SNR (S4 mot S2) og 10 dB for 1 kW.
+    assert s2["snr_ref"] - s4["snr_ref"] == pytest.approx(22.0, abs=1.5)
+
+
+def test_old_rows_are_rederived_when_first_call_is_reports_php(site):  # noqa: F811
+    # Slik radene lå på serveren 2026-12-27: hørt 59 uten støygulv, lagret før S4, og merket −1 fordi
+    # omregningen kjørte fra reports.php, der parse_target ikke var lastet. snr_db manglet, og siden viste «Stengt».
+    clear(site)
+    now = int(time.time())
+    assert post(site, {**BASE, "id": "ny", "time": now - 60})[0] == 201   # lager tabellene
+    row = php(f'$t = {now - 300}; [$r] = M\\rqso_derive(["loc" => "JO59jw", "to_loc" => "JO49ab", "report" => "59", "band" => "80m",'
+              ' "to_power" => 1000, "time" => $t], $t); echo json_encode($r);')
+    row.update({"rid": "rq:old", "noise_dbm": None, "snr_db": None, "snr_ref": 34.3, "noise_assumed": -1})
+    cols = [c for c in row if c not in ("fa_nat", "fa_eff")]
+    with sqlite3.connect(site["db"]) as c:
+        c.execute(f"INSERT INTO rqso_reports ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", [row[k] for k in cols])
+    # Første kall etter utleggingen er reports.php (ringen.html spør hvert 10. sekund).
+    r = [x for x in get(site, "reports.php?hours=1")["reports"] if x["noise"] is None][0]
+    assert r["noise_assumed"] and r["snr_db"] == pytest.approx(30.0, abs=0.1)
+    assert r["rating_own"] == 3 and r["snr_ref"] != 34.3
+    st = get(site, "report.php?status")["noise_s4"]
+    assert st == {"assumed": 1, "failed": 0, "pending": 0}

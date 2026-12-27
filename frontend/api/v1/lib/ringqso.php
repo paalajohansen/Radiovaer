@@ -282,16 +282,21 @@ function rqso_schema(\PDO $db): void
     }
 }
 
-const RQSO_PENDING_WHERE = 'noise IS NULL AND noise_dbm IS NULL AND bound = 0 AND (noise_assumed IS NULL OR noise_assumed = 0)';
+// Venter: hørt, uten støygulv og ikke regnet om. −1 var «kunne ikke regnes om» før 2026-12-27 kl. 15, da omregningen
+// feilet når første kall kom fra reports.php (parse_target var ikke lastet); de prøves på nytt. Nå betyr −2 det.
+const RQSO_PENDING_WHERE = 'noise IS NULL AND noise_dbm IS NULL AND bound = 0 AND (noise_assumed IS NULL OR noise_assumed IN (0, -1))';
 
 /** Regner om lagrede hørte rapporter uten støygulv med standard støygulv (RQSO_DEFAULT_NOISE). Gir antallet. */
 function rqso_rederive_no_noise(\PDO $db): int
 {
     $rows = $db->query('SELECT * FROM rqso_reports WHERE ' . RQSO_PENDING_WHERE)->fetchAll(\PDO::FETCH_ASSOC);
     if (!$rows) return 0;
+    // rqso_derive trenger tolkingen fra forecast_run.php (parse_target, power_query, gain_query), som
+    // reports.php og calib.php ellers ikke laster.
+    require_once __DIR__ . '/forecast_run.php';
     $up = $db->prepare('UPDATE rqso_reports SET noise_dbm = ?, at_noise = ?, snr_db = ?, snr_ref = ?, noise_assumed = 1 WHERE rid = ?');
-    $bad = $db->prepare('UPDATE rqso_reports SET noise_assumed = -1 WHERE rid = ?');   // kunne ikke regnes om; prøves ikke igjen
-    $n = 0;
+    $bad = $db->prepare('UPDATE rqso_reports SET noise_assumed = -2 WHERE rid = ?');   // kunne ikke regnes om; prøves ikke igjen
+    $n = 0; $hours = [];
     foreach ($rows as $r) {
         $q = ['loc' => $r['loc'], 'to_loc' => $r['to_loc'], 'report' => $r['report'], 'mhz' => $r['mhz'], 'mode' => $r['mode'],
             'bw' => $r['bw'], 'time' => (int)$r['ts'], 'gain' => $r['gain'], 'to_power' => $r['to_power'], 'to_gain' => $r['to_gain']];
@@ -303,7 +308,15 @@ function rqso_rederive_no_noise(\PDO $db): int
         }
         if (!$d || empty($d['noise_assumed'])) { $bad->execute([$r['rid']]); continue; }
         $up->execute([$d['noise_dbm'], $d['at_noise'], $d['snr_db'], $d['snr_ref'], $r['rid']]);
+        $hours[intdiv((int)$r['ts'], 3600) * 3600] = true;
         $n++;
+    }
+    // Timene som er logget i kalibreringen med de gamle tallene, logges på nytt ved neste kjøring (rqso_late_hours).
+    try {
+        $del = $db->prepare('DELETE FROM calib_hours WHERE ts = ? AND src = ?');
+        foreach (array_keys($hours) as $h) $del->execute([$h, RQSO_SRC]);
+    } catch (\PDOException $e) {
+        // Ingen kalibreringstabell ennå.
     }
     return $n;
 }
@@ -378,7 +391,7 @@ function rqso_status(\PDO $db, int $now): array
     $ns = ['assumed' => 0, 'failed' => 0, 'pending' => 0];
     foreach ($db->query('SELECT noise_assumed, COUNT(*) AS n FROM rqso_reports WHERE noise IS NULL AND bound = 0 GROUP BY noise_assumed')
         ->fetchAll(\PDO::FETCH_ASSOC) as $r) {
-        $k = (int)$r['noise_assumed'] === 1 ? 'assumed' : ((int)$r['noise_assumed'] === -1 ? 'failed' : 'pending');
+        $k = (int)$r['noise_assumed'] === 1 ? 'assumed' : ((int)$r['noise_assumed'] === -2 ? 'failed' : 'pending');
         $ns[$k] += (int)$r['n'];
     }
     return ['noise_s4' => $ns, 'rejected' => $rej, 'attempts_24h' => (object)$codes, 'reports_24h' => $n24, 'last_attempts' => $att, 'last_reports' => $rep];
