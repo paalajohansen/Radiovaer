@@ -135,7 +135,7 @@ function rqso_feed(\PDO $db, string $dataDir, int $now, int $from, int $to, arra
         }
         $item = [
             'time' => iso((float)$r['ts']), 'band' => $r['band'], 'mode' => $mode, 'km' => (int)(round((float)$r['km'] / 10) * 10),
-            'path' => $r['path'], 'report' => $r['report'], 'noise' => $r['noise'], 'noise_assumed' => (bool)($r['noise_assumed'] ?? false), 'heard' => $heard, 'at_noise' => (bool)$r['at_noise'],
+            'path' => $r['path'], 'report' => $r['report'], 'noise' => $r['noise'], 'noise_assumed' => (int)($r['noise_assumed'] ?? 0) === 1, 'heard' => $heard, 'at_noise' => (bool)$r['at_noise'],
             'snr_db' => $r['snr_db'] === null ? null : (float)$r['snr_db'], 'snr_ref' => $snrRef, 'bound' => (bool)$r['bound'],
             'rating' => $heard ? snr_rate($snrRef, MODE_LEVELS[$mode] ?? MODE_LEVELS['ssb']) : 0,
             // Ratingen for den som lyttet, ut fra målt SNR (signal over støygulvet i båndbredden). En hørt og
