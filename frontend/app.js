@@ -563,6 +563,7 @@
       ["Solfluks F10.7", num(d.sfi, 1) + " sfu" + (l.sfi_time ? " · målt " + esc(l.sfi_time) : "")],
       ["Solflekktall", num(d.ssn, 0) + " (fra SFI)" + (m ? " · VOACAP-tabeller for " + m.ssn : "")],
       ["Kp brukt", num(kp, 2) + " · " + kpSrc],
+      ["A-indeks", aText(l.a_index)],
       ["Solvind ved L1", swText(d.solarWind)],
       ["Røntgen 0,1–0,8 nm", l.xray ? sci(l.xray.flux) + " W/m² (" + flareClass(l.xray.flux) + "), topp siste time " + flareClass(l.xray.peak_1h || l.xray.flux) : "–"],
       ["Protoner ≥ 10 MeV", l.protons ? num(l.protons.flux, 2) + " pfu" : "–"],
@@ -717,6 +718,18 @@
     $("sfiOut").textContent = Math.round(d.sfi);
     $("kpOut").textContent = (+d.kpNow).toFixed(d.kpNow % 1 ? 1 : 0);
     $("ssnOut").textContent = d.ssn;
+    var a = state.live && state.live.a_index, aEl = $("aOut");
+    aEl.textContent = a ? (a.yesterday == null ? "–" : a.yesterday) + " / " + (a.today == null ? "–" : a.today) : "–";
+    aEl.title = a ? aText(a) : "";
+  }
+  /* A-indeksen i ord, til verktøytipset og rådatatabellen. */
+  function aText(a) {
+    if (!a) return "–";
+    var p = [];
+    if (a.yesterday != null) p.push("i går " + a.yesterday);
+    if (a.today != null) p.push("i dag " + a.today + " så langt (" + a.today_blocks + " av 8 blokker)" + (a.today_expected != null && a.today_expected !== a.today ? ", ventet " + a.today_expected + " for hele døgnet" : ""));
+    if (a.tomorrow != null) p.push("i morgen ventet " + a.tomorrow);
+    return p.join(" · ") || "–";
   }
   function renderNow() {
     var h = state.data.hours[0];

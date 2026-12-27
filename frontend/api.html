@@ -81,7 +81,7 @@ button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); ba
         <tr><td><code>../../data/calib/stations.json</code></td><td>Hver stasjons lærte nivå i PSKReporter og RBN, som sender og mottaker. Brukes til å normalisere SNR fra disse kildene. Se <a href="#stasjoner">under</a>.</td></tr>
         <tr><td><code>../../data/calib/accuracy.json</code></td><td>Treffsikkerheten per døgn (siste 60) og per bånd (siste 14 døgn), med og uten kalibreringen. Det samme som vises på <a href="treffsikkerhet.html">treffsikkerhetssiden</a>.</td></tr>
         <tr><td><code>health.php</code></td><td>Driftsstatus for serveren: når timesjobben sist gikk, hvordan hvert steg gikk, hvilke datakilder som svarte, alderen på dataene, VOACAP-tabellene, kalibreringen og rapportene fra ringqso. Se <a href="#helse">under</a>.</td></tr>
-        <tr><td><code>spaceweather.json</code></td><td>Romværet prognosen bygger på: solfluks (SFI), solflekktall, Kp nå og Kp-prognosen fra NOAA, røntgen- og protonfluks fra GOES, solvinden ved L1 (<code>solar_wind</code>, se <a href="#solvind">stormvarsel</a>) og nordlysvarselet OVATION (varseltid og høyeste sannsynlighet i nord og sør).</td></tr>
+        <tr><td><code>spaceweather.json</code></td><td>Romværet prognosen bygger på: solfluks (SFI), solflekktall, Kp nå og Kp-prognosen fra NOAA (hver blokk med <code>ap</code>), A-indeksen (<code>a_index</code>, se <a href="#aindeks">under</a>), røntgen- og protonfluks fra GOES, solvinden ved L1 (<code>solar_wind</code>, se <a href="#solvind">stormvarsel</a>) og nordlysvarselet OVATION (varseltid og høyeste sannsynlighet i nord og sør).</td></tr>
       </tbody>
     </table></div>
   </section>
@@ -319,6 +319,24 @@ for step in d["forecast"][:12]:
         <tr><th>nowcast</th><td>Justeringen av foF2 per avstandsklasse: <code>factor</code> (brukt nå), <code>stations</code> (ionosondene som telte), <code>profile</code> (døgnprofilen, 48 halvtimer i UTC) og <code>tec</code>: TEC-kartet fra GNSS i punktene der signalet reflekteres, med <code>time</code>, <code>points</code> (punkter med verdi) og <code>factor</code> (foF2 fra TEC delt på modellens), eller <code>null</code>.</td></tr>
         <tr><th>tec</th><td>TEC-kartet som ble brukt: <code>time</code>, <code>source</code> (<code>live</code> når serveren hentet det selv, ellers <code>hourly</code>) og <code>calibration_stations</code>, hvor mange ionosonder med ferske målinger det er kalibrert mot. <code>null</code> uten kart.</td></tr>
         <tr><th>solar_wind</th><td>Solvinden ved L1, høyst fem minutter gammel; se <a href="#solvind">stormvarsel</a>. <code>from</code> er <code>live</code>, <code>cache</code> eller <code>hourly</code>.</td></tr>
+        <tr><th>a_index</th><td>Den daglige A-indeksen, det samme som i <code>spaceweather.json</code>; se <a href="#aindeks">A-indeks</a>.</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="aindeks">
+    <h2>A-indeks</h2>
+    <p>A-indeksen er snittet av de åtte ap-verdiene i et UTC-døgn, et mål på hvor urolig jordas magnetfelt har vært hele døgnet (Kp gjelder tre timer). Under 8 er rolig, 8–15 litt urolig, 16–29 urolig, 30–49 liten storm og 50 eller mer storm. ap per blokk er NOAAs målte verdi der den finnes, ellers regnet fra Kp med standardtabellen (også for prognosen). Modellen bruker Kp time for time; A-indeksen er med som oversikt. <code>spaceweather.json</code> og <code>forecast.php</code> har feltet <code>a_index</code>, eller <code>null</code> uten Kp-data:</p>
+<pre><code>curl -s <span class="base">https://lb7pj.no/radiovaer/api/v1/</span>spaceweather.json | jq '.a_index | {yesterday, today, today_blocks, tomorrow}'</code></pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Felt</th><th>Betydning</th></tr></thead>
+      <tbody>
+        <tr><th>yesterday</th><td>A for i går (UTC), hele døgnet.</td></tr>
+        <tr><th>today</th><td>A for i dag så langt: snittet av blokkene som har startet.</td></tr>
+        <tr><th>today_blocks</th><td>Hvor mange av dagens åtte 3-timersblokker som har startet.</td></tr>
+        <tr><th>today_expected</th><td>A for hele dagen, med prognosen for resten av døgnet.</td></tr>
+        <tr><th>tomorrow</th><td>Ventet A i morgen, fra NOAAs Kp-prognose.</td></tr>
+        <tr><th>days</th><td>Hvert døgn i Kp-serien: <code>date</code>, <code>a</code>, <code>blocks</code> og <code>observed</code> (blokker som er målt, ikke prognose).</td></tr>
       </tbody>
     </table></div>
   </section>

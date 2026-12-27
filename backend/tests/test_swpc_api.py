@@ -147,3 +147,31 @@ def test_frontend_and_static_indices_are_served():
     assert "Radiovær" in app.get("/").text
     assert "RadiovaerModel" in app.get("/model.js").text
     assert app.get("/data/indices.json").json()["sfi"] == 142.0
+
+
+def test_kp_to_ap_table():
+    from radiovaer.swpc import kp_to_ap
+    assert kp_to_ap(0) == 0 and kp_to_ap(2.33) == 9 and kp_to_ap(3) == 15
+    assert kp_to_ap(5.33) == 56 and kp_to_ap(9) == 400
+
+
+def test_a_index_daily_mean_today_so_far_and_forecast():
+    from radiovaer.swpc import a_index
+    d0 = datetime(2026, 10, 10, tzinfo=timezone.utc)
+    series = [(d0 + timedelta(hours=3 * i), 2.0 if i < 8 else 3.0, i < 11) for i in range(24)]
+    ap = {d0: 10}  # målt ap vinner over tabellen (Kp 2 = 7)
+    now = d0 + timedelta(days=1, hours=7)  # tre blokker har startet i dag
+    a = a_index(series, ap, now)
+    assert a["yesterday"] == round((10 + 7 * 7) / 8)
+    assert a["today"] == 15 and a["today_blocks"] == 3
+    assert a["today_expected"] == 15 and a["tomorrow"] == 15
+    assert [x["date"] for x in a["days"]] == ["2026-10-10", "2026-10-11", "2026-10-12"]
+    assert a["days"][1]["observed"] == 3
+
+
+def test_swpc_fetch_gives_ap_from_a_running():
+    idx = SwpcClient(mock_client()).fetch()
+    rows = {r["time"]: r for r in idx.to_json()["kp_series"]}
+    assert rows["2026-10-11T03:00:00Z"]["ap"] == 15
+    assert rows["2026-10-11T15:00:00Z"]["ap"] == 56  # prognose: fra Kp 5.33
+    assert "a_index" in idx.to_json()

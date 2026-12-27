@@ -248,6 +248,7 @@ def spaceweather_doc(inp: Inputs) -> dict:
         "kp_now": ix.get("kp_now"),
         "kp_estimate": ix.get("kp_estimate"),
         "kp_series": ix.get("kp_series", []),
+        "a_index": ix.get("a_index"),
         "xray": ix.get("xray"),
         "protons": ix.get("protons"),
         "ovation": {"time": inp.ovation["time"], "observed": inp.ovation.get("observed"),
