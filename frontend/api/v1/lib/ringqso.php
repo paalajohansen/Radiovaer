@@ -595,6 +595,14 @@ function rqso_eval_schema(\PDO $db): void
         ts INTEGER NOT NULL, band VARCHAR(4) NOT NULL, path VARCHAR(4) NOT NULL, loc VARCHAR(8) NOT NULL, mode VARCHAR(4),
         km REAL, n INTEGER NOT NULL, h INTEGER NOT NULL, rel REAL NULL, r_model INTEGER NULL, r_cal INTEGER NULL, r_meas INTEGER,
         snr_meas REAL NULL, snr_model REAL NULL, snr_off REAL NULL, muf REAL NULL, PRIMARY KEY (ts, band, path, loc))');
+    // Fra 27. des. 2026: det som trengs for å regne sjansen på nytt med andre parametre (lib/tune.php).
+    try {
+        $db->query('SELECT kp FROM rqso_eval LIMIT 1');
+    } catch (\PDOException $e) {
+        $db->exec('ALTER TABLE rqso_eval ADD COLUMN lat REAL NULL');
+        $db->exec('ALTER TABLE rqso_eval ADD COLUMN lon REAL NULL');
+        $db->exec('ALTER TABLE rqso_eval ADD COLUMN kp REAL NULL');
+    }
 }
 
 /** Sjansen for QSO (0–100) modellen ga for gruppen, uten rapportene selv: som apply_reliability, med
@@ -615,19 +623,20 @@ function rqso_group_rel(array $row, ?array $cal): ?float
     $d = confidence_dist($cal, $row['path'], $band, 0.0, (float)$row['kp'], $r);
     $open = recal_pct($cal, 'open', $row['path'], 0.0, conf_pct(1 - $d[0]), $band);
     $parts = rel_parts(['rating' => $r, 'es' => false, 'p_open' => $open], $snr, $r, rel_muf((float)$row['muf'], $mhz, $nvis, $mx), $levels);
-    return (float)recal_pct($cal, 'rel', $row['path'], 0.0, (int)round(100 * rel_mix($parts, rel_weight($cal))), $band);
+    return (float)rel_recal($cal, $row['path'], 0.0, (int)round(100 * rel_mix($parts, rel_weight($cal))), $band);
 }
 
 /** Lagrer timens grupper (fra calib_compare) med sjansen modellen ga og hvor mange som ble hørt. */
 function rqso_eval_log(\PDO $db, int $hour, array $rows, ?array $cal): void
 {
     rqso_eval_schema($db);
-    $st = $db->prepare('REPLACE INTO rqso_eval (ts, band, path, loc, mode, km, n, h, rel, r_model, r_cal, r_meas, snr_meas, snr_model, snr_off, muf)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    $st = $db->prepare('REPLACE INTO rqso_eval (ts, band, path, loc, mode, km, n, h, rel, r_model, r_cal, r_meas, snr_meas, snr_model, snr_off, muf, lat, lon, kp)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     foreach ($rows as $r) {
         $rel = rqso_group_rel($r, $cal);
         $st->execute([$hour, $r['band'], $r['path'], $r['loc'], $r['mode'] ?? 'ssb', $r['km'], (int)$r['n'], (int)($r['h'] ?? 0),
-            $rel, $r['r_model'], $r['r_cal'], $r['r_meas'], $r['snr'] ?? null, $r['snr_model'], $r['snr_off'], $r['muf']]);
+            $rel, $r['r_model'], $r['r_cal'], $r['r_meas'], $r['snr'] ?? null, $r['snr_model'], $r['snr_off'], $r['muf'],
+            $r['lat'] ?? null, $r['lon'] ?? null, $r['kp'] ?? null]);
     }
 }
 

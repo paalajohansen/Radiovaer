@@ -34,6 +34,40 @@ const REL_HISTORY_WEIGHT = 0.5;   // vekten på p_open mot det fysiske anslaget 
 const REL_MIN = 0.01, REL_MAX = 0.99;   // aldri helt sikkert
 const REL_LUF_SIGMA = 0.15;       // ln(LUF): dempningen i D-laget varierer mer enn MUF
 const REL_MUF_SMOOTH_MIN = 30.0;  // når båndet lukker ved solnedgang, er usikkert med om lag en halvtime
+/** Etterjusteringen av rel (verify.php) er lært av om båndet gikk et sted i avstandsklassen, ikke mot
+ * akkurat målet, og er derfor en øvre grense: "cap" lar den bare trekke ned. "full" er den gamle
+ * måten (kan også løfte), "none" bruker den ikke. lib/tune.php velger mot ringqso-rapportene. */
+const REL_RECAL_MODE = 'cap';
+
+/**
+ * Parametrene i sjansen for QSO som lib/tune.php lærer mot QSO-rapportene fra ringqso (calibration.json
+ * "tune" → "params"): snr_sigma (dB), muf_sigma (ln MUF), recal (cap/full/none) og eventuelt rel_weight.
+ * forecast_run setter dem fra kalibreringen; med $set = [] gjelder standardverdiene over igjen.
+ */
+function rel_tune(array|object|null $set = null): array
+{
+    static $p = null;
+    if (is_object($set)) $set = (array)$set;   // tom "params" kommer som {} fra JSON
+    $def = ['snr_sigma' => REL_SNR_SIGMA_DB, 'muf_sigma' => REL_MUF_SIGMA, 'recal' => REL_RECAL_MODE];
+    if ($set !== null) {
+        $p = $def;
+        foreach (['snr_sigma' => [3.0, 20.0], 'muf_sigma' => [0.03, 0.4]] as $k => [$lo, $hi]) {
+            if (isset($set[$k]) && is_numeric($set[$k])) $p[$k] = clamp((float)$set[$k], $lo, $hi);
+        }
+        if (in_array($set['recal'] ?? null, ['cap', 'full', 'none'], true)) $p['recal'] = $set['recal'];
+        if (isset($set['rel_weight']) && is_numeric($set['rel_weight'])) $p['rel_weight'] = clamp((float)$set['rel_weight'], 0.0, 1.0);
+    }
+    return $p ?? $def;
+}
+
+/** Etterjusteringen av rel (recal_pct) slik rel_tune()['recal'] sier: "cap" bare ned, "full" begge veier. */
+function rel_recal(?array $cal, string $cls, float $ahead, int $x, ?string $band): int
+{
+    $mode = rel_tune()['recal'];
+    if ($mode === 'none') return $x;
+    $y = recal_pct($cal, 'rel', $cls, $ahead, $x, $band);
+    return $mode === 'cap' ? min($x, $y) : $y;
+}
 
 function norm_cdf(float $x): float
 {
@@ -54,7 +88,7 @@ function rel_muf(float $muf, float $mhz, ?string $nvisBand = null, ?array $mx = 
         [$extra, $sigma] = nvis_extra($nvisBand, $mx);
         return norm_cdf(($muf + $extra - $mhz) / $sigma);
     }
-    return norm_cdf(log($muf / $mhz) / REL_MUF_SIGMA);
+    return norm_cdf(log($muf / $mhz) / rel_tune()['muf_sigma']);
 }
 
 /** Sjansen for at $mhz er over dagens LUF (dempningen i D-laget) når prognosens LUF er $luf. */
@@ -83,10 +117,13 @@ function rel_muf_smooth(array $hours, int $i, float $mhz, ?string $nvisBand): fl
         + 0.25 * rel_muf($at(1), $mhz, $nvisBand, $mx);
 }
 
-/** Vekten på p_open (historikken) mot det fysiske anslaget: valgt av lib/verify.php ut fra hvilken
- * vekt som har truffet best (lavest Brier-score), ellers REL_HISTORY_WEIGHT. */
+/** Vekten på p_open (historikken) mot det fysiske anslaget: lært mot ringqso-rapportene (lib/tune.php)
+ * når det er nok av dem, ellers valgt av lib/verify.php ut fra hvilken vekt som har truffet best mot
+ * WSPR (lavest Brier-score), ellers REL_HISTORY_WEIGHT. */
 function rel_weight(?array $cal): float
 {
+    $t = rel_tune();
+    if (isset($t['rel_weight'])) return $t['rel_weight'];
     $w = $cal['recal']['rel_weight'] ?? null;
     return is_numeric($w) ? clamp((float)$w, 0.0, 1.0) : REL_HISTORY_WEIGHT;
 }
@@ -108,7 +145,7 @@ function rel_parts(array $c, ?float $snr, int $r0, float $muf, array $levels, ?f
     if ($snr === null) return [$histMuf, $luf === null ? null : $muf * $luf];
     $gap = ($levels[2] - $levels[0]) / 2;
     $eff = $snr + ($r - $r0) * $gap;
-    return [$histMuf, norm_cdf(($eff - $levels[0]) / REL_SNR_SIGMA_DB) * $muf];
+    return [$histMuf, norm_cdf(($eff - $levels[0]) / rel_tune()['snr_sigma']) * $muf];
 }
 
 /** Sjansen (0–1, før etterjusteringen) fra delene over med vekten $w på historikken. */
@@ -156,7 +193,7 @@ function rel_basis(array $c, array $parts, ?float $snr, int $r0, float $mf, arra
     $eff = null;
     if ($snr !== null && !$c['es']) {
         $eff = $snr + ($r - $r0) * ($levels[2] - $levels[0]) / 2;
-        $snrF = norm_cdf(($eff - $levels[0]) / REL_SNR_SIGMA_DB);
+        $snrF = norm_cdf(($eff - $levels[0]) / rel_tune()['snr_sigma']);
     }
     $exempt = !$c['es'] && $histPart > $hist * $mf + 1e-9;
     $rq = (int)($c['rqso'] ?? 0);
@@ -236,8 +273,10 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
             $lufF = $snr === null && isset($pd['luf']) ? rel_luf((float)$pd['luf'], $b['mhz']) : null;
             $parts = rel_parts($c, $snr, $r0, $mf, $levels, $lufF);
             $rel = (int)round(100 * rel_mix($parts, $w));
-            $c['rel'] = $cls === null ? $rel : recal_pct($cal, 'rel', $cls, $ahead, $rel, $name);
+            $c['rel'] = $cls === null ? $rel : rel_recal($cal, $cls, $ahead, $rel, $name);
             $c['rel_basis'] = rel_basis($c, $parts, $snr, $r0, $mf, $levels, $w, (float)$pd['muf'], (float)$b['mhz'], $lufF, isset($pd['luf']) ? (float)$pd['luf'] : null);
+            // Før etterjusteringen, så det synes hvor mye den flyttet prosenten (rimelighetssjekken bruker det).
+            $c['rel_basis']['rel_model'] = $rel;
             $pd['bands'][$name] = $c;
         }
         if ($snrOut) $pd['snr'] = $snrOut;

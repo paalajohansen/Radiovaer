@@ -346,7 +346,7 @@ def test_rel_muf_short_range_goes_above_muf():
 
 # ---------- Hva sjansen for QSO bygger på (rel_basis) ----------
 
-BASIS_MAIN = {"es", "report", "spots", "muf", "snr", "history", "model"}
+BASIS_MAIN = {"es", "report", "spots", "muf", "snr", "luf", "history", "model"}
 
 
 def test_rel_basis_on_target_bands(base):
