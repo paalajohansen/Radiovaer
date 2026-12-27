@@ -284,3 +284,40 @@ def test_several_readings_of_one_qso_count_once():
     assert len(newest) == 2
     assert {r["call_tx"]: r["snr_ref"] for r in newest} == {"LA2BB": 50.0, "LA3CC": 30.0}
     assert sum(g["n"] for g in groups) == 2 and sum(g["h"] for g in groups) == 2
+
+
+def test_missing_noise_is_assumed_s4():
+    # 59 på 160 m om kvelden uten støygulv ble «stengt» (signalet målt mot hele støyen i boligstrøk).
+    # Nå regnes det som om støygulvet var S4, og rapporten blir minst «svakt».
+    t = 1798311600   # 2026-12-26 19:00 UTC
+    out = php(f'$t = {t}; $q = ["loc" => "JO59jw", "to_loc" => "JP53ec", "report" => "59", "band" => "160m", "time" => $t];'
+              ' [$a] = M\\rqso_derive($q, $t); [$b] = M\\rqso_derive($q + ["noise" => "S4"], $t);'
+              ' [$u] = M\\rqso_derive(["report" => "0"] + $q, $t);'
+              ' echo json_encode([$a, $b, M\\snr_rate($a["snr_ref"]), $u]);')
+    a, b, rating, u = out
+    assert a["noise_assumed"] == 1 and a["noise"] is None and b["noise_assumed"] == 0 and b["noise"] == "S4"
+    assert a["snr_ref"] == b["snr_ref"] and a["noise_dbm"] == -103.0
+    assert rating >= 1
+    # Uhørt uten støygulv: øvre grense mot støyen i boligstrøk som før, ingen antatt støy.
+    assert u["bound"] == 1 and u["noise_assumed"] == 0 and u["noise_dbm"] is None
+
+
+def test_old_reports_without_noise_are_rederived(tmp_path):
+    db = tmp_path / "old.sqlite"
+    t = 1798311600
+    out = subprocess.run(["php", "-r", f'require "{ROOT}/frontend/api/v1/lib/forecast_run.php"; require_once "{ROOT}/frontend/api/v1/lib/ringqso.php"; use Radiovaer as M;'
+        f' $db = new PDO("sqlite:{db}", null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]); $t = {t};'
+        ' $q = ["loc" => "JO59jw", "to_loc" => "JP53ec", "report" => "59", "band" => "160m", "time" => $t];'
+        ' [$new] = M\\rqso_derive($q, $t);'
+        # Gammel rad slik den ble lagret før: uten støygulv og uten kolonnen noise_assumed.
+        ' $old = $new; $old["noise_dbm"] = null; $old["snr_db"] = null; $old["snr_ref"] = 35.8; $old["rid"] = "rq:1"; unset($old["noise_assumed"]);'
+        ' $cols = array_values(array_diff(M\\RQSO_COLS, ["noise_assumed"]));'
+        ' M\\rqso_schema($db); $db->exec("ALTER TABLE rqso_reports DROP COLUMN noise_assumed");'
+        ' $db->prepare("INSERT INTO rqso_reports (" . implode(",", $cols) . ") VALUES (" . implode(",", array_fill(0, count($cols), "?")) . ")")'
+        '   ->execute(array_map(fn($c) => $old[$c] ?? null, $cols));'
+        ' M\\rqso_schema($db);'
+        ' echo json_encode([$new, $db->query("SELECT * FROM rqso_reports")->fetch(PDO::FETCH_ASSOC)]);'],
+        capture_output=True, text=True, check=True)
+    new, row = json.loads(out.stdout)
+    assert int(row["noise_assumed"]) == 1
+    assert float(row["snr_ref"]) == pytest.approx(new["snr_ref"]) and float(row["noise_dbm"]) == -103.0
