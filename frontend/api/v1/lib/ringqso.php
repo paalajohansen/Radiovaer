@@ -267,27 +267,41 @@ function rqso_schema(\PDO $db): void
     } catch (\PDOException $e) {
         $db->exec('ALTER TABLE rqso_attempts ADD COLUMN body TEXT NULL');
     }
-    // Tabeller fra før standard støygulv (S4): legg til kolonnen og regn om hørte rapporter uten støygulv.
+    // Tabeller fra før standard støygulv (S4): legg til kolonnen.
     try {
         $db->query('SELECT noise_assumed FROM rqso_reports LIMIT 1');
     } catch (\PDOException $e) {
         $db->exec('ALTER TABLE rqso_reports ADD COLUMN noise_assumed INTEGER NULL');
+    }
+    // Og regn om hørte rapporter uten støygulv som ikke er regnet om ennå (også om en tidligere omregning
+    // stoppet halvveis). Raske spørringer: ingen rader å gjøre når alt er regnet om.
+    try {
         rqso_rederive_no_noise($db);
+    } catch (\Throwable $e) {
+        // Rapportene skal ikke stoppe av dette; status viser hvor mange som venter (noise_pending).
     }
 }
+
+const RQSO_PENDING_WHERE = 'noise IS NULL AND noise_dbm IS NULL AND bound = 0 AND (noise_assumed IS NULL OR noise_assumed = 0)';
 
 /** Regner om lagrede hørte rapporter uten støygulv med standard støygulv (RQSO_DEFAULT_NOISE). Gir antallet. */
 function rqso_rederive_no_noise(\PDO $db): int
 {
-    $rows = $db->query('SELECT * FROM rqso_reports WHERE noise IS NULL AND bound = 0 AND (noise_assumed IS NULL OR noise_assumed = 0)')
-        ->fetchAll(\PDO::FETCH_ASSOC);
+    $rows = $db->query('SELECT * FROM rqso_reports WHERE ' . RQSO_PENDING_WHERE)->fetchAll(\PDO::FETCH_ASSOC);
+    if (!$rows) return 0;
     $up = $db->prepare('UPDATE rqso_reports SET noise_dbm = ?, at_noise = ?, snr_db = ?, snr_ref = ?, noise_assumed = 1 WHERE rid = ?');
+    $bad = $db->prepare('UPDATE rqso_reports SET noise_assumed = -1 WHERE rid = ?');   // kunne ikke regnes om; prøves ikke igjen
     $n = 0;
     foreach ($rows as $r) {
         $q = ['loc' => $r['loc'], 'to_loc' => $r['to_loc'], 'report' => $r['report'], 'mhz' => $r['mhz'], 'mode' => $r['mode'],
             'bw' => $r['bw'], 'time' => (int)$r['ts'], 'gain' => $r['gain'], 'to_power' => $r['to_power'], 'to_gain' => $r['to_gain']];
-        [$d] = rqso_derive(array_filter($q, fn($v) => $v !== null), (int)$r['ts']);
-        if (!$d || !$d['noise_assumed']) continue;
+        $q = array_map(fn($v) => is_float($v) || is_int($v) ? (string)$v : $v, array_filter($q, fn($v) => $v !== null && $v !== ''));
+        try {
+            [$d] = rqso_derive($q, (int)$r['ts']);
+        } catch (\Throwable $e) {
+            $d = null;
+        }
+        if (!$d || empty($d['noise_assumed'])) { $bad->execute([$r['rid']]); continue; }
         $up->execute([$d['noise_dbm'], $d['at_noise'], $d['snr_db'], $d['snr_ref'], $r['rid']]);
         $n++;
     }
@@ -348,11 +362,11 @@ function rqso_status(\PDO $db, int $now): array
     $q = $db->prepare('SELECT COUNT(*) FROM rqso_reports WHERE received >= ?');
     $q->execute([$since]);
     $n24 = (int)$q->fetchColumn();
-    $q = $db->prepare('SELECT received, ts, band, mode, km, path, heard, report, noise, snr_ref, bound FROM rqso_reports ORDER BY received DESC, ts DESC LIMIT 15');
+    $q = $db->prepare('SELECT received, ts, band, mode, km, path, heard, report, noise, noise_assumed, snr_ref, bound FROM rqso_reports ORDER BY received DESC, ts DESC LIMIT 15');
     $q->execute();
     $rep = array_map(fn($r) => ['received' => iso((float)$r['received']), 'time' => iso((float)$r['ts']), 'band' => $r['band'],
         'mode' => $r['mode'], 'km' => (float)$r['km'], 'path' => $r['path'], 'heard' => (bool)$r['heard'], 'report' => $r['report'],
-        'noise' => $r['noise'], 'snr_ref' => (float)$r['snr_ref'], 'bound' => (bool)$r['bound'],
+        'noise' => $r['noise'], 'noise_assumed' => (int)($r['noise_assumed'] ?? 0) === 1, 'snr_ref' => (float)$r['snr_ref'], 'bound' => (bool)$r['bound'],
         'used_now' => $r['path'] !== null && (int)$r['ts'] >= $now - RQSO_MAX_AGE_S && (int)$r['ts'] <= $now + RQSO_MAX_FUTURE_S,
         'note' => $r['path'] === null ? 'under 50 km (bakkebølge), brukes ikke' : null], $q->fetchAll(\PDO::FETCH_ASSOC));
     // Avviste kall med det som ble sendt (maskert), så formatet kan rettes hos ringqso.
@@ -360,7 +374,14 @@ function rqso_status(\PDO $db, int $now): array
     $q->execute();
     $rej = array_map(fn($r) => ['time' => iso((float)$r['ts']), 'error' => $r['error'], 'sent' => rqso_mask_body($r['body'])],
         $q->fetchAll(\PDO::FETCH_ASSOC));
-    return ['rejected' => $rej, 'attempts_24h' => (object)$codes, 'reports_24h' => $n24, 'last_attempts' => $att, 'last_reports' => $rep];
+    // Standard støygulv (S4): hvor mange hørte rapporter uten støygulv som er regnet om, ikke kunne regnes om, eller venter.
+    $ns = ['assumed' => 0, 'failed' => 0, 'pending' => 0];
+    foreach ($db->query('SELECT noise_assumed, COUNT(*) AS n FROM rqso_reports WHERE noise IS NULL AND bound = 0 GROUP BY noise_assumed')
+        ->fetchAll(\PDO::FETCH_ASSOC) as $r) {
+        $k = (int)$r['noise_assumed'] === 1 ? 'assumed' : ((int)$r['noise_assumed'] === -1 ? 'failed' : 'pending');
+        $ns[$k] += (int)$r['n'];
+    }
+    return ['noise_s4' => $ns, 'rejected' => $rej, 'attempts_24h' => (object)$codes, 'reports_24h' => $n24, 'last_attempts' => $att, 'last_reports' => $rep];
 }
 
 /** Databasen (samme oppsett som kalibreringen, se calib_db_ini i calib.php), eller null uten oppsett.

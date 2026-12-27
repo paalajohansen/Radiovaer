@@ -315,9 +315,14 @@ def test_old_reports_without_noise_are_rederived(tmp_path):
         ' M\\rqso_schema($db); $db->exec("ALTER TABLE rqso_reports DROP COLUMN noise_assumed");'
         ' $db->prepare("INSERT INTO rqso_reports (" . implode(",", $cols) . ") VALUES (" . implode(",", array_fill(0, count($cols), "?")) . ")")'
         '   ->execute(array_map(fn($c) => $old[$c] ?? null, $cols));'
+        ' M\\rqso_schema($db); $first = $db->query("SELECT * FROM rqso_reports")->fetch(PDO::FETCH_ASSOC);'
+        # Kolonnen finnes, men omregningen stoppet: neste kall gjør den ferdig.
+        ' $db->exec("UPDATE rqso_reports SET noise_assumed = NULL, noise_dbm = NULL, snr_ref = 35.8");'
         ' M\\rqso_schema($db);'
-        ' echo json_encode([$new, $db->query("SELECT * FROM rqso_reports")->fetch(PDO::FETCH_ASSOC)]);'],
+        ' echo json_encode([$new, $first, $db->query("SELECT * FROM rqso_reports")->fetch(PDO::FETCH_ASSOC), M\\rqso_status($db, $t)["noise_s4"]]);'],
         capture_output=True, text=True, check=True)
-    new, row = json.loads(out.stdout)
-    assert int(row["noise_assumed"]) == 1
-    assert float(row["snr_ref"]) == pytest.approx(new["snr_ref"]) and float(row["noise_dbm"]) == -103.0
+    new, first, row, ns = json.loads(out.stdout)
+    for r in (first, row):
+        assert int(r["noise_assumed"]) == 1
+        assert float(r["snr_ref"]) == pytest.approx(new["snr_ref"]) and float(r["noise_dbm"]) == -103.0
+    assert ns == {"assumed": 1, "failed": 0, "pending": 0}
