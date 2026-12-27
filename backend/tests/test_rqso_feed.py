@@ -82,3 +82,22 @@ def test_own_rating_with_assumed_noise(site):  # noqa: F811
     r = get(site, "reports.php?hours=1")["reports"][0]
     assert r["noise_assumed"] and r["snr_db"] == pytest.approx(30.0, abs=0.1)
     assert r["rating_own"] == 3 and r["rating"] in (1, 2)
+
+
+def test_chain_received_report_without_noise_from_strong_station(site):  # noqa: F811
+    # Som på ringen.html 2026-12-27 (80 m, ca. 330 km): samme QSO begge veier. Den ene med støy S2, den
+    # andre (motstasjonens rapport på en sterk stasjon, 1 kW) uten støygulv. Den uten støy skal vises
+    # som «godt» for den som lyttet (59 over S4 = 30 dB), selv om standardstasjonen får lite.
+    clear(site)
+    now = int(time.time())
+    b = {k: v for k, v in BASE.items() if k != "noise"}
+    assert post(site, {"reports": [
+        {**BASE, "id": "s2", "noise": "S2", "report": "59", "time": now - 120},
+        {**b, "id": "s4", "loc": BASE["to_loc"], "to_loc": BASE["loc"], "report": "59", "to_power": 1000, "time": now - 120},
+    ]})[0] == 201
+    reps = {r["noise"] or "S4?": r for r in get(site, "reports.php?hours=1")["reports"]}
+    s2, s4 = reps["S2"], reps["S4?"]
+    assert s4["heard"] and s4["noise_assumed"] and s4["snr_db"] == pytest.approx(30.0, abs=0.1)
+    assert s4["rating_own"] == 3 and s2["rating_own"] == 3
+    # Standardstasjonen: 12 dB mindre SNR (S4 mot S2) og 10 dB for 1 kW.
+    assert s2["snr_ref"] - s4["snr_ref"] == pytest.approx(22.0, abs=1.5)
