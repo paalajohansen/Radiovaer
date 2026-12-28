@@ -1332,6 +1332,20 @@ function target_spot_open_min(float $km): float
     return WSPR_OPEN_MIN + (TARGET_SPOT_OPEN_MIN - WSPR_OPEN_MIN) * clamp(($km - $a) / ($b - $a), 0, 1);
 }
 
+// Lengden på spotparet mot avstanden til målet: like vekt fra 0,6 til 1,15 ganger, så avtagende. MUF øker
+// med avstanden, så et par på 1000 km på 20 m sier lite om 550 km (som target_spot_len_w i model.py).
+const TARGET_SPOT_LEN = [0.6, 1.15, 0.25];
+
+function target_spot_len_w(float $length, float $km): float
+{
+    if ($km <= 0) return 1.0;
+    $r = $length / $km;
+    [$lo, $hi, $s] = TARGET_SPOT_LEN;
+    if ($r > $hi) return exp(-((($r - $hi) / $s) ** 2));
+    if ($r < $lo) return exp(-((($lo - $r) / $s) ** 2));
+    return 1.0;
+}
+
 function target_spot_radius(float $km): float
 {
     return clamp(TARGET_SPOT_FAR[0] * $km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2]);
@@ -1356,6 +1370,7 @@ function target_spots(float $lat, float $lon, array $path, ?array $spots, ?array
             if ($d1 > WSPR_RADIUS_KM || $d2 > $rt) continue;
             $src = $x['src'] ?? 'wspr';
             $w = (SPOT_WEIGHT[$src] ?? 1.0) / (1 + ($d1 / WSPR_SCALE_KM) ** 2) / (1 + (2 * $d2 / $rt) ** 2);
+            $w *= target_spot_len_w(distance_km((float)$a[0], (float)$a[1], (float)$b[0], (float)$b[1]), (float)$path['km']);
             $s = $acc[$x['band']] ?? $empty;
             $s['st'] += $w * $x['n'];
             $s['raw'] += $x['n'];

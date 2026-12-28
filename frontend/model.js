@@ -1348,6 +1348,15 @@
     return WSPR_OPEN_MIN + (TARGET_SPOT_OPEN_MIN - WSPR_OPEN_MIN) * clamp((km - z[0]) / (z[1] - z[0]), 0, 1);
   }
   function targetSpotRadius(km) { return clamp(TARGET_SPOT_FAR[0] * km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2]); }
+  // Lengden på spotparet mot avstanden til målet (som target_spot_len_w i model.py).
+  var TARGET_SPOT_LEN = [0.6, 1.15, 0.25];
+  function targetSpotLenW(length, km) {
+    if (km <= 0) return 1;
+    var r = length / km, lo = TARGET_SPOT_LEN[0], hi = TARGET_SPOT_LEN[1], s = TARGET_SPOT_LEN[2];
+    if (r > hi) return Math.exp(-Math.pow((r - hi) / s, 2));
+    if (r < lo) return Math.exp(-Math.pow((lo - r) / s, 2));
+    return 1;
+  }
 
   /* Spotpar mellom stedet og målet → {target: {bånd: {st, act, snr, obs, open, src}}} for applyWspr. */
   function targetSpots(lat, lon, path, spots, station) {
@@ -1365,7 +1374,8 @@
         var a = ends[i][0], b = ends[i][1];
         var d1 = distanceKm(lat, lon, a[0], a[1]), d2 = distanceKm(tlat, tlon, b[0], b[1]);
         if (d1 > WSPR_RADIUS_KM || d2 > rt) continue;
-        var src = x.src || "wspr", w = sw(src) / (1 + Math.pow(d1 / WSPR_SCALE_KM, 2)) / (1 + Math.pow(2 * d2 / rt, 2)), s = slot(x.band);
+        var src = x.src || "wspr", w = sw(src) / (1 + Math.pow(d1 / WSPR_SCALE_KM, 2)) / (1 + Math.pow(2 * d2 / rt, 2))
+          * targetSpotLenW(distanceKm(a[0], a[1], b[0], b[1]), path.km), s = slot(x.band);
         s.st += w * x.n; s.raw += x.n; s.src[src] = (s.src[src] || 0) + x.n;
         if (x.snr != null) { s.sw += w * x.n; s.snr += w * x.n * x.snr; }
         break;
