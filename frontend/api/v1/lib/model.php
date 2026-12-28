@@ -722,12 +722,20 @@ function groundwave_snr(float $f, float $km, string $ground, float $lat, float $
 
 /** Se apply_groundwave i model.py. Med sporing ("trace" på stien, bare PHP-API-et) står hvor mange trinn
  * bakkebølgen hevet hvert bånd i trace.gw, så lib/reliability.php kan regne sjansen via ionosfæren for seg. */
-function apply_groundwave(array $pd, float $km, ?string $ground, float $lat, float $lon, float $t, ?array $station): array
+/** Korreksjonen i dB lært mot QSO-rapporter på under 50 km (calibration.json "gw", lib/calib_gw.php). */
+function groundwave_offset(?array $cal): float
+{
+    $v = $cal['gw']['offset_db'] ?? null;
+    return is_int($v) || is_float($v) ? clamp((float)$v, -40.0, 30.0) : 0.0;
+}
+
+function apply_groundwave(array $pd, float $km, ?string $ground, float $lat, float $lon, float $t, ?array $station,
+                          ?array $cal = null): array
 {
     if ($km > GW_MAX_KM) return $pd;
     $g = ($ground !== null && isset(GW_GROUNDS[$ground])) ? $ground : GW_GROUND_DEFAULT;
     $levels = $station['levels'] ?? SNR_LEVELS;
-    $pol = 2 * GW_HPOL_DB - groundwave_pol_db($station);
+    $pol = 2 * GW_HPOL_DB - groundwave_pol_db($station) + groundwave_offset($cal);
     $snrs = [];
     foreach (BANDS as $b) {
         $name = $b['name'];
@@ -742,7 +750,7 @@ function apply_groundwave(array $pd, float $km, ?string $ground, float $lat, flo
         }
         $pd['bands'][$name] = $c;
     }
-    $pd['groundwave'] = ['ground' => $g, 'snr' => $snrs];
+    $pd['groundwave'] = ['ground' => $g, 'snr' => $snrs, 'offset_db' => groundwave_offset($cal)];
     return $pd;
 }
 
@@ -1926,7 +1934,7 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
             $t = parse_time($h['time']);
             $h['paths']['target'] = apply_es($h['paths']['target'], [$mid], $t, (float)$path['km'], $mid, $ev);
             $h['paths']['target'] = apply_groundwave($h['paths']['target'], (float)$path['km'], $ground, $lat, $lon, $t,
-                station_at($station, $lat, $lon, $t, [(float)$path['lat'], (float)$path['lon']]));
+                station_at($station, $lat, $lon, $t, [(float)$path['lat'], (float)$path['lon']]), $calibration);
         }
         unset($h);
         return $hours;
@@ -1993,7 +2001,7 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
                 'cause' => array_values(array_filter(ABSORB_CAUSES, fn($c) => $parts[$c] >= 0.3 * $peakPart)),
             ];
         }
-        $h['paths']['target'] = apply_groundwave($pd, (float)$path['km'], $ground, $lat, $lon, $t, $st);
+        $h['paths']['target'] = apply_groundwave($pd, (float)$path['km'], $ground, $lat, $lon, $t, $st, $calibration);
     }
     unset($h);
     return $hours;

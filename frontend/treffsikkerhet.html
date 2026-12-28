@@ -169,6 +169,12 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
     <p class="muted">Én gang i døgnet prøver serveren andre verdier for parametrene i sjansen for QSO (hvor mye SNR og MUF varierer fra dag til dag, hvor mye historikken veier, og om etterjusteringen mot WSPR skal brukes i det hele tatt; den kan bare trekke ned) og regner sjansen på nytt for alle gruppene med rapporter fra ringqso.no de siste 60 døgnene. En ny verdi tas bare i bruk når det er minst 200 rapporter, når Brier-scoren blir tydelig bedre, og når den er bedre både på partalls- og oddetallsdøgnene hver for seg. Rimelighetssjekken er med vilje ikke med i målet: den skal finne feil, ikke bestemme hva som er riktig. Det samme som JSON: <code>tune</code> i <code>data/calib/accuracy.json</code>.</p>
   </section>
 
+  <section class="panel" id="bakkebolge">
+    <h2>Bakkebølgen mot ringqso under 50 km</h2>
+    <p id="gwBody" class="muted">Henter …</p>
+    <p class="muted">Én gang i døgnet sammenlignes QSO-rapportene fra ringqso.no der stasjonene er under 50 km fra hverandre med det modellen gir via bakkebølgen, og en korreksjon i dB læres (høyst 6 dB per døgn). Hørte rapporter fra 20 m og opp er målepunkter; de andre er øvre grenser, fordi signalet kan ha gått via ionosfæren (<a href="modell.html#bakkebolge">slik virker det</a>). Det samme som JSON: <code>calibration.gw</code> i <code>data/calib/accuracy.json</code>.</p>
+  </section>
+
   <section class="panel">
     <h2>Per kilde, siste 14 døgn</h2>
     <div class="scroll" id="srcTable"></div>
@@ -410,6 +416,15 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
     if (k === "rel_weight") return Math.round(100 * v) + " %";
     return num(v, k === "muf_sigma" ? 2 : 1);
   }
+  function renderGw(g) {
+    var el = document.getElementById("gwBody");
+    if (!g) { el.textContent = "Ikke regnet ut ennå: korreksjonen er 0 dB."; return; }
+    var f = function (x) { return x == null ? "–" : (x > 0 ? "+" : "") + String(x).replace(".", ","); };
+    el.textContent = "Korreksjon nå " + f(g.offset_db) + " dB (beste tilpasning " + f(g.fit_db) + " dB) fra " + (g.n_points || 0) +
+      " målepunkter og " + (g.n_bounds || 0) + " øvre grenser. Median avvik målt − modell for målepunktene: " +
+      f(g.median_resid) + " dB. Regnet ut " + new Date(g.generated_at).toLocaleString("nb-NO") + ".";
+    el.className = "";
+  }
   function renderTune(t) {
     if (!t) { $("tuneBody").innerHTML = '<p class="muted">Ikke kjørt ennå. Den går med neste døgnkalibrering.</p>'; return; }
     var p = t.params || {}, d = t.defaults || {};
@@ -543,7 +558,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
   fetch("data/calib/accuracy.json", { cache: "no-cache" }).then(function (r) {
     if (!r.ok) throw new Error("HTTP " + r.status);
     return r.json();
-  }).then(function (a) { renderTune(a.tune); render(a); setupReliability(a.reliability); renderRqso(a.rqso); }).catch(function () {
+  }).then(function (a) { renderGw(a.calibration && a.calibration.gw); renderTune(a.tune); render(a); setupReliability(a.reliability); renderRqso(a.rqso); }).catch(function () {
     $("status").textContent = "Ingen data ennå. Loggingen starter når timesjobben på serveren er satt opp.";
   });
 })();

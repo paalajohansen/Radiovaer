@@ -239,7 +239,9 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
     <p>På kort hold går signalet også langs bakken, uten ionosfæren. Bakkebølgen er der dag og natt og bryr seg ikke om MUF, LUF, nordlys eller solutbrudd, men den dempes raskt med frekvensen og avstanden, og den er mye sterkere over sjø enn over land. Den regnes mot et mål under 500 km (velg et mål).</p>
     <p>Feltstyrken regnes som i ITU-R P.368 for en kort vertikal antenne med 1 kW (300 mV/m på 1 km): Nortons dempning over flat jord med bakkens ledningsevne og permittivitet, til jordkrumningen begynner å telle (rundt 80/f<sup>1/3</sup> km: 65 km på 160 m, 33 km på 20 m), og deretter dempningen rundt jordkula (første diffraksjonsmodus, 4/3 jordradius). Bakken kan være middels tørr mark (standard, σ = 3 mS/m, ε = 22), sjø (σ = 5 S/m, ε = 70) eller tørr mark og fjell (σ = 1 mS/m, ε = 15).</p>
     <p>Fra feltstyrken regnes SNR som i VOACAP-tabellene: 100 W, støyen der du bor, og effekten, antennen og modusen din. Bakkebølgen er vertikalt polarisert, så de fleste amatørantenner (dipol, beam) kobler dårlig til den; det regnes som 15 dB tap i hver ende. En vertikal (eller mobilantenne) har ikke det tapet, en endematet halvparten.</p>
-    <p>Over land med dipoler i begge ender og 100 W blir SNR på 30 km omtrent 22 dB-Hz på 20 m (FT8 går, SSB ikke) og 31 dB-Hz på 80 m; på 100 km under 0 på alle bånd. Over sjø går det på alle bånd i flere titalls km. Gir bakkebølgen bedre rating enn ionosfæren, brukes den (båndet får «B» i tabellen mot målet), og sjansen for QSO er at én av veiene holder. Fjell og skog langs veien er ikke med, så i kupert terreng er det ofte mindre enn tallene sier; tapet for horisontale antenner er et anslag som bør kalibreres mot QSO-rapporter på under 50 km.</p>
+    <p>Over land med dipoler i begge ender og 100 W blir SNR på 30 km omtrent 22 dB-Hz på 20 m (FT8 går, SSB ikke) og 31 dB-Hz på 80 m; på 100 km under 0 på alle bånd. Over sjø går det på alle bånd i flere titalls km. Gir bakkebølgen bedre rating enn ionosfæren, brukes den (båndet får «B» i tabellen mot målet), og sjansen for QSO er at én av veiene holder. Fjell og skog langs veien er ikke med, så i kupert terreng er det ofte mindre enn tallene sier.</p>
+    <p>Derfor læres en korreksjon i dB hvert døgn fra QSO-rapportene fra ringqso der stasjonene er under 50 km fra hverandre. Rapporten (omregnet til standardstasjonen) sammenlignes med det modellen gir via bakkebølgen. Hørte rapporter på 20 m og opp regnes som bakkebølge alene, siden ionosfæren sjelden bærer så høye frekvenser så kort. Hørte rapporter på lavere bånd kan ha kommet via ionosfæren, og uhørte sier bare at bakkebølgen var for svak, så de teller bare som en øvre grense. Med få rapporter blir korreksjonen nær 0, og den flytter seg høyst 6 dB per døgn. Den gjelder alle bånd og all bakke likt.</p>
+    <p id="gw-kalib">Henter den lærte korreksjonen …</p>
   </section>
 
   <section class="topic" id="wspr">
@@ -450,6 +452,18 @@ nav.toc li { break-inside: avoid; margin-bottom: 2px; }
     box.innerHTML = "<table><caption>Lært tillegg over MUF i MHz per lokal soltid, regnet ut " +
       new Date(m.generated_at).toLocaleString("nb-NO") + "</caption>" + head + body + "</table>";
   }).catch(function () { box.innerHTML = "<p>Fikk ikke hentet det lærte tillegget.</p>"; });
+})();
+// Viser den lærte korreksjonen av bakkebølgen (calibration.json "gw").
+(function () {
+  var box = document.getElementById("gw-kalib");
+  if (!box) return;
+  fetch("data/calib/calibration.json", { cache: "no-cache" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (cal) {
+    var g = cal && cal.gw;
+    if (!g || g.offset_db == null) { box.textContent = "Korreksjonen er ikke regnet ut ennå, så den er 0 dB."; return; }
+    var o = g.offset_db, s = (o > 0 ? "+" : "") + String(o).replace(".", ",");
+    box.textContent = "Lært korreksjon nå: " + s + " dB, fra " + (g.n_points || 0) + " målepunkter og " + (g.n_bounds || 0) +
+      " øvre grenser (regnet ut " + new Date(g.generated_at).toLocaleString("nb-NO") + ").";
+  }).catch(function () { box.textContent = "Fikk ikke hentet den lærte korreksjonen."; });
 })();
 // Bygger innholdsfortegnelsen fra alle <section class="topic"> og legger til #-lenker på overskriftene.
 (function () {

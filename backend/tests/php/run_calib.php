@@ -26,6 +26,12 @@ switch ($job['mode']) {
     case 'muf':
         echo json_encode(M\calib_muf_compute($job['rows'], $job['prev'] ?? null, $job['now']), JSON_PRESERVE_ZERO_FRACTION);
         break;
+    case 'gw':
+        echo json_encode(M\calib_gw_compute($job['rows'], $job['prev'] ?? null, $job['now']), JSON_PRESERVE_ZERO_FRACTION);
+        break;
+    case 'gw_model':
+        echo json_encode(array_map(fn($r) => M\calib_gw_model($r), $job['rows']), JSON_PRESERVE_ZERO_FRACTION);
+        break;
     case 'muf_extra':
         echo json_encode(M\nvis_muf_extra($job['cal'], $job['lon'], $job['t']), JSON_PRESERVE_ZERO_FRACTION);
         break;
