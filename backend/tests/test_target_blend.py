@@ -61,7 +61,8 @@ def test_hop_variant_and_main():
 
 def test_es_fades_in_and_out_instead_of_switching():
     f = model.target_es_fade
-    assert f(399) == 0 and f(500) == pytest.approx(0.5) and f(600) == 1 and f(2300) == 1
+    # Ingen nedre grense lenger: på kort avstand krever Es høyere foEs (es_climate med km).
+    assert f(30) == 1 and f(399) == 1 and f(600) == 1 and f(2300) == 1
     assert f(2500) == pytest.approx(0.5) and f(2700) == 0
     assert model.target_spot_open_min(399) == model.WSPR_OPEN_MIN
     assert model.target_spot_open_min(500) == pytest.approx((model.WSPR_OPEN_MIN + model.TARGET_SPOT_OPEN_MIN) / 2)

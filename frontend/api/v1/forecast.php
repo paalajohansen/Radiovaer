@@ -3,6 +3,7 @@
  *
  *   GET forecast.php?lat=59.91&lon=10.75[&steps=96&step=30][&to=FN31pr | &to=40.7,-74.0]
  *                   [&mode=ft8|cw|ssb][&power=W][&gain=dBi | &antenna=yagi3][&noise=city|residential|rural|quiet|dB]
+ *                   [&ground=land|sea|dry]
  *
  * step er minutter per steg (60 eller 30, standard 30) og steps antall steg (standard 48 timer).
  * to er et mål (lokator eller «lat,lon»); da får hvert steg også paths.target, prognosen
@@ -18,6 +19,9 @@
  * bedre (+) eller dårligere (−) mottaket er enn i boligstrøk per bånd, med atmosfærisk støy tatt med.
  * smeter=S7&smeter_mhz=80m[&smeter_bw=2400] er målt støygulv i stedet for noise (smeter_noise i
  * lib/forecast_run.php). to_noise og to_smeter er det samme for motstasjonen (krever to=).
+ * ground er bakken mellom dere for bakkebølgen mot mål under 500 km: land (middels tørr mark, standard),
+ * sea (sjø) eller dry (tørr mark, fjell). Da får paths.target "groundwave" (SNR per bånd) og båndene "gw_p",
+ * og "gw": true der bakkebølgen bærer bedre enn ionosfæren (apply_groundwave i lib/model.php).
  *
  * Bruker de samme dataene som nettsiden (data/indices.json, ionosondes.json og
  * VOACAP-tabellene fra timesjobben), men faktiske spotter som er høyst 10 minutter

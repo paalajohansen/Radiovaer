@@ -99,7 +99,10 @@ def test_short_target_copies_near_path():
     assert path["class"] == "nvis"
     for h in fc:
         tg, nv = h["paths"]["target"], h["paths"]["nvis"]
-        assert tg["bands"] == nv["bands"]
+        # Samme rating som nær-avstanden (bakkebølgen og Es er for svake på 305 km en desemberdag),
+        # med sjansen for Es og bakkebølge for akkurat denne avstanden i tillegg.
+        assert {b: c["rating"] for b, c in tg["bands"].items()} == {b: c["rating"] for b, c in nv["bands"].items()}
+        assert all("gw_p" in c for c in tg["bands"].values()) and tg["groundwave"]["ground"] == "land"
         # MUF for akkurat 305 km (sekantlov + X-bølgen) er over nær-avstandens, grensen er den samme.
         assert tg["muf"] > nv["muf"]
         e = model.nvis_extra("60m", nv.get("muf_extra"))[0]
@@ -239,6 +242,22 @@ def _jobs():
     for name in ("new_york", "tokyo"):
         j = next(j for j in out if j["name"] == name)
         out.append({**j, "name": f"{name}_dist", "cal": {**cal, "dist": dist}})
+    # Bakkebølge og Es på kort hold: 40 km over sjø med vertikal, 120 km over land en sommerdag med Es,
+    # og 420 km (mellom klassene) med FT8.
+    near = model.destination(*OSLO, 200.0, 40.0)
+    out.append({"name": "gw_sea_vertical", "lat": OSLO[0], "lon": OSLO[1], "tlat": near[0], "tlon": near[1],
+                "start": "2026-12-08T00:00:00Z", "hours": 12, "step": 30, "sfi": 150.0, "kp": 2.0, "rows": rows(),
+                "ground": "sea", "station": {"mode": "cw", "antenna": "vertical"}})
+    mid = model.destination(*OSLO, 170.0, 120.0)
+    out.append({"name": "gw_es_summer", "lat": OSLO[0], "lon": OSLO[1], "tlat": mid[0], "tlon": mid[1],
+                "start": "2026-06-20T12:00:00Z", "hours": 6, "sfi": 120.0, "kp": 1.0, "rows": rows(),
+                "station": {"mode": "ft8", "noise": "rural"},
+                "events": {"xray": None, "protons": None, "es": [{**es_cells[0], "lat": 59.0, "lon": 11.0}],
+                           "es_sondes": [{"code": "X", "lat": 59.5, "lon": 10.5, "foes": 8.0, "time": "2026-06-20T11:50:00Z"}]}})
+    edge = model.destination(*OSLO, 250.0, 420.0)
+    out.append({"name": "gw_edge", "lat": OSLO[0], "lon": OSLO[1], "tlat": edge[0], "tlon": edge[1],
+                "start": "2026-06-20T12:00:00Z", "hours": 6, "sfi": 120.0, "kp": 1.0, "rows": rows(), "corners": corners(),
+                "ground": "dry", "station": {"mode": "ft8"}})
     for j in out:
         j["lats"], j["lons"] = voacap.LATS, voacap.LONS
     return out
@@ -248,10 +267,14 @@ def python(job):
     start = datetime.fromisoformat(job["start"].replace("Z", "+00:00"))
     kp_at = lambda _t: job["kp"]  # noqa: E731
     st = model.station_profile(job["station"].get("mode"), job["station"].get("power"), job["station"].get("gain"), job["station"].get("noise")) if "station" in job else None
+    if st and job["station"].get("antenna"):
+        st["antenna"] = job["station"]["antenna"]
     vc = model.voacap_at(job["lat"], job["lon"], job["rows"]) if "rows" in job else None
     fc = model.forecast(job["lat"], job["lon"], start, job["hours"], job["sfi"], kp_at, voacap=vc,
                         voacap_sfi=job.get("vsfi"), events=job.get("events"), step_minutes=job.get("step", 60), station=st)
     path = model.target_path(job["lat"], job["lon"], job["tlat"], job["tlon"])
+    if job.get("ground"):
+        path["ground"] = job["ground"]
     nc, corr = None, 1.0
     if "stations" in job:
         nc = model.nowcast_target(job["lat"], job["lon"], start, job["stations"], job["sfi"], kp_at, path)
@@ -269,9 +292,11 @@ const m = require({json.dumps(str(MODEL_JS))});
 const job = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const kpAt = () => job.kp, start = Date.parse(job.start);
 const st = job.station ? m.stationProfile(job.station.mode, job.station.power, job.station.gain, job.station.noise) : null;
+if (st && job.station.antenna) st.antenna = job.station.antenna;
 const vc = job.rows ? m.voacapAt(job.lat, job.lon, job.rows) : null;
 let fc = m.forecast(job.lat, job.lon, start, job.hours, job.sfi, kpAt, 1, vc, job.vsfi == null ? null : job.vsfi, job.events || null, [], job.step || 60, null, false, st);
 const path = m.targetPath(job.lat, job.lon, job.tlat, job.tlon);
+if (job.ground) path.ground = job.ground;
 let nc = null, corr = 1;
 if (job.stations) {{ nc = m.nowcastTarget(job.lat, job.lon, start, job.stations, job.sfi, kpAt, path); corr = nc; }}
 const vt = job.corners ? m.voacapTarget(job.lat, job.lon, job.corners, path.az, path.km) : null;
@@ -300,6 +325,7 @@ def _compare(py, other, name):
         pa, pb = a["paths"]["target"], b["paths"]["target"]
         assert pa["muf"] == pytest.approx(pb["muf"], abs=0.02) and pa["luf"] == pytest.approx(pb["luf"], abs=0.02), (name, a["time"])
         assert pa["bands"] == pb["bands"], (name, a["time"])
+        assert pa.get("groundwave") == pb.get("groundwave"), (name, a["time"])
         assert pa.get("grayline") == pb.get("grayline"), (name, a["time"])
         assert ("absorb" in pa) == ("absorb" in pb), (name, a["time"])
         if "absorb" in pa:

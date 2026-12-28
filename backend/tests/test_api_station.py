@@ -184,9 +184,11 @@ def test_reliability_near_path_uses_snr(base):
 def test_reliability_grows_with_power_and_easier_mode(base, band, to):
     low, _ = _rel(base, "&mode=cw&power=5&antenna=indoor", band, to)
     mid, _ = _rel(base, "&mode=cw&power=100", band, to)
-    high, _ = _rel(base, "&mode=cw&power=1000&antenna=yagi3&to_antenna=yagi3", band, to)
+    high, fh = _rel(base, "&mode=cw&power=1000&antenna=yagi3&to_antenna=yagi3", band, to)
     assert all(a <= b <= c for a, b, c in zip(low, mid, high))
-    assert sum(low) < sum(high) or max(high) <= 2  # over MUF hele tiden: stengt uansett effekt
+    # Over MUF hele tiden: stengt uansett effekt, bortsett fra sporadisk E (es_p), som ikke avhenger av effekten.
+    es = max(h["paths"]["target"]["bands"][band].get("es_p", 0) for h in fh["hours"])
+    assert sum(low) < sum(high) or max(high) <= 2 + es
     ssb, _ = _rel(base, "&mode=ssb&power=100", band, to)
     ft8, _ = _rel(base, "&mode=ft8&power=100", band, to)
     assert all(a <= b <= c for a, b, c in zip(ssb, mid, ft8))
@@ -311,7 +313,9 @@ def test_reliability_near_zero_well_above_muf(base):
             lim = pd["muf"] + extra + 2 * sigma if extra else 1.4 * pd["muf"]
             if mhz > lim and not c["es"] and not c.get("wspr", 0) > 0:
                 seen += 1
-                assert c["rel"] <= 3, (h["time"], b, pd["muf"], c)
+                # Via F2 alene; sporadisk E (es_p) og bakkebølgen er egne veier som kommer i tillegg.
+                assert c["rel_basis"].get("sky", c["rel"]) <= 3, (h["time"], b, pd["muf"], c)
+                assert c["rel"] <= 3 + c.get("es_p", 0) + c.get("gw_p", 0)
     assert seen
 
 

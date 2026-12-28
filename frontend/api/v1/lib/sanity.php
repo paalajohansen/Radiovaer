@@ -9,10 +9,11 @@
  * som API-et bruker. Så ser den etter (SANITY_RULES):
  *
  *  - over_muf:  høy sjanse for QSO (rel) eller rating minst «Godt» på et bånd langt over MUF på stien,
- *               uten at det er sporadisk E.
+ *               uten at det er sporadisk E. Med bakkebølge (under 500 km) gjelder det sjansen via ionosfæren alene.
  *  - jump_km:   stort sprang i sjansen mellom to nabomål i samme retning (for eksempel 400 og 420 km).
  *               Rundt 400, 2500 og 4000 km er tallene blandet (target.blend), så der skal det ikke skje.
- *               Sprang der MUF eller LUF selv endrer seg mye (grålinja), teller ikke (sanity_iono_explained).
+ *               Sprang der MUF eller LUF selv endrer seg mye (grålinja), eller bakkebølgen faller bort, teller ikke
+ *               (sanity_iono_explained).
  *  - mode:      FT8 får lavere sjanse enn CW eller SSB på samme sti og tid (FT8 krever minst signal).
  *  - jump_time: stort sprang i sjansen fra en halvtime til den neste.
  *  - rating:    ratingen og sjansen spriker («Godt» med nesten 0 %, «Stengt» med høy sjanse).
@@ -53,6 +54,7 @@ const SANITY_TIME_LIMIT_S = 300;   // stopper (og sier fra) heller enn å holde 
 const SANITY_MUF_FACTOR = 0.05;    // MUF-leddet (rel_muf): under 5 % = langt over MUF
 const SANITY_MUF_REL = 30;         // … og likevel minst 30 % sjanse
 const SANITY_JUMP_KM = [60, 1.15];  // nabomål: høyst 60 km eller 15 % lengre (lenger unna kan antall hopp skifte)
+const SANITY_GW_CHANGE_DB = 6.0;   // så mye endrer bakkebølgen seg (dB) før et sprang mellom nabomål er forklart
 const SANITY_JUMP_KM_PP = 50;      // prosentpoeng mellom nabomål (skipsonen kan gi ekte sprang på 30–40)
 const SANITY_MUF_SPLIT = 1.5;      // klassene i en blanding er uenige om MUF med mer enn en faktor 1,5
 const SANITY_IONO_CHANGE = 0.15;   // MUF eller LUF ±15 % mellom nabomål: spranget har en forklaring
@@ -76,13 +78,14 @@ const SANITY_RULES = [
     'muf_split' => 'Klassene er uenige om MUF',
 ];
 const SANITY_MODE_NAMES = ['ft8' => 'FT8', 'cw' => 'CW', 'ssb' => 'SSB'];
-const SANITY_BASIS_NAMES = ['model' => 'modell', 'spots' => 'spotter', 'rqso' => 'ringqso-rapport', 'es' => 'sporadisk E'];
+const SANITY_BASIS_NAMES = ['model' => 'modell', 'spots' => 'spotter', 'rqso' => 'ringqso-rapport', 'es' => 'sporadisk E', 'gw' => 'bakkebølge'];
 
 /** Hva tallet for båndet bygger på: spotter eller rapporter som har flyttet ratingen, sporadisk E, ellers modellen. */
 function sanity_basis(array $c): array
 {
     $b = [];
-    if (!empty($c['es'])) $b[] = 'es';
+    if (!empty($c['es']) || ($c['rel_basis']['es'] ?? 0) >= 25) $b[] = 'es';
+    if (!empty($c['gw']) || ($c['rel_basis']['main'] ?? null) === 'groundwave') $b[] = 'gw';
     if (!empty($c['wspr'])) $b[] = 'spots';
     if (!empty($c['rqso'])) $b[] = 'rqso';
     return $b ?: ['model'];
@@ -187,6 +190,8 @@ function sanity_single(array $hours, string $cls, ?array $blend = null): array
             }
             if ($rel === null) continue;
             $rel = (float)$rel;
+            // Bakkebølgen går uavhengig av MUF: over MUF er det sjansen via ionosfæren alene som skal være lav.
+            $relSky = isset($c['rel_basis']['sky']) ? (float)$c['rel_basis']['sky'] : $rel;
             if (empty($c['es']) && $muf > 0) {
                 // I blandingssonen: hver klasse med sin egen MUF (muf_variants), veid som prosenten.
                 $mf = 0.0;
@@ -194,14 +199,14 @@ function sanity_single(array $hours, string $cls, ?array $blend = null): array
                     $mf += $w * ($mv && isset($mv[$j]) ? rel_muf((float)$mv[$j], $mhz[$band], $k === 'nvis' ? $band : null, $pd['muf_extra'] ?? null)
                         : rel_muf_smooth($hours, $i, $mhz[$band], $k === 'nvis' ? $band : null));
                 }
-                if ($mf < SANITY_MUF_FACTOR && ($rel >= SANITY_MUF_REL || $r >= 2)) {
+                if ($mf < SANITY_MUF_FACTOR && ($relSky >= SANITY_MUF_REL || ($r >= 2 && empty($c['gw'])))) {
                     $out[] = ['cause' => sanity_cause($c), 'rule' => 'over_muf', 'band' => $band, 'i' => $i, 'value' => max($rel, $r >= 2 ? (float)SANITY_ERROR_PP : 0.0),
                         'basis' => $basis, 'values' => ['rel' => $rel, 'rating' => $r, 'muf' => $muf, 'mhz' => $mhz[$band]],
                         'text' => sanity_num($mhz[$band], 2) . ' MHz med MUF ' . sanity_num($muf, 1) . ' MHz gir ' . round($rel) . ' % sjanse'
                             . ($r >= 2 ? ' og rating «' . ($r >= 3 ? 'Meget godt' : 'Godt') . '»' : '') . '.'];
                 }
             }
-            if (empty($c['es'])) {
+            if (empty($c['es']) && empty($c['gw'])) {
                 if ($r >= 2 && $rel < SANITY_RATING_LOW) {
                     $out[] = ['cause' => sanity_cause($c), 'rule' => 'rating', 'band' => $band, 'i' => $i, 'value' => 100 - $rel, 'basis' => $basis,
                         'values' => ['rel' => $rel, 'rating' => $r],
@@ -227,7 +232,7 @@ function sanity_single(array $hours, string $cls, ?array $blend = null): array
     return $out;
 }
 
-/** Sjansen (rel) per steg og bånd: [i][bånd] => [rel, basis, rating, muf, luf]. */
+/** Sjansen (rel) per steg og bånd: [i][bånd] => [rel, basis, rating, muf, luf, SNR via bakkebølgen|null, rel via ionosfæren]. */
 function sanity_rels(array $hours): array
 {
     $out = [];
@@ -235,7 +240,9 @@ function sanity_rels(array $hours): array
         $pd = $h['paths']['target'] ?? [];
         foreach ($pd['bands'] ?? [] as $band => $c) {
             if (isset($c['rel'])) {
-                $out[$i][$band] = [(float)$c['rel'], sanity_basis($c), (int)$c['rating'], (float)($pd['muf'] ?? 0), (float)($pd['luf'] ?? 0)];
+                $gw = $pd['groundwave']['snr'][$band] ?? null;
+                $out[$i][$band] = [(float)$c['rel'], sanity_basis($c), (int)$c['rating'], (float)($pd['muf'] ?? 0), (float)($pd['luf'] ?? 0),
+                    $gw === null ? null : (float)$gw, (float)($c['rel_basis']['sky'] ?? $c['rel'])];
             }
         }
     }
@@ -250,6 +257,10 @@ function sanity_rels(array $hours): array
  */
 function sanity_iono_explained(array $a, array $b, array $ga, array $gb): bool
 {
+    // Bakkebølgen faller med 12–20 dB når avstanden dobles (30 → 60 km): et sprang der den endrer seg minst
+    // SANITY_GW_CHANGE_DB og sjansen via ionosfæren alene ikke spriker, er fysikk, ikke en regnefeil.
+    if (($a[5] ?? null) !== null && ($b[5] ?? null) !== null && abs($a[5] - $b[5]) >= SANITY_GW_CHANGE_DB
+        && abs(($a[6] ?? $a[0]) - ($b[6] ?? $b[0])) < SANITY_JUMP_KM_PP) return true;
     $switch = $ga['class'] !== $gb['class'] || $ga['hops'] !== $gb['hops'];
     if ($switch && !$ga['blend'] && !$gb['blend']) return false;
     [, , , $ma, $la] = $a; [, , , $mb, $lb] = $b;

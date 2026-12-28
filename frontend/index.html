@@ -220,6 +220,7 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
         <span><i class="sw" style="background:var(--r2)"></i>Godt</span>
         <span><i class="sw" style="background:var(--r3)"></i>Meget godt</span>
         <span>Es = sporadisk E mulig</span>
+        <span>B = bakkebølge (mål under 500 km)</span>
         <span>Q↑ Q↓ = hevet/senket nå etter QSO-rapporter fra ringqso.no</span>
         <span><i class="sw" style="background:linear-gradient(var(--gray) 0 4px, var(--r2) 4px)"></i>Gråsone-forsterkning (160–40 m)</span>
         <span><i class="sw sw-lc"></i>Usikker (under 45 %)</span>
@@ -275,6 +276,13 @@ table.raw.ang tr.ang-pick th, table.raw.ang tr.ang-pick td { color: var(--accent
         <option value="city">By, sentrum eller næringsområde</option>
         <option value="rural">Landlig</option>
         <option value="quiet">Stille landlig, langt fra strømnett og hus</option>
+      </select>
+    </label>
+    <label title="For bakkebølgen mot mål under 500 km">Bakken mot nære mål
+      <select id="stGround">
+        <option value="">Land (standard)</option>
+        <option value="sea">Sjø</option>
+        <option value="dry">Tørr mark eller fjell</option>
       </select>
     </label>
     <button type="button" class="tclear" id="stReset" hidden>Tilbake til standard</button>

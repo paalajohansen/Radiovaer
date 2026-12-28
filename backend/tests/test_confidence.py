@@ -82,10 +82,11 @@ def test_history_table_is_used_when_present():
         for k in range(2):
             for r in range(4):
                 sure[i][k][r] = [0.9 if m == r else 0.1 / 3 for m in range(4)]
-    cal = {"conf": {"leads": list(leads), "p": {"eu": {"20m": sure}}}}
+    # 80 m: under Es-båndene, så bare historikken teller.
+    cal = {"conf": {"leads": list(leads), "p": {"eu": {"80m": sure}}}}
     fc = model.apply_confidence(hours(), cal)
-    assert all(h["paths"]["eu"]["bands"]["20m"]["p"] == 90 for h in fc)
-    assert fc[0]["paths"]["eu"]["bands"]["40m"]["p"] != 90  # andre bånd bruker startverdien
+    assert all(h["paths"]["eu"]["bands"]["80m"]["p"] == 90 for h in fc)
+    assert fc[0]["paths"]["eu"]["bands"]["60m"]["p"] != 90  # andre bånd bruker startverdien
 
 
 def test_spots_now_pull_confidence_towards_what_they_show():

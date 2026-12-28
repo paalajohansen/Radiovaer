@@ -144,16 +144,21 @@ def rate(f: float, muf: float, luf: float) -> int:
 # ---------- Sporadisk E ----------
 #
 # Sporadisk E (Es) er tynne, tette skyer i E-laget (95–125 km) som kommer og går på
-# minutter til et par timer, mest om sommeren på dagtid. De kan reflektere 17–6 m på
-# 500–2300 km i ett hopp også når F2-laget ikke rekker opp. Modellen regner en
-# sannsynlighet for Es-åpning per bånd (`es_prob`): en klimatologi (`es_climate`)
-# for årstid, tid på døgnet, breddegrad og frekvens, som flyttes av det som er målt
+# minutter til et par timer, mest om sommeren på dagtid. De kan reflektere 40–6 m i ett
+# hopp på opptil 2300 km også når F2-laget ikke rekker opp. Hvilken frekvens en sky bærer,
+# avhenger av avstanden: MUF(Es) = foEs × skråfaktoren (`es_obliquity`), som er 1,0 rett
+# opp, 2,5 på 500 km og 4,8 på 1300 km. 10 m på 1300 km krever foEs 5,9 MHz (vanlig om
+# sommeren), 40 m rett opp 7,1 MHz (av og til), 20 m rett opp 14 MHz (svært sjelden).
+# Modellen regner en sannsynlighet for Es-åpning per bånd (`es_prob`): en klimatologi
+# (`es_climate`) for foEs etter årstid, tid på døgnet og breddegrad, som flyttes av det som er målt
 # nå: ferske spotter på 500–2300 km med midtpunkt nær refleksjonspunktene (`es.py`,
 # fra WSPR, PSKReporter, RBN og DX-cluster) og foEs målt av ionosonder i nærheten.
 # Målingene klinger av mot klimatologien med ES_TAU_H, siden en Es-sky sjelden lever
 # mer enn en time eller to. Sannsynligheten gir ratingen (ES_RATING_P) og står som
 # "es_p" (prosent) på båndene, og den er "p_open" i `apply_confidence`.
-ES_MIN_MHZ = 18.0  # 17 m og opp
+ES_MIN_MHZ = 7.0  # 40 m og opp (lavere bånd går nesten alltid via F2 når de går)
+# Bare spot-celler på 17 m og opp regnes som Es (lavere går for ofte via F2 på samme avstand).
+ES_CELL_MIN_MHZ = 18.0
 ES_HEIGHT_KM = 105.0
 EARTH_KM = 6371.0
 # Hvor ofte Es forekommer per måned (nordlige halvkule, juni = 1); sørlige er forskjøvet et halvt år.
@@ -167,11 +172,17 @@ ES_PEAK_P = 0.6
 ES_REF_MHZ = 28.0
 ES_FREQ_EXP = 1.2
 ES_EU_KM = 2 * 650.0  # Europa-hoppet (CONTROL_POINTS["eu"] er midtpunktene)
+# Over denne foEs faller sannsynligheten mye raskere (eksponentielt med ES_TAIL_SCALE MHz):
+# foEs over 10–11 MHz er sjelden, over 14 MHz svært sjelden (ITU-R P.534, nordeuropeiske ionosonder).
+# Ved ES_EU_KM tilsvarer grensen 6 m, så Europa-avstanden er som før.
+ES_TAIL_FOES = 10.5
+ES_TAIL_SCALE = 1.5
 ES_RADIUS_KM = 500.0  # en spot-celle teller når midtpunktet er så nær et refleksjonspunkt
 ES_TAU_H = 1.5
 ES_SEEN_P = (0.6, 0.9)  # én stasjon, ES_SEEN_FULL eller flere
 ES_SEEN_FULL = 4
 ES_UPBAND = 0.3  # spotter på et lavere Es-bånd sier litt om høyere bånd
+ES_UPBAND_MAX = 2.0  # men ikke om bånd mer enn dobbelt så høyt (10 m sier noe om 6 m, ikke 17 m om 6 m)
 ES_SONDE_KM = 400.0  # en ionosonde ser Es-skyen rett over seg
 ES_SONDE_P = 0.85  # foEs × skråfaktor når opp til båndet
 ES_SONDE_NEAR = (0.8, 0.4)  # når opp til 80 % av båndet: skyen er flekkete, så kanskje
@@ -179,8 +190,10 @@ ES_SONDE_MISS = 0.7  # foEs målt, men for lavt: så mye lavere enn klimatologie
 ES_RATING_P = (0.25, 0.6)  # svakt fra 25 %, godt fra 60 %
 
 
-def es_climate(lat: float, lon: float, t: datetime, f: float) -> float:
-    """Sannsynligheten for Es-åpning på frekvensen f uten målinger (klimatologi), 0–1."""
+def es_climate(lat: float, lon: float, t: datetime, f: float, km: float = ES_EU_KM) -> float:
+    """Sannsynligheten for Es-åpning på frekvensen f over `km` uten målinger (klimatologi), 0–1:
+    sjansen for at foEs når f / skråfaktoren. Ved ES_EU_KM er det sjansen tabellene er satt for;
+    kortere avstand krever høyere foEs, lengre lavere (`es_obliquity`)."""
     if f < ES_MIN_MHZ:
         return 0.0
     m = t.month - 1 if lat >= 0 else (t.month + 5) % 12
@@ -189,7 +202,10 @@ def es_climate(lat: float, lon: float, t: datetime, f: float) -> float:
     d = ES_NIGHT + (1 - ES_NIGHT) * day
     a = abs(lat)
     lat_f = 0.6 if a < 25 else 1.0 if a <= 60 else max(0.2, 1 - (a - 60) / 15)
-    pmax = min(ES_PEAK_P, ES_PEAK_P * (ES_REF_MHZ / f) ** ES_FREQ_EXP)
+    fo = f / es_obliquity(km)
+    fo_ref = ES_REF_MHZ / es_obliquity(ES_EU_KM)
+    pmax = min(ES_PEAK_P, ES_PEAK_P * (fo_ref / fo) ** ES_FREQ_EXP)
+    pmax *= math.exp(-max(0.0, fo - ES_TAIL_FOES) / ES_TAIL_SCALE)
     return pmax * ES_SEASON[m] * d * lat_f
 
 
@@ -218,19 +234,21 @@ def es_prob(pts: list[tuple[float, float]], t: datetime, f: float, km: float, cl
     if f < ES_MIN_MHZ:
         return 0.0
     best, miss = clim, 0.0
+    sec = es_obliquity(km)
+    # Cellene er Es sett på rundt Europa-avstanden; samme sky gir lavere MUF på kortere avstand.
+    f_eu = f * es_obliquity(ES_EU_KM) / sec
     for c in cells or ():
-        if c["mhz"] < ES_MIN_MHZ - 0.5:
+        if c["mhz"] < ES_CELL_MIN_MHZ - 0.5:
             continue
         w = math.exp(-_hours_since(t, c["time"]) / ES_TAU_H)
         if w < 0.05:
             continue
         s = ES_SEEN_P[0] + (ES_SEEN_P[1] - ES_SEEN_P[0]) * min(1.0, (c["n"] - 1) / (ES_SEEN_FULL - 1))
-        if c["mhz"] < f - 0.5:
-            s *= ES_UPBAND
+        if c["mhz"] < f_eu - 0.5:
+            s *= ES_UPBAND if f_eu <= ES_UPBAND_MAX * c["mhz"] else 0.0
         p = clim + max(0.0, s - clim) * w
         if p > best and any(distance_km(a, b, c["lat"], c["lon"]) <= ES_RADIUS_KM for a, b in pts):
             best = p
-    sec = es_obliquity(km)
     for s in sondes or ():
         if s.get("foes") is None:
             continue
@@ -252,14 +270,17 @@ def es_rating(p: float) -> int:
 
 def apply_es(pd: dict, pts: list[tuple[float, float]], t: datetime, km: float, clim_at: tuple[float, float],
              ev: dict, scale: float = 1.0) -> dict:
-    """Åpner 17–6 m via sporadisk E der sannsynligheten (`es_prob`) er høy nok, og
+    """Åpner 40–6 m via sporadisk E der sannsynligheten (`es_prob`) er høy nok, og
     legger "es_p" (prosent) på disse båndene. "es" er sann når båndet bare går via Es.
-    `scale` (0–1) demper sannsynligheten nær ytterkantene av Es-avstanden (`target_es_fade`)."""
+    `scale` (0–1) demper sannsynligheten nær ytterkanten av Es-avstanden (`target_es_fade`).
+    Under LUF tar D-laget signalet også via Es (strålen går gjennom det to ganger), så der er sjansen 0."""
     for b in BANDS:
         if b.mhz < ES_MIN_MHZ:
             continue
-        clim = es_climate(clim_at[0], clim_at[1], t, b.mhz)
+        clim = es_climate(clim_at[0], clim_at[1], t, b.mhz, km)
         p = scale * es_prob(pts, t, b.mhz, km, clim, ev.get("es"), ev.get("es_sondes"))
+        if b.mhz < pd["luf"]:
+            p = 0.0
         old = pd["bands"][b.name]
         r = es_rating(p)
         if r > old["rating"]:
@@ -869,6 +890,105 @@ def station_at(station: dict | None, lat: float, lon: float, t: datetime) -> dic
     nd = noise_delta(station["noise"], lat, lon, t)
     return {**station, "noise_db": nd,
             "bands_db": {b: round(min(station["tx"], station["rx"] + x), 1) for b, x in nd.items()}}
+
+
+# ---------- Bakkebølge (kort hold) ----------
+
+# Bakkebølgen følger bakken med vertikal polarisasjon og er uavhengig av ionosfæren: den
+# går like godt dag og natt, men dempes raskt med frekvensen og avstanden og er mye sterkere
+# over sjø enn over land. Feltstyrken regnes som i ITU-R P.368 for en kort vertikal antenne
+# med 1 kW (300 mV/m på 1 km, GW_E0_DBUV): Nortons dempningsfaktor for flat jord
+# (`groundwave_field`, tilnærmingen i Terman/Norton 1937) til jordkrumningen begynner å telle
+# (Bremmer: 80/f^(1/3) km), og deretter dempningen til første diffraksjonsmodus rundt kula
+# (4/3 jordradius). Fra feltstyrken regnes SNR i dB-Hz som i VOACAP-tabellene: 100 W, støyen
+# der du bor (P.372, `noise_fa`) og stasjonsjusteringen. Vanlige amatørantenner er horisontale
+# og kobler dårlig til bakkebølgen; det koster GW_HPOL_DB i hver ende (anslag, ingen kalibrering ennå).
+# Fjell og skog langs veien er ikke med: i kupert terreng er det ofte mindre.
+GW_GROUNDS = {  # ledningsevne σ (S/m) og relativ permittivitet ε (ITU-R P.527)
+    "sea": (5.0, 70.0),      # sjø
+    "land": (0.003, 22.0),   # middels tørr mark (standard)
+    "dry": (0.001, 15.0),    # tørr mark, fjell
+}
+GW_GROUND_DEFAULT = "land"
+GW_MAX_KM = 500.0  # lenger enn dette når bakkebølgen ikke på HF med amatøreffekter
+GW_E0_DBUV = 109.5  # dBµV/m på 1 km for 1 kW i en kort vertikal (cymomotorisk kraft 300 V)
+GW_REF_DB = -10.0  # 100 W mot 1 kW
+GW_HPOL_DB = 15.0  # horisontal antenne mot vertikal, per ende (anslag)
+# Antenner (antenna= i API-et) som ikke er horisontale: tapet mot bakkebølgen per ende i dB.
+GW_POL_DB = {"vertical": 0.0, "short_vertical": 0.0, "mobile": 0.0, "endfed": 7.5}
+GW_EARTH_KM = 4 / 3 * EARTH_KM  # effektiv jordradius
+GW_SIGMA_DB = 8.0  # usikkerheten i SNR (terreng, antenner, bakken), som REL_SNR_SIGMA_DB
+
+
+def _norm_cdf(x: float) -> float:
+    """Φ(x) med Abramowitz og Stegun 7.1.26 (samme tall i model.js og model.php)."""
+    z = abs(x) / math.sqrt(2)
+    t = 1 / (1 + 0.3275911 * z)
+    erf = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * math.exp(-z * z)
+    return 0.5 * (1 + erf) if x >= 0 else 0.5 * (1 - erf)
+
+
+def groundwave_field(f: float, km: float, ground: str = GW_GROUND_DEFAULT) -> float:
+    """Feltstyrken (dBµV/m) fra bakkebølgen på `km` km ved f MHz for 1 kW i en kort vertikal."""
+    sigma, eps = GW_GROUNDS.get(ground, GW_GROUNDS[GW_GROUND_DEFAULT])
+    km = max(km, 0.1)
+    lam = 299.792458 / f  # m
+    x = 1.8e4 * sigma / f
+    b1 = math.atan((eps - 1) / x)
+    b2 = math.atan(eps / x)
+    p = math.pi * km * 1000 / (lam * x) * math.cos(b2) ** 2 / math.cos(b1)  # numerisk avstand
+    b = 2 * b2 - b1
+    a = (2 + 0.3 * p) / (2 + p + 0.6 * p * p) - math.sqrt(p / 2) * math.exp(-5 * p / 8) * math.sin(b)
+    a = max(a, 1e-6)
+    # Jordkrumningen: første modus dempes med Im(t1)·(k/2a²)^(1/3) neper per meter. Im(t1) går fra
+    # 0,88 (sjø, nær perfekt leder) mot 2,02 (land) med den normaliserte impedansen |q|.
+    k = 2 * math.pi / lam
+    re = GW_EARTH_KM * 1000
+    q = (k * re / 2) ** (1 / 3) / math.sqrt(math.hypot(eps, x))
+    im_t = 0.88 + (2.02 - 0.88) * q * q / (1 + q * q)
+    alpha = 8.686 * im_t * (k / (2 * re * re)) ** (1 / 3) * 1000  # dB per km
+    flat = 80 / f ** (1 / 3)
+    return GW_E0_DBUV - 20 * math.log10(km) + 20 * math.log10(a) - alpha * max(0.0, km - flat)
+
+
+def groundwave_pol_db(station: dict | None) -> float:
+    """Tapet mot bakkebølgen for antennene i begge ender (dB): GW_HPOL_DB for horisontale."""
+    own = (station or {}).get("antenna")
+    remote = ((station or {}).get("remote") or {}).get("antenna")
+    return sum(GW_POL_DB.get(a, GW_HPOL_DB) if a else GW_HPOL_DB for a in (own, remote))
+
+
+def groundwave_snr(f: float, km: float, ground: str, lat: float, lon: float, t: datetime) -> float:
+    """SNR (dB-Hz) via bakkebølgen for standardstasjonen (100 W, horisontale antenner i begge
+    ender, støy som i boligstrøk), som VOACAP-tabellene; stasjonsjusteringen legges til etterpå."""
+    e = groundwave_field(f, km, ground) + GW_REF_DB - 2 * GW_HPOL_DB
+    pr = e - 20 * math.log10(f) - 107.2  # dBW i en isotrop antenne
+    return pr - (noise_fa(NOISE_REF, lat, lon, t, f) - 204.0)
+
+
+def apply_groundwave(pd: dict, km: float, ground: str | None, lat: float, lon: float, t: datetime,
+                     station: dict | None) -> dict:
+    """Bakkebølgen på en strekning på `km` km (bare opp til GW_MAX_KM): legger "groundwave"
+    {"ground", "snr": {bånd: dB-Hz for din stasjon}} på stien og "gw_p" (prosent sjanse for at
+    bakkebølgen når kravet for modusen, svakt) på båndene. Er bakkebølgen bedre enn ratingen
+    via ionosfæren, hever den ratingen, og båndet får "gw": true. Dempning i D-laget, MUF og
+    sporadisk E har ingenting å si for den, så den legges på til slutt."""
+    if km > GW_MAX_KM:
+        return pd
+    g = ground if ground in GW_GROUNDS else GW_GROUND_DEFAULT
+    levels = station["levels"] if station else SNR_LEVELS
+    pol = 2 * GW_HPOL_DB - groundwave_pol_db(station)
+    snrs = {}
+    for b in BANDS:
+        s = groundwave_snr(b.mhz, km, g, lat, lon, t) + pol + station_band_db(station, b.name)
+        snrs[b.name] = round(s, 1)
+        c = {**pd["bands"][b.name], "gw_p": _pct(_norm_cdf((s - levels[0]) / GW_SIGMA_DB))}
+        r = snr_rate(s, levels)
+        if r > c["rating"]:
+            c.update(rating=r, es=False, gw=True)
+        pd["bands"][b.name] = c
+    pd["groundwave"] = {"ground": g, "snr": snrs}
+    return pd
 
 
 def voacap_at(lat: float, lon: float, rows: list[dict]) -> dict:
@@ -1675,8 +1795,10 @@ TARGET_ES_KM = (500.0, 2500.0)
 # sonen (`target_blend`, `blend_target`). Ellers hopper sjansen ved 400 og 2500 km: på 399 km
 # var det kort hold (nær-avstandens rating), på 420 km Europa (VOACAP, Es og spotpar).
 TARGET_BLEND_KM = (("nvis", "eu", 300.0, 500.0), ("eu", "dx", 2000.0, 3000.0))
-# Es-sjansen tones inn og ut rundt TARGET_ES_KM i stedet for å slå brått på og av:
-# 0 under 400 km, full fra 600 til 2300 km, 0 over 2700 km.
+# Es-sjansen tones ut mot lengste ett-hopps Es i stedet for å slå brått av: full til 2300 km,
+# 0 over 2700 km. Den nedre sonen (400–600 km) brukes bare av kravet til spotpar
+# (`target_spot_open_min`); Es-sjansen på kortere avstand følger av foEs og skråfaktoren
+# (`es_climate`), så den trenger ingen nedre grense.
 TARGET_ES_FADE_KM = ((400.0, 600.0), (2300.0, 2700.0))
 # Myk overgang der antall hopp skifter (hver TARGET_HOP_KM): innenfor ± så mange km regnes målet
 # med begge antallene hopp og blandes, som mellom klassene. Ellers hopper LUF, dempningen og
@@ -1732,9 +1854,10 @@ def target_blend_main(blend: list[dict], path: dict) -> int:
 
 
 def target_es_fade(km: float) -> float:
-    """Hvor mye av Es-sjansen som gjelder på en strekning (0–1), se TARGET_ES_FADE_KM."""
-    (a0, a1), (b0, b1) = TARGET_ES_FADE_KM
-    return _clamp((km - a0) / (a1 - a0), 0, 1) * _clamp((b1 - km) / (b1 - b0), 0, 1)
+    """Hvor mye av Es-sjansen som gjelder på en strekning (0–1): 1 opp til 2300 km, så ned til 0
+    ved 2700 km (TARGET_ES_FADE_KM)."""
+    b0, b1 = TARGET_ES_FADE_KM[1]
+    return _clamp((b1 - km) / (b1 - b0), 0, 1)
 
 
 def target_as_class(path: dict, cls: str, hops: int | None = None) -> dict:
@@ -1756,7 +1879,7 @@ def target_as_class(path: dict, cls: str, hops: int | None = None) -> dict:
     return out
 
 
-TARGET_BLEND_BAND_KEYS = ("rating", "p", "p_open", "rel", "es_p")
+TARGET_BLEND_BAND_KEYS = ("rating", "p", "p_open", "rel", "es_p", "gw_p")
 
 
 def _blend_consistent(c: dict) -> None:
@@ -1773,9 +1896,9 @@ def blend_target(variants: list, main: int = 0) -> list:
 
     `variants` er [(hours, w), ...] i samme rekkefølge som `target_blend`; resten av
     svaret tas fra variant nummer `main` (den med `target_class` for avstanden). MUF,
-    LUF, SNR og tallene på båndene (rating, p, p_open, rel, es_p) veies lineært, og
-    heltallene avrundes. Es-sjansen er 0 der en variant ikke har den, og "es" er sann
-    når varianter med minst halve vekten har Es og båndet er åpent.
+    LUF, SNR og tallene på båndene (rating, p, p_open, rel, es_p, gw_p) veies lineært, og
+    heltallene avrundes. Es- og bakkebølgesjansen er 0 der en variant ikke har den, og "es"
+    ("gw") er sann når varianter med minst halve vekten har Es (bakkebølge) og båndet er åpent.
     """
     hours = variants[main][0]
     if len(variants) == 1:
@@ -1801,11 +1924,16 @@ def blend_target(variants: list, main: int = 0) -> list:
             c = dict(pd["bands"][b.name])
             for k in TARGET_BLEND_BAND_KEYS:
                 vals = [x["bands"][b.name].get(k) for x, _ in pds]
-                if all(v is None for v in vals) or (k != "es_p" and None in vals):
+                if all(v is None for v in vals) or (k not in ("es_p", "gw_p") and None in vals):
                     continue
                 c[k] = math.floor(sum(w * (v or 0) for (_, w), v in zip(pds, vals)) + 0.5)
             es_w = sum(w for x, w in pds if x["bands"][b.name].get("es"))
             c["es"] = es_w >= 0.5 and c["rating"] > 0
+            gw_w = sum(w for x, w in pds if x["bands"][b.name].get("gw"))
+            if gw_w >= 0.5 and c["rating"] > 0:
+                c["gw"] = True
+            else:
+                c.pop("gw", None)
             _blend_consistent(c)
             bands[b.name] = c
         pd["bands"] = bands
@@ -1952,26 +2080,35 @@ def add_target(
     som for avstandsklassene, med foF2-forholdet i punktet som styrer MUF.
     Ekstra D-lagsdempning (nordlys med OVATION eller Kp, PCA, utbrudd) regnes der
     strålen krysser D-laget, som `absorption_k`; `absorb` har da `k` som ett tall. Er målet
-    nærmere enn 400 km, er prognosen den samme som for nær-avstanden.
+    nærmere enn 400 km, er prognosen den samme som for nær-avstanden, med sporadisk E for
+    akkurat den avstanden. Opp til GW_MAX_KM legges bakkebølgen på (`apply_groundwave`), over
+    bakken i `path["ground"]` (GW_GROUNDS, standard middels tørr mark).
     `station` er din stasjon fra `station_profile`, som i `forecast`.
     """
     if not hours:
         return hours
+    ev = events or {}
+    ground = path.get("ground")
     if path["class"] == "nvis":
-        # Samme rating som nær-avstanden, men MUF for akkurat denne strekningen (short_hop).
-        gm = geomag_lat(*path["points"][0])
+        # Samme rating som nær-avstanden, men MUF for akkurat denne strekningen (short_hop),
+        # sporadisk E for akkurat denne avstanden og bakkebølgen.
+        mid = tuple(path["points"][0])
+        gm = geomag_lat(*mid)
         for h in hours:
+            t = datetime.fromisoformat(h["time"].replace("Z", "+00:00"))
             nv = h["paths"]["nvis"]
-            h["paths"]["target"] = {**short_hop(nv, path["km"], gm), "luf": nv["luf"],
-                                    "bands": {b: dict(v) for b, v in nv["bands"].items()}}
+            pd = {**short_hop(nv, path["km"], gm), "luf": nv["luf"],
+                  "bands": {b: dict(v) for b, v in nv["bands"].items()}}
             if nv.get("absorb"):
-                h["paths"]["target"]["absorb"] = {"k": nv["absorb"]["k"][0], "cause": list(nv["absorb"]["cause"])}
+                pd["absorb"] = {"k": nv["absorb"]["k"][0], "cause": list(nv["absorb"]["cause"])}
+            pd = apply_es(pd, [mid], t, path["km"], mid, ev)
+            pd = apply_groundwave(pd, path["km"], ground, lat, lon, t, station_at(station, lat, lon, t))
+            h["paths"]["target"] = pd
         return hours
     p = next(x for x in PATHS if x.id == path["class"])
     t0 = datetime.fromisoformat(hours[0]["time"].replace("Z", "+00:00"))
     pts = [tuple(x) for x in path["points"]]
     hop_pts = [tuple(x) for x in path["hop_points"]]
-    ev = events or {}
     dpts = [target_absorption_points(lat, lon, path)]
     passes = TARGET_PASSES_PER_HOP * path["hops"]
     ov = ovation_usable(ev.get("ovation"), t0)
@@ -2016,6 +2153,7 @@ def add_target(
         if k >= ABSORB_REPORT_K:
             peak = max(parts.values())
             pd["absorb"] = {"k": round(k), "cause": [c for c in ABSORB_CAUSES if parts[c] >= 0.3 * peak]}
+        pd = apply_groundwave(pd, path["km"], ground, lat, lon, t, st)
         h["paths"]["target"] = pd
     return hours
 
@@ -2272,7 +2410,7 @@ def apply_confidence(hours: list[dict], calibration: dict | None = None, obs: di
     Fordelingen kommer fra historikken i `calibration["conf"]` (eller startverdiene).
     `obs` er spottene rundt stedet nå (`wspr_nowcast`, og for målet `target_spots` under
     nøkkelen "target") fra `obs_time`: der de sier noe om et bånd, trekkes fordelingen
-    mot det de viser, mest de første timene. For 17–6 m er sjansen for sporadisk E
+    mot det de viser, mest de første timene. For 40–6 m er sjansen for sporadisk E
     ("es_p") med: bånd som bare går via Es, går med den sannsynligheten. `target_class` er avstandsklassen for målet (fra
     `target_path`), som bestemmer hvilken historikk paths["target"] bruker.
     Kjøres til slutt, etter `apply_wspr`.
@@ -2292,7 +2430,10 @@ def apply_confidence(hours: list[dict], calibration: dict | None = None, obs: di
                 c = pd["bands"][b.name]
                 r = c["rating"]
                 pes = c["es_p"] / 100 if c.get("es_p") is not None else None
-                if c["es"] and r > 0 and pes is not None:
+                if c.get("gw") and c.get("gw_p") is not None:
+                    # Hevet av bakkebølgen: den går med sannsynligheten for at SNR når kravet.
+                    pes = c["gw_p"] / 100
+                if (c["es"] or c.get("gw")) and r > 0 and pes is not None:
                     d = [1 - pes] + [0.0] * 3
                     d[r] = pes * CONF_ES_HIT
                     rest = [k for k in (r - 1, r + 1) if 1 <= k <= 3]
@@ -2300,10 +2441,11 @@ def apply_confidence(hours: list[dict], calibration: dict | None = None, obs: di
                         d[k] = pes * (1 - CONF_ES_HIT) / len(rest)
                 else:
                     d = confidence_dist(calibration, cls, b.name, ahead, h["kp"], r)
-                    if r == 0 and pes:
-                        # Stengt for F2, men Es kan åpne det.
-                        d[1] += d[0] * pes
-                        d[0] *= 1 - pes
+                    if r == 0 and (pes or c.get("gw_p")):
+                        # Stengt for F2, men Es eller bakkebølgen kan åpne det.
+                        alt = 1 - (1 - (pes or 0.0)) * (1 - (c.get("gw_p") or 0) / 100)
+                        d[1] += d[0] * alt
+                        d[0] *= 1 - alt
                 o = (po or {}).get(b.name)
                 if o and obs_time is not None and (o["obs"] is not None or o.get("open")):
                     age = max(0.0, (t - obs_time).total_seconds() / 3600)

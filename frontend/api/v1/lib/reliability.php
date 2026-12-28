@@ -16,6 +16,10 @@
  *     spottene viser nå. Også den ganges med MUF-leddet, så frekvenser godt over MUF får nær 0 %,
  *     unntatt når spotter eller rapporter nå har hevet ratingen.
  *
+ *  3. Bakkebølgen (mål under 500 km, apply_groundwave i model.php): P_gw = Φ((SNR_gw − krav)/GW_SIGMA_DB), og
+ *     sporadisk E (es_p) på bånd som ikke bare går via Es: sjansen for QSO er
+ *     1 − (1 − P_ionosfære)(1 − P_gw)(1 − P_Es), siden én av veiene holder.
+ *
  * MUF-leddet jevnes ut over ± en halvtime (rel_muf_smooth), siden tidspunktet båndet lukker ved
  * solnedgang er usikkert. Sporadisk E bruker bare p_open. Bånd uten SNR fra VOACAP (160 m, 6 m,
  * eller uten tabellene) har som fysisk anslag MUF-leddet ganger LUF-leddet Φ(ln(f/LUF)/σ_LUF),
@@ -71,14 +75,7 @@ function rel_recal(?array $cal, string $cls, float $ahead, int $x, ?string $band
     return min($x, $y);
 }
 
-function norm_cdf(float $x): float
-{
-    // Abramowitz og Stegun 7.1.26, feil under 1,5e-7.
-    $z = abs($x) / M_SQRT2;
-    $t = 1 / (1 + 0.3275911 * $z);
-    $erf = 1 - ((((1.061405429 * $t - 1.453152027) * $t + 1.421413741) * $t - 0.284496736) * $t + 0.254829592) * $t * exp(-$z * $z);
-    return $x >= 0 ? 0.5 * (1 + $erf) : 0.5 * (1 - $erf);
-}
+// norm_cdf() er i model.php (bakkebølgen bruker den også).
 
 /** Sjansen for at frekvensen $mhz er under dagens MUF når prognosens (median) MUF er $muf. Med $nvisBand
  * (kort hold) er grensen MUF + ekstra for båndet med σ i MHz (nvis_extra i model.php), lært av WSPR og
@@ -216,6 +213,7 @@ function rel_num(float $x, int $dec = 1): string
  *   es      båndet går bare via sporadisk E, så sjansen er Es-sjansen
  *   report  QSO-rapporter fra ringqso.no siste halvtime har hevet eller senket ratingen
  *   spots   spotter (WSPR, PSKReporter, RBN, DX-cluster) mellom dere nå har hevet eller senket den
+ *   groundwave  bakkebølgen bærer (under 500 km) der ionosfæren ikke gjør det (rel_groundwave)
  *   muf     frekvensen er trolig over MUF (under 50 % sjanse for at den er under)
  *   snr     signalet er trolig for svakt for modusen (under 50 % sjanse for å nå kravet)
  *   history MUF holder, uten SNR fra VOACAP: hvor ofte båndet har gått ved samme prognose
@@ -282,6 +280,30 @@ function rel_basis(array $c, array $parts, ?float $snr, int $r0, float $mf, arra
         'adjust' => $adjust ?: new \stdClass()];
 }
 
+/** Navnene på bakken i forklaringen (GW_GROUNDS i model.php). */
+const REL_GROUND_NAMES = ['sea' => 'sjø', 'land' => 'land', 'dry' => 'tørr mark'];
+
+/**
+ * Bakkebølgen i forklaringen av sjansen for QSO: "groundwave" (prosent sjanse for at bakkebølgen alene når
+ * kravet), "groundwave_snr" (dB-Hz for din stasjon) og "sky" (sjansen via ionosfæren alene). Bærer
+ * bakkebølgen når ionosfæren ikke gjør det (minst 50 % mot under 50 %), er "main" "groundwave".
+ */
+function rel_groundwave(array $basis, float $snr, float $pgw, int $relSky, array $levels, string $ground): array
+{
+    $basis['groundwave'] = rel_pct($pgw);
+    $basis['groundwave_snr'] = round($snr, 1);
+    $basis['sky'] = $relSky;
+    if ($pgw >= 0.5 && $relSky < 50 && !in_array($basis['main'], ['report', 'spots'], true)) {
+        $basis['main'] = 'groundwave';
+        $basis['text'] = 'Bakkebølgen bærer på denne avstanden over ' . (REL_GROUND_NAMES[$ground] ?? $ground) . ': ventet SNR '
+            . rel_num($snr, 0) . ' dB-Hz mot krav ' . rel_num((float)$levels[0], 0) . ' for modusen (' . rel_pct($pgw)
+            . ' % sjanse), uavhengig av ionosfæren. Via ionosfæren alene ' . $relSky . ' %.';
+    } elseif ($pgw >= 0.05 && $relSky < 95) {
+        $basis['text'] .= ' Bakkebølgen gir i tillegg ' . rel_pct($pgw) . ' % sjanse (SNR ' . rel_num($snr, 0) . ' dB-Hz).';
+    }
+    return $basis;
+}
+
 /**
  * Legger "rel" (0–100 %) og "rel_basis" (hva prosenten bygger på, se rel_basis) på hvert bånd i paths.target, og "snr" (median SNR i dB-Hz for din
  * stasjon, per bånd med VOACAP-tall) og "snr_required" på stien. Fjerner sporingsdataene fra
@@ -327,10 +349,35 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
                 if ($sso !== null && $snr !== null) $c['spot_snr'] = (float)$sso + (float)($tr['db'][$name] ?? $db);
                 $mfEff = $mf + (1 - $mf) * $q;
             }
-            $parts = rel_parts($c, $snr, $r0, $mfEff, $levels, $lufF);
+            // Bakkebølgen (apply_groundwave i model.php) er en egen vei, uavhengig av ionosfæren: sjansen via
+            // ionosfæren regnes med ratingen før bakkebølgen hevet den, og så er QSO mulig om én av dem bærer.
+            $gwSnr = $pd['groundwave']['snr'][$name] ?? null;
+            $lift = (int)($tr['gw'][$name] ?? 0);
+            $cs = $c;
+            if ($lift > 0) {
+                $cs['rating'] = max(0, $r - $lift);
+                unset($cs['gw']);
+                $cs['p_open'] = $c['p_open_r'][$cs['rating']] ?? ($cs['rating'] > 0 ? 60 : 10);
+            }
+            $parts = rel_parts($cs, $snr, $r0, $mfEff, $levels, $lufF);
             $rel = (int)round(100 * rel_mix($parts, $w));
-            $c['rel'] = $cls === null ? $rel : rel_recal($cal, $cls, $ahead, $rel, $name);
-            $c['rel_basis'] = rel_basis($c, $parts, $snr, $r0, $mf, $levels, $w, (float)$pd['muf'], (float)$b['mhz'], $lufF, isset($pd['luf']) ? (float)$pd['luf'] : null);
+            $relSky = $cls === null ? $rel : rel_recal($cal, $cls, $ahead, $rel, $name);
+            $pgw = $gwSnr === null ? 0.0 : norm_cdf(((float)$gwSnr - $levels[0]) / GW_SIGMA_DB);
+            // Sporadisk E er også en egen vei når båndet går via F2 eller ikke er hevet av Es (for den modusen):
+            // ellers kunne FT8, som når opp via F2 og derfor ikke får Es-løftet, få lavere sjanse enn CW, som får det.
+            $pes = (empty($cs['es']) && !empty($c['es_p'])) ? (float)$c['es_p'] / 100 : 0.0;
+            $withGw = fn(int $x): int => ($gwSnr === null && $pes <= 0) ? $x
+                : (int)round(100 * clamp(1 - (1 - $x / 100) * (1 - $pgw) * (1 - $pes), REL_MIN, REL_MAX));
+            $c['rel'] = $withGw($relSky);
+            $rel = $withGw($rel);
+            $c['rel_basis'] = rel_basis($cs, $parts, $snr, $r0, $mf, $levels, $w, (float)$pd['muf'], (float)$b['mhz'], $lufF, isset($pd['luf']) ? (float)$pd['luf'] : null);
+            if ($gwSnr !== null) $c['rel_basis'] = rel_groundwave($c['rel_basis'], (float)$gwSnr, $pgw, $relSky, $levels, $pd['groundwave']['ground'] ?? GW_GROUND_DEFAULT);
+            if ($pes > 0) {
+                // Sjansen via F2 alene står i "sky" (rimelighetssjekken bruker den over MUF), Es-sjansen i "es".
+                $c['rel_basis']['sky'] = $relSky;
+                $c['rel_basis']['es'] = (int)$c['es_p'];
+                if ($pes >= 0.1 && $relSky < 95) $c['rel_basis']['text'] .= ' Sporadisk E gir i tillegg ' . (int)$c['es_p'] . ' % sjanse.';
+            }
             // Før etterjusteringen, så det synes hvor mye den flyttet prosenten (rimelighetssjekken bruker det).
             $c['rel_basis']['rel_model'] = $rel;
             if (isset($c['spot_q']) && $c['spot_q'] > 0.005) $c['rel_basis']['spot_q'] = round($c['spot_q'], 2);

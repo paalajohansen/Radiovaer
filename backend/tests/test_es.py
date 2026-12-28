@@ -66,7 +66,7 @@ def test_climate_follows_season_time_of_day_and_frequency():
     assert model.es_climate(59.9, 10.7, datetime(2026, 10, 12, 10, tzinfo=timezone.utc), 28.5) < 0.05
     # Sørlige halvkule har sommer i desember.
     assert model.es_climate(-33.9, 151.2, datetime(2026, 12, 20, 1, tzinfo=timezone.utc), 28.5) > 0.4
-    assert model.es_climate(59.9, 10.7, june_noon, 14.1) == 0 and model.es_climate(59.9, 10.7, june_noon, 18.1) > 0.4
+    assert model.es_climate(59.9, 10.7, june_noon, 5.36) == 0 and model.es_climate(59.9, 10.7, june_noon, 18.1) > 0.4
 
 
 def test_obliquity_grows_with_distance():
@@ -148,7 +148,7 @@ def test_forecast_uses_observed_es_only_for_eu():
     eu0 = with_es[0]["paths"]["eu"]["bands"]
     assert eu0["10m"]["rating"] >= 2 and eu0["12m"]["rating"] >= 2 and eu0["10m"]["es_p"] > 60
     assert base[0]["paths"]["eu"]["bands"]["10m"]["es_p"] < 5
-    assert "es_p" not in eu0["20m"] and "es_p" not in with_es[0]["paths"]["dx"]["bands"]["10m"]
+    assert "es_p" not in eu0["60m"] and "es_p" not in with_es[0]["paths"]["dx"]["bands"]["10m"]
     assert with_es[0]["paths"]["dx"] == base[0]["paths"]["dx"]
     assert with_es[0]["paths"]["nvis"] == base[0]["paths"]["nvis"]
     assert with_es[5]["paths"]["eu"] == base[5]["paths"]["eu"]
