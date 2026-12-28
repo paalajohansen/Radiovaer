@@ -2027,6 +2027,22 @@ def add_target(
 # minst og høyst så mange km: et par 900 km fra New York sier fortsatt mye om
 # stien Oslo–New York, et par 900 km fra Roma sier lite om Oslo–Roma.
 TARGET_SPOT_FAR = (0.15, 500.0, 1500.0)  # andel, minst km, høyst km
+# Lengden på spotparet mot avstanden til målet: like vekt fra 0,6 til 1,15 ganger, så avtagende. MUF øker
+# med avstanden, så et par på 1000 km på 20 m sier lite om 550 km (rimelighetssjekken 28. des.).
+TARGET_SPOT_LEN = (0.6, 1.15, 0.25)
+
+
+def target_spot_len_w(length: float, km: float) -> float:
+    """Vekten på et spotpar på `length` km for et mål `km` km unna (TARGET_SPOT_LEN)."""
+    if km <= 0:
+        return 1.0
+    r = length / km
+    lo, hi, s = TARGET_SPOT_LEN
+    if r > hi:
+        return math.exp(-(((r - hi) / s) ** 2))
+    if r < lo:
+        return math.exp(-(((lo - r) / s) ** 2))
+    return 1.0
 # Så mange par (vektet etter avstand i begge ender og kilde) før stien regnes
 # som åpen. Ett tydelig par holder: det er direkte bevis for akkurat denne stien.
 TARGET_SPOT_OPEN_MIN = 1.0
@@ -2085,6 +2101,7 @@ def target_spots(lat: float, lon: float, path: dict, spots: dict | None, station
                 continue
             src = x.get("src", "wspr")
             w = SPOT_WEIGHT.get(src, 1.0) / (1 + (d1 / WSPR_SCALE_KM) ** 2) / (1 + (2 * d2 / rt) ** 2)
+            w *= target_spot_len_w(distance_km(a[0], a[1], b[0], b[1]), path["km"])
             s = slot(x["band"])
             s["st"] += w * x["n"]
             s["raw"] += x["n"]

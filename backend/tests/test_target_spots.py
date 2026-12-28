@@ -226,3 +226,19 @@ echo json_encode(['links' => M\\wspr_links($rows),
     assert "rx_lon BETWEEN" in q and q.endswith("FORMAT JSON")
     # Over datolinja: lengdegraden deles i to.
     assert "tx_lon >= " in out["qw"] and " OR tx_lon <= -" in out["qw"]
+
+
+def test_longer_pairs_say_little_about_a_shorter_target():
+    """Rimelighetssjekken 28. des.: 20 m mot 550 km med MUF 10,5 MHz fikk 99 % og «Godt» fra spotpar som var
+    rundt 1000 km lange (begge ender innenfor radiusene). MUF øker med avstanden, så slike par skal telle lite."""
+    path = model.target_path(*OSLO, *model.destination(*OSLO, 180.0, 550.0))
+    far_end = model.destination(*OSLO, 180.0, 1000.0)       # 450 km forbi målet, innenfor radiusen på 500 km
+    near_end = model.destination(*OSLO, 180.0, 560.0)
+    mk = lambda b: [{"src": "rbn", "band": "20m", "a": [OSLO[0] + 0.05 * k, OSLO[1]], "b": list(b), "n": 2, "snr": 30.0}
+                    for k in range(3)]
+    long_ = model.target_spots(*OSLO, path, _spots(mk(far_end), link_srcs=("rbn",)))["target"]["20m"]
+    same = model.target_spots(*OSLO, path, _spots(mk(near_end), link_srcs=("rbn",)))["target"]["20m"]
+    assert same["open"] and same["st"] > 4
+    assert not long_["open"] and long_["st"] < 0.05 * same["st"]
+    assert model.target_spot_len_w(550, 550) == 1.0 and model.target_spot_len_w(1000, 550) < 0.01
+    assert model.target_spot_len_w(400, 550) == 1.0 and model.target_spot_len_w(150, 550) < 0.2
