@@ -35,13 +35,15 @@ const REL_MIN = 0.01, REL_MAX = 0.99;   // aldri helt sikkert
 const REL_LUF_SIGMA = 0.15;       // ln(LUF): dempningen i D-laget varierer mer enn MUF
 const REL_MUF_SMOOTH_MIN = 30.0;  // når båndet lukker ved solnedgang, er usikkert med om lag en halvtime
 /** Etterjusteringen av rel (verify.php) er lært av om båndet gikk et sted i avstandsklassen, ikke mot
- * akkurat målet, og er derfor en øvre grense: "cap" lar den bare trekke ned. "full" er den gamle
- * måten (kan også løfte), "none" bruker den ikke. lib/tune.php velger mot ringqso-rapportene. */
+ * akkurat målet, og er derfor en øvre grense: "cap" lar den bare trekke ned, "none" bruker den ikke.
+ * lib/tune.php velger mot ringqso-rapportene. Den gamle måten ("full", som også kunne løfte) er tatt
+ * bort: valgt av selvjusteringen 27. des. ga den 6 m med MUF 2,5 MHz 85 % (fra 1 %) på alle bånd og
+ * steder, fordi rapportene som avgjorde, nesten bare er fra noen få bånd. En lagret "full" leses som "cap". */
 const REL_RECAL_MODE = 'cap';
 
 /**
  * Parametrene i sjansen for QSO som lib/tune.php lærer mot QSO-rapportene fra ringqso (calibration.json
- * "tune" → "params"): snr_sigma (dB), muf_sigma (ln MUF), recal (cap/full/none) og eventuelt rel_weight.
+ * "tune" → "params"): snr_sigma (dB), muf_sigma (ln MUF), recal (cap/none) og eventuelt rel_weight.
  * forecast_run setter dem fra kalibreringen; med $set = [] gjelder standardverdiene over igjen.
  */
 function rel_tune(array|object|null $set = null): array
@@ -54,19 +56,19 @@ function rel_tune(array|object|null $set = null): array
         foreach (['snr_sigma' => [3.0, 20.0], 'muf_sigma' => [0.03, 0.4]] as $k => [$lo, $hi]) {
             if (isset($set[$k]) && is_numeric($set[$k])) $p[$k] = clamp((float)$set[$k], $lo, $hi);
         }
-        if (in_array($set['recal'] ?? null, ['cap', 'full', 'none'], true)) $p['recal'] = $set['recal'];
+        if (($set['recal'] ?? null) === 'none') $p['recal'] = 'none';
         if (isset($set['rel_weight']) && is_numeric($set['rel_weight'])) $p['rel_weight'] = clamp((float)$set['rel_weight'], 0.0, 1.0);
     }
     return $p ?? $def;
 }
 
-/** Etterjusteringen av rel (recal_pct) slik rel_tune()['recal'] sier: "cap" bare ned, "full" begge veier. */
+/** Etterjusteringen av rel (recal_pct) slik rel_tune()['recal'] sier: "cap" bare ned, "none" ikke i det hele tatt. */
 function rel_recal(?array $cal, string $cls, float $ahead, int $x, ?string $band): int
 {
     $mode = rel_tune()['recal'];
     if ($mode === 'none') return $x;
     $y = recal_pct($cal, 'rel', $cls, $ahead, $x, $band);
-    return $mode === 'cap' ? min($x, $y) : $y;
+    return min($x, $y);
 }
 
 function norm_cdf(float $x): float

@@ -10,7 +10,8 @@
  *
  *   snr_sigma   σ for SNR fra dag til dag (dB)
  *   muf_sigma   σ for ln(MUF) fra dag til dag
- *   recal       hvordan etterjusteringen fra WSPR brukes: cap (bare ned), full (begge veier), none
+ *   recal       hvordan etterjusteringen fra WSPR brukes: cap (bare ned) eller none. Den kan aldri løfte:
+ *               den er lært av om båndet gikk et sted i avstandsklassen, så den er en øvre grense
  *   rel_weight  vekten på historikken (p_open) mot det fysiske anslaget
  *
  * Søket går én parameter om gangen (koordinatvis, TUNE_PASSES runder) fra standardverdiene. En ny verdi
@@ -33,7 +34,7 @@ const TUNE_MIN_REPORTS = 200;      // så mange rapporter (med SNR fra modellen)
 const TUNE_MIN_GAIN = 0.002;       // Brier-scoren må bli så mye bedre (0–1-skala) for å bytte verdi
 const TUNE_PASSES = 2;
 const TUNE_GRID = [
-    'recal' => ['cap', 'full', 'none'],
+    'recal' => ['cap', 'none'],
     'rel_weight' => [null, 0.0, 0.25, 0.5, 0.75, 1.0],   // null: den verify.php har valgt mot WSPR
     'snr_sigma' => [5.0, 6.5, 8.0, 10.0, 12.0],
     'muf_sigma' => [0.08, 0.12, 0.16, 0.2],

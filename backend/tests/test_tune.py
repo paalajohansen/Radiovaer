@@ -27,14 +27,18 @@ def php(code: str, stdin: str = "") -> object:
     return json.loads(out.stdout)
 
 
-def test_recal_only_pulls_down_by_default():
+def test_recal_only_pulls_down():
+    # Også en lagret "full" (valgt av selvjusteringen 27. des.) leses som "cap": 4 % blir ikke 80 %.
     code = ('$cal = json_decode(stream_get_contents(STDIN), true); $o = [];'
             'foreach ([[], ["recal" => "full"], ["recal" => "none"], (object)[]] as $p) { M\\rel_tune($p);'
             ' $o[] = [M\\rel_recal($cal, "eu", 0.0, 4, "20m"), M\\rel_recal($cal, "eu", 0.0, 99, "20m")]; }'
             'echo json_encode($o);')
     cap, full, none, empty = php(code, json.dumps(CAL))
-    assert full[0] >= 80          # den gamle måten: 4 % blir over 80 %
-    assert cap == [4, 99] and none == [4, 99] and empty == cap
+    assert cap == full == none == empty == [4, 99]
+    low = {**CAL, "recal": {**CAL["recal"], "maps": {"rel": {"eu": [[[2, 1], [95, 60]], [[2, 1], [95, 60]]]}}}}
+    got = php('$cal = json_decode(stream_get_contents(STDIN), true); M\\rel_tune([]); $a = M\\rel_recal($cal, "eu", 0.0, 90, "20m");'
+              ' M\\rel_tune(["recal" => "none"]); echo json_encode([$a, M\\rel_recal($cal, "eu", 0.0, 90, "20m")]);', json.dumps(low))
+    assert got[0] < 90 and got[1] == 90
 
 
 def test_tune_params_are_clamped_and_reset():
@@ -84,7 +88,8 @@ def test_noise_does_not_move_defaults():
     for r in rows:
         r["h"] = 1
     t = tune(rows)
-    assert t["params"].get("recal", "cap") != "full"
+    assert t["params"].get("recal", "cap") in ("cap", "none")
+    assert all(x["value"] != "full" for x in t.get("tried", []) if x["param"] == "recal")
 
 
 def _part(place: str, time: str, finding: dict) -> dict:

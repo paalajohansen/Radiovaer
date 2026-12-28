@@ -122,3 +122,23 @@ def test_history_by_rating_has_no_step():
     # Høyere rating gir aldri lavere historikk, selv om tabellen har et hakk.
     dip = php("M\\rel_parts(['rating' => 2, 'es' => false, 'p_open' => 50, 'p_open_r' => [90, 60, 50, 95]], 40.0, 2, 1.0, M\\SNR_LEVELS)")[0]
     assert dip >= 0.9 - 1e-6
+
+
+def test_stored_full_recal_does_not_lift_over_muf(data, tmp_path):
+    # Driftssiden 28. des. kl. 08: selvjusteringen hadde valgt "full", og etterjusteringen (lært av om båndet
+    # gikk et sted i klassen) løftet 6 m med MUF 2,5 MHz fra 1 til 85 % og 20 m fra 6 til 92 %.
+    d = tmp_path / "data"
+    shutil.copytree(data, d)
+    (d / "spots.json").unlink(missing_ok=True)
+    lift = [[2, 80], [30, 90], [60, 96], [95, 99]]
+    (d / "calib").mkdir()
+    (d / "calib" / "calibration.json").write_text(json.dumps({
+        "generated_at": "2026-12-28T00:20:00Z", "tune": {"params": {"recal": "full"}},
+        "recal": {"version": 2, "maps": {"rel": {c: [lift, lift] for c in ("nvis", "eu", "dx")}}, "maps_band": {}}}))
+    code = (f'require "{LIB}/sanity.php"; use Radiovaer as M; $now = 1766844000;'
+            f'echo json_encode(M\\sanity_check(M\\sanity_forecast_runner("{d}", $now), $now, [["Oslo", 59.91, 10.75]],'
+            f' [300, 500, 800, 1250, 1800], [0, 180]));')
+    env = {**os.environ, "RADIOVAER_NO_LIVE_WSPR": "1", "RADIOVAER_NO_RQSO": "1"}
+    s = json.loads(subprocess.run(["php", "-r", code], capture_output=True, text=True, check=True, env=env).stdout)
+    assert s["by_rule"]["over_muf"] == 0 and s["by_rule"]["rating"] == 0
+    assert not [f for f in s["all"] if f.get("cause") == "recal"]
