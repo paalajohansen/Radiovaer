@@ -258,6 +258,8 @@ def _jobs():
     out.append({"name": "gw_edge", "lat": OSLO[0], "lon": OSLO[1], "tlat": edge[0], "tlon": edge[1],
                 "start": "2026-06-20T12:00:00Z", "hours": 6, "sfi": 120.0, "kp": 1.0, "rows": rows(), "corners": corners(),
                 "ground": "dry", "station": {"mode": "ft8"}})
+    gw = next(j for j in out if j["name"] == "gw_sea_vertical")
+    out.append({**gw, "name": "gw_calibrated", "ground": "land", "station": {"mode": "ssb"}, "cal": {"gw": {"offset_db": 12.5}}})
     for j in out:
         j["lats"], j["lons"] = voacap.LATS, voacap.LONS
     return out

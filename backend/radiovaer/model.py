@@ -966,18 +966,25 @@ def groundwave_snr(f: float, km: float, ground: str, lat: float, lon: float, t: 
     return pr - (noise_fa(NOISE_REF, lat, lon, t, f) - 204.0)
 
 
+def groundwave_offset(calibration: dict | None) -> float:
+    """Korreksjonen i dB som er lært mot QSO-rapporter på under 50 km (calibration["gw"], calib_gw.php)."""
+    v = ((calibration or {}).get("gw") or {}).get("offset_db")
+    return _clamp(float(v), -40.0, 30.0) if isinstance(v, (int, float)) else 0.0
+
+
 def apply_groundwave(pd: dict, km: float, ground: str | None, lat: float, lon: float, t: datetime,
-                     station: dict | None) -> dict:
+                     station: dict | None, calibration: dict | None = None) -> dict:
     """Bakkebølgen på en strekning på `km` km (bare opp til GW_MAX_KM): legger "groundwave"
     {"ground", "snr": {bånd: dB-Hz for din stasjon}} på stien og "gw_p" (prosent sjanse for at
     bakkebølgen når kravet for modusen, svakt) på båndene. Er bakkebølgen bedre enn ratingen
     via ionosfæren, hever den ratingen, og båndet får "gw": true. Dempning i D-laget, MUF og
-    sporadisk E har ingenting å si for den, så den legges på til slutt."""
+    sporadisk E har ingenting å si for den, så den legges på til slutt. `calibration` gir korreksjonen
+    som er lært mot ringqso-rapporter på kort hold (`groundwave_offset`)."""
     if km > GW_MAX_KM:
         return pd
     g = ground if ground in GW_GROUNDS else GW_GROUND_DEFAULT
     levels = station["levels"] if station else SNR_LEVELS
-    pol = 2 * GW_HPOL_DB - groundwave_pol_db(station)
+    pol = 2 * GW_HPOL_DB - groundwave_pol_db(station) + groundwave_offset(calibration)
     snrs = {}
     for b in BANDS:
         s = groundwave_snr(b.mhz, km, g, lat, lon, t) + pol + station_band_db(station, b.name)
@@ -987,7 +994,7 @@ def apply_groundwave(pd: dict, km: float, ground: str | None, lat: float, lon: f
         if r > c["rating"]:
             c.update(rating=r, es=False, gw=True)
         pd["bands"][b.name] = c
-    pd["groundwave"] = {"ground": g, "snr": snrs}
+    pd["groundwave"] = {"ground": g, "snr": snrs, "offset_db": groundwave_offset(calibration)}
     return pd
 
 
@@ -2102,7 +2109,7 @@ def add_target(
             if nv.get("absorb"):
                 pd["absorb"] = {"k": nv["absorb"]["k"][0], "cause": list(nv["absorb"]["cause"])}
             pd = apply_es(pd, [mid], t, path["km"], mid, ev)
-            pd = apply_groundwave(pd, path["km"], ground, lat, lon, t, station_at(station, lat, lon, t))
+            pd = apply_groundwave(pd, path["km"], ground, lat, lon, t, station_at(station, lat, lon, t), calibration)
             h["paths"]["target"] = pd
         return hours
     p = next(x for x in PATHS if x.id == path["class"])
@@ -2153,7 +2160,7 @@ def add_target(
         if k >= ABSORB_REPORT_K:
             peak = max(parts.values())
             pd["absorb"] = {"k": round(k), "cause": [c for c in ABSORB_CAUSES if parts[c] >= 0.3 * peak]}
-        pd = apply_groundwave(pd, path["km"], ground, lat, lon, t, st)
+        pd = apply_groundwave(pd, path["km"], ground, lat, lon, t, st, calibration)
         h["paths"]["target"] = pd
     return hours
 

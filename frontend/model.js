@@ -511,10 +511,15 @@
     var e = groundwaveField(f, km, ground) + GW_REF_DB - 2 * GW_HPOL_DB;
     return e - 20 * Math.log10(f) - 107.2 - (noiseFa(NOISE_REF, lat, lon, t, f) - 204);
   }
-  function applyGroundwave(pd, km, ground, lat, lon, t, st) {
+  // Korreksjonen lært mot QSO-rapporter på under 50 km (som groundwave_offset i model.py).
+  function groundwaveOffset(cal) {
+    var v = cal && cal.gw ? cal.gw.offset_db : null;
+    return typeof v === "number" && isFinite(v) ? clamp(v, -40, 30) : 0;
+  }
+  function applyGroundwave(pd, km, ground, lat, lon, t, st, cal) {
     if (km > GW_MAX_KM) return pd;
     var g = ground && GW_GROUNDS[ground] ? ground : GW_GROUND_DEFAULT, levels = st ? st.levels : SNR_LEVELS;
-    var pol = 2 * GW_HPOL_DB - groundwavePolDb(st), snrs = {};
+    var pol = 2 * GW_HPOL_DB - groundwavePolDb(st) + groundwaveOffset(cal), snrs = {};
     BANDS.forEach(function (b) {
       var s = groundwaveSnr(b.mhz, km, g, lat, lon, t) + pol + stationBandDb(st, b.name);
       snrs[b.name] = round1(s);
@@ -523,7 +528,7 @@
       if (r > c.rating) { c.rating = r; c.es = false; c.gw = true; }
       pd.bands[b.name] = c;
     });
-    pd.groundwave = { ground: g, snr: snrs };
+    pd.groundwave = { ground: g, snr: snrs, offset_db: groundwaveOffset(cal) };
     return pd;
   }
 
@@ -1345,7 +1350,7 @@
         var pd = { muf: sh.muf, muf_o: sh.muf_o, muf_extra: sh.muf_extra, luf: nv.luf, bands: bands };
         if (nv.absorb) pd.absorb = { k: nv.absorb.k[0], cause: nv.absorb.cause.slice() };
         pd = applyEs(pd, [mid], t, path.km, mid, ev);
-        h.paths.target = applyGroundwave(pd, path.km, ground, lat, lon, t, stationAt(station, lat, lon, t));
+        h.paths.target = applyGroundwave(pd, path.km, ground, lat, lon, t, stationAt(station, lat, lon, t), calibration);
       });
       return hours;
     }
@@ -1383,7 +1388,7 @@
         var peakPart = Math.max(ab.parts.flare, ab.parts.pca, ab.parts.aurora);
         pd.absorb = { k: roundHalfEven(k), cause: ABSORB_CAUSES.filter(function (c) { return ab.parts[c] >= 0.3 * peakPart; }) };
       }
-      h.paths.target = applyGroundwave(pd, path.km, ground, lat, lon, t, st);
+      h.paths.target = applyGroundwave(pd, path.km, ground, lat, lon, t, st, calibration);
     });
     return hours;
   }
