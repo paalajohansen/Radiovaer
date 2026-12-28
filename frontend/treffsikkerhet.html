@@ -166,7 +166,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
   <section class="panel" id="selvjustering">
     <h2>Selvjustering mot ringqso</h2>
     <div id="tuneBody"><p class="muted">Henter …</p></div>
-    <p class="muted">Én gang i døgnet prøver serveren andre verdier for parametrene i sjansen for QSO (hvor mye SNR og MUF varierer fra dag til dag, hvor mye historikken veier, og om etterjusteringen mot WSPR får løfte prosenten) og regner sjansen på nytt for alle gruppene med rapporter fra ringqso.no de siste 60 døgnene. En ny verdi tas bare i bruk når det er minst 200 rapporter, når Brier-scoren blir tydelig bedre, og når den er bedre både på partalls- og oddetallsdøgnene hver for seg. Rimelighetssjekken er med vilje ikke med i målet: den skal finne feil, ikke bestemme hva som er riktig. Det samme som JSON: <code>tune</code> i <code>data/calib/accuracy.json</code>.</p>
+    <p class="muted">Én gang i døgnet prøver serveren andre verdier for parametrene i sjansen for QSO (hvor mye SNR og MUF varierer fra dag til dag, hvor mye historikken veier, og om etterjusteringen mot WSPR skal brukes i det hele tatt; den kan bare trekke ned) og regner sjansen på nytt for alle gruppene med rapporter fra ringqso.no de siste 60 døgnene. En ny verdi tas bare i bruk når det er minst 200 rapporter, når Brier-scoren blir tydelig bedre, og når den er bedre både på partalls- og oddetallsdøgnene hver for seg. Rimelighetssjekken er med vilje ikke med i målet: den skal finne feil, ikke bestemme hva som er riktig. Det samme som JSON: <code>tune</code> i <code>data/calib/accuracy.json</code>.</p>
   </section>
 
   <section class="panel">
@@ -403,7 +403,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
   // ---------- Mot rapporter fra ringqso (accuracy.json → rqso, lib/ringqso.php) ----------
   // Selvjusteringen av sjansen for QSO mot ringqso (accuracy.json → "tune", lib/tune.php).
   var TUNE_NAME = { snr_sigma: "σ for SNR (dB)", muf_sigma: "σ for ln(MUF)", recal: "Etterjustering mot WSPR", rel_weight: "Vekt på historikken" };
-  var RECAL_NAME = { cap: "bare ned", full: "begge veier", none: "ikke brukt" };
+  var RECAL_NAME = { cap: "bare ned", none: "ikke brukt" };
   function tuneVal(k, v) {
     if (v === null || v === undefined) return k === "rel_weight" ? "valgt mot WSPR" : "–";
     if (k === "recal") return RECAL_NAME[v] || v;
