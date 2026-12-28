@@ -96,7 +96,7 @@
     var kpAt = M.kpWithSolarwind(M.kpWithEstimate(M.kpFromSeries(live.kp_series, live.kp_now), live.kp_estimate), live.solar_wind, now);
     // Røntgenutbrudd og protonhendelser målt nå gir ekstra dempning som klinger av.
     var events = { xray: live.xray ? live.xray.flux : null, protons: live.protons ? live.protons.flux : null };
-    // Sporadisk E: spotter på 17–6 m over 500–2300 km siste time og foEs fra ionosondene
+    // Sporadisk E: spotter på 17–6 m over 500–2300 km siste time og foEs fra ionosondene; sjansen regnes for 40–6 m
     // gir sjansen for Es-åpning (es_p) for Europa-avstanden og mot et mål.
     if (live.es && live.es.cells) events.es = live.es.cells;
     if (live.es && live.es.sondes) events.es_sondes = live.es.sondes;
@@ -152,6 +152,7 @@
       // klassene og blandes, så tallene ikke hopper ved 400 eller 2500 km, og rundt 4000 km med
       // både ett og to hopp (som forecast_run.php).
       var tp0 = M.targetPath(p.lat, p.lon, state.target.lat, state.target.lon), blend = M.targetBlend(tp0.km);
+      if (stationGround()) tp0.ground = stationGround();  // bakken for bakkebølgen (apply_groundwave)
       var runs = blend.map(function (v) { return finish(M.targetAsClass(tp0, v["class"], v.hops)); });
       var main = M.targetBlendMain(blend, tp0);
       hours = M.blendTarget(runs.map(function (r, i) { return [r.hours, blend[i].w]; }), main);
@@ -864,13 +865,14 @@
       d.hours.forEach(function (h, i) {
         var c = h.paths[state.path].bands[b.name], gl = (h.paths[state.path].grayline || []).indexOf(b.name) >= 0;
         var lc = c.p != null && c.p < LOW_CONF;
-        out += '<td' + cls(h, i, "r" + c.rating + (gl ? " gl" : "") + (lc ? " lc" : "")) + ' title="' + bandLabel(b.name) + " kl. " + timeOf(h.time) + ": " + RLABEL[c.rating] + confText(c) + (c.es ? " (sporadisk E)" : "") +
+        out += '<td' + cls(h, i, "r" + c.rating + (gl ? " gl" : "") + (lc ? " lc" : "")) + ' title="' + bandLabel(b.name) + " kl. " + timeOf(h.time) + ": " + RLABEL[c.rating] + confText(c) + (c.es ? " (sporadisk E)" : "") + (c.gw ? " (bakkebølge)" : "") +
           (c.es_p != null && (c.es || c.es_p >= 10) ? " · sjanse for sporadisk E " + c.es_p + " %" : "") +
+          (c.gw_p != null && (c.gw || c.gw_p >= 10) ? " · bakkebølgen bærer med " + c.gw_p + " % sjanse" : "") +
           (gl ? " (gråsone-forsterkning)" : "") +
           (c.wspr ? " (" + (c.wspr > 0 ? "hevet" : "senket") + " etter faktiske spotter)" : "") +
           (c.rqso ? " (" + (c.rqso > 0 ? "hevet" : "senket") + " etter QSO-rapporter fra ringqso.no" + rqsoTime(b.name) + ")" : "") +
           relText(c) + '">' +
-          (c.rqso ? '<span class="rq">Q' + (c.rqso > 0 ? "↑" : "↓") + '</span>' : c.es ? "Es" : c.wspr ? (c.wspr > 0 ? "↑" : "↓") : "") + '</td>';
+          (c.rqso ? '<span class="rq">Q' + (c.rqso > 0 ? "↑" : "↓") + '</span>' : c.es ? "Es" : c.gw ? "B" : c.wspr ? (c.wspr > 0 ? "↑" : "↓") : "") + '</td>';
       });
       out += '</tr>';
     });
@@ -1006,18 +1008,27 @@
   // Lagres bare i nettleseren. Tomme felt betyr standardverdien (100 W, 2 dBi, blandede krav).
   function stationProfile() {
     var s = state.station;
-    try { return s ? M.stationProfile(s.mode || null, s.power, s.gain, s.noise || null) : null; } catch (e) { return null; }
+    try {
+      var st = s && (s.mode || s.power != null || s.gain != null || s.noise) ? M.stationProfile(s.mode || null, s.power, s.gain, s.noise || null) : null;
+      // Vertikale antenner kobler til bakkebølgen (GW_POL_DB i model.py); samme typer som antenna= i API-et.
+      if (st && ANT_TYPES[s.gain]) st.antenna = ANT_TYPES[s.gain];
+      return st;
+    } catch (e) { return null; }
   }
+  var ANT_TYPES = { "0": "vertical", "-4": "short_vertical" };
+  function stationGround() { return state.station && state.station.ground ? state.station.ground : null; }
   function stationQuery() {
     var s = state.station;
     if (!s) return "";
-    return (s.mode ? "&mode=" + s.mode : "") + (s.power != null ? "&power=" + s.power : "") + (s.gain != null ? "&gain=" + s.gain : "") + (s.noise ? "&noise=" + s.noise : "");
+    return (s.mode ? "&mode=" + s.mode : "") + (s.power != null ? "&power=" + s.power : "") +
+      (s.gain != null ? (ANT_TYPES[s.gain] ? "&antenna=" + ANT_TYPES[s.gain] : "&gain=" + s.gain) : "") + (s.noise ? "&noise=" + s.noise : "") +
+      (s.ground ? "&ground=" + s.ground : "");
   }
   function renderStation() {
-    $("stReset").hidden = !stationProfile();
+    $("stReset").hidden = !stationProfile() && !stationGround();
   }
   function setStation(s) {
-    if (s && !s.mode && s.power == null && s.gain == null && !s.noise) s = null;
+    if (s && !s.mode && s.power == null && s.gain == null && !s.noise && !s.ground) s = null;
     state.station = s;
     try { localStorage.setItem("radiovaer.station", JSON.stringify(s)); } catch (e) {}
     compute();
@@ -1031,7 +1042,8 @@
       mode: mode || null,
       power: isFinite(pw) && pw > 0 ? clamp(pw, 0.1, 1500) : null,
       gain: isFinite(gain) ? clamp(gain, -20, 20) : null,
-      noise: $("stNoise").value || null
+      noise: $("stNoise").value || null,
+      ground: $("stGround").value || null
     };
   }
   function fillStationForm(s) {
@@ -1043,9 +1055,10 @@
     $("stGain").value = s.gain != null ? s.gain : "";
     $("stGainWrap").hidden = $("stAnt").value !== "custom";
     $("stNoise").value = typeof s.noise === "string" && M.NOISE_ENVS[s.noise] ? s.noise : "";
+    $("stGround").value = s.ground && M.GW_GROUNDS[s.ground] ? s.ground : "";
   }
   (function () {
-    ["stMode", "stAnt", "stPower", "stGain", "stNoise"].forEach(function (id) {
+    ["stMode", "stAnt", "stPower", "stGain", "stNoise", "stGround"].forEach(function (id) {
       $(id).addEventListener("change", function () { setStation(stationFromForm()); });
     });
     $("stationForm").addEventListener("submit", function (e) { e.preventDefault(); setStation(stationFromForm()); });

@@ -106,7 +106,8 @@ function parse_time(string $s): float
 function iso(float $t): string { return gmdate('Y-m-d\TH:i:s\Z', (int)round($t)); }
 
 // ---------- Sporadisk E (som es_climate, es_prob og apply_es i model.py) ----------
-const ES_MIN_MHZ = 18.0;
+const ES_MIN_MHZ = 7.0;   // 40 m og opp (se model.py)
+const ES_CELL_MIN_MHZ = 18.0;
 const ES_HEIGHT_KM = 105.0;
 const EARTH_KM = 6371.0;
 const ES_SEASON = [0.15, 0.08, 0.05, 0.15, 0.6, 1.0, 0.9, 0.5, 0.15, 0.05, 0.05, 0.2];
@@ -116,18 +117,21 @@ const ES_PEAK_P = 0.6;
 const ES_REF_MHZ = 28.0;
 const ES_FREQ_EXP = 1.2;
 const ES_EU_KM = 2 * 650.0;
+const ES_TAIL_FOES = 10.5;
+const ES_TAIL_SCALE = 1.5;
 const ES_RADIUS_KM = 500.0;
 const ES_TAU_H = 1.5;
 const ES_SEEN_P = [0.6, 0.9];
 const ES_SEEN_FULL = 4;
 const ES_UPBAND = 0.3;
+const ES_UPBAND_MAX = 2.0;
 const ES_SONDE_KM = 400.0;
 const ES_SONDE_P = 0.85;
 const ES_SONDE_NEAR = [0.8, 0.4];
 const ES_SONDE_MISS = 0.7;
 const ES_RATING_P = [0.25, 0.6];
 
-function es_climate(float $lat, float $lon, float $t, float $f): float
+function es_climate(float $lat, float $lon, float $t, float $f, float $km = ES_EU_KM): float
 {
     if ($f < ES_MIN_MHZ) return 0.0;
     $mo = (int)gmdate('n', (int)floor($t)) - 1;
@@ -142,7 +146,10 @@ function es_climate(float $lat, float $lon, float $t, float $f): float
     $d = ES_NIGHT + (1 - ES_NIGHT) * $day;
     $al = abs($lat);
     $latF = $al < 25 ? 0.6 : ($al <= 60 ? 1.0 : max(0.2, 1 - ($al - 60) / 15));
-    $pmax = min(ES_PEAK_P, ES_PEAK_P * (ES_REF_MHZ / $f) ** ES_FREQ_EXP);
+    $fo = $f / es_obliquity($km);
+    $foRef = ES_REF_MHZ / es_obliquity(ES_EU_KM);
+    $pmax = min(ES_PEAK_P, ES_PEAK_P * ($foRef / $fo) ** ES_FREQ_EXP);
+    $pmax *= exp(-max(0.0, $fo - ES_TAIL_FOES) / ES_TAIL_SCALE);
     return $pmax * ES_SEASON[$m] * $d * $latF;
 }
 
@@ -165,16 +172,17 @@ function es_prob(array $pts, float $t, float $f, float $km, float $clim, ?array 
 {
     if ($f < ES_MIN_MHZ) return 0.0;
     $best = $clim; $miss = 0.0;
+    $sec = es_obliquity($km);
+    $fEu = $f * es_obliquity(ES_EU_KM) / $sec;
     foreach ($cells ?? [] as $c) {
-        if ($c['mhz'] < ES_MIN_MHZ - 0.5) continue;
+        if ($c['mhz'] < ES_CELL_MIN_MHZ - 0.5) continue;
         $w = exp(-max(0.0, ($t - parse_time($c['time'])) / 3600) / ES_TAU_H);
         if ($w < 0.05) continue;
         $s = ES_SEEN_P[0] + (ES_SEEN_P[1] - ES_SEEN_P[0]) * min(1.0, ($c['n'] - 1) / (ES_SEEN_FULL - 1));
-        if ($c['mhz'] < $f - 0.5) $s *= ES_UPBAND;
+        if ($c['mhz'] < $fEu - 0.5) $s *= $fEu <= ES_UPBAND_MAX * $c['mhz'] ? ES_UPBAND : 0.0;
         $p = $clim + max(0.0, $s - $clim) * $w;
         if ($p > $best && es_near($pts, (float)$c['lat'], (float)$c['lon'], ES_RADIUS_KM)) $best = $p;
     }
-    $sec = es_obliquity($km);
     foreach ($sondes ?? [] as $s) {
         if (!isset($s['foes'])) continue;
         $w = exp(-max(0.0, ($t - parse_time($s['time'])) / 3600) / ES_TAU_H);
@@ -192,8 +200,9 @@ function apply_es(array $pd, array $pts, float $t, float $km, array $at, array $
 {
     foreach (BANDS as $b) {
         if ($b['mhz'] < ES_MIN_MHZ) continue;
-        $clim = es_climate($at[0], $at[1], $t, $b['mhz']);
+        $clim = es_climate($at[0], $at[1], $t, $b['mhz'], $km);
         $p = $scale * es_prob($pts, $t, $b['mhz'], $km, $clim, $ev['es'] ?? null, $ev['es_sondes'] ?? null);
+        if ($b['mhz'] < $pd['luf']) $p = 0.0;
         $old = $pd['bands'][$b['name']];
         $r = es_rating($p);
         if ($r > $old['rating']) $old = ['rating' => $r, 'es' => (int)$old['rating'] === 0 || $b['mhz'] > $pd['muf']];
@@ -653,6 +662,88 @@ function station_at(?array $station, float $lat, float $lon, float $t, ?array $r
     $station['bands_db'] = [];
     foreach ($nd as $b => $x) $station['bands_db'][$b] = round(min($station['tx'] + $rd[$b], $station['rx'] + $x), 1);
     return $station;
+}
+
+// ---------- Bakkebølge (som groundwave_field, groundwave_snr og apply_groundwave i model.py) ----------
+const GW_GROUNDS = ['sea' => [5.0, 70.0], 'land' => [0.003, 22.0], 'dry' => [0.001, 15.0]];
+const GW_GROUND_DEFAULT = 'land';
+const GW_MAX_KM = 500.0;
+const GW_E0_DBUV = 109.5;
+const GW_REF_DB = -10.0;
+const GW_HPOL_DB = 15.0;
+const GW_POL_DB = ['vertical' => 0.0, 'short_vertical' => 0.0, 'mobile' => 0.0, 'endfed' => 7.5];
+const GW_EARTH_KM = 4 / 3 * EARTH_KM;
+const GW_SIGMA_DB = 8.0;
+
+/** Φ(x), Abramowitz og Stegun 7.1.26, feil under 1,5e-7 (samme som _norm_cdf i model.py). */
+function norm_cdf(float $x): float
+{
+    $z = abs($x) / M_SQRT2;
+    $t = 1 / (1 + 0.3275911 * $z);
+    $erf = 1 - ((((1.061405429 * $t - 1.453152027) * $t + 1.421413741) * $t - 0.284496736) * $t + 0.254829592) * $t * exp(-$z * $z);
+    return $x >= 0 ? 0.5 * (1 + $erf) : 0.5 * (1 - $erf);
+}
+
+function groundwave_field(float $f, float $km, string $ground = GW_GROUND_DEFAULT): float
+{
+    [$sigma, $eps] = GW_GROUNDS[$ground] ?? GW_GROUNDS[GW_GROUND_DEFAULT];
+    $km = max($km, 0.1);
+    $lam = 299.792458 / $f;
+    $x = 1.8e4 * $sigma / $f;
+    $b1 = atan(($eps - 1) / $x);
+    $b2 = atan($eps / $x);
+    $p = M_PI * $km * 1000 / ($lam * $x) * cos($b2) ** 2 / cos($b1);
+    $b = 2 * $b2 - $b1;
+    $a = (2 + 0.3 * $p) / (2 + $p + 0.6 * $p * $p) - sqrt($p / 2) * exp(-5 * $p / 8) * sin($b);
+    $a = max($a, 1e-6);
+    $k = 2 * M_PI / $lam;
+    $re = GW_EARTH_KM * 1000;
+    $q = ($k * $re / 2) ** (1 / 3) / sqrt(hypot($eps, $x));
+    $imT = 0.88 + (2.02 - 0.88) * $q * $q / (1 + $q * $q);
+    $alpha = 8.686 * $imT * ($k / (2 * $re * $re)) ** (1 / 3) * 1000;
+    $flat = 80 / $f ** (1 / 3);
+    return GW_E0_DBUV - 20 * log10($km) + 20 * log10($a) - $alpha * max(0.0, $km - $flat);
+}
+
+function groundwave_pol_db(?array $station): float
+{
+    $sum = 0.0;
+    foreach ([$station['antenna'] ?? null, $station['remote']['antenna'] ?? null] as $a) {
+        $sum += $a !== null && array_key_exists($a, GW_POL_DB) ? GW_POL_DB[$a] : GW_HPOL_DB;
+    }
+    return $sum;
+}
+
+function groundwave_snr(float $f, float $km, string $ground, float $lat, float $lon, float $t): float
+{
+    $e = groundwave_field($f, $km, $ground) + GW_REF_DB - 2 * GW_HPOL_DB;
+    return $e - 20 * log10($f) - 107.2 - (noise_fa(NOISE_REF, $lat, $lon, $t, $f) - 204.0);
+}
+
+/** Se apply_groundwave i model.py. Med sporing ("trace" på stien, bare PHP-API-et) står hvor mange trinn
+ * bakkebølgen hevet hvert bånd i trace.gw, så lib/reliability.php kan regne sjansen via ionosfæren for seg. */
+function apply_groundwave(array $pd, float $km, ?string $ground, float $lat, float $lon, float $t, ?array $station): array
+{
+    if ($km > GW_MAX_KM) return $pd;
+    $g = ($ground !== null && isset(GW_GROUNDS[$ground])) ? $ground : GW_GROUND_DEFAULT;
+    $levels = $station['levels'] ?? SNR_LEVELS;
+    $pol = 2 * GW_HPOL_DB - groundwave_pol_db($station);
+    $snrs = [];
+    foreach (BANDS as $b) {
+        $name = $b['name'];
+        $s = groundwave_snr($b['mhz'], $km, $g, $lat, $lon, $t) + $pol + station_band_db($station, $name);
+        $snrs[$name] = round($s, 1);
+        $c = $pd['bands'][$name];
+        $c['gw_p'] = (int)floor(norm_cdf(($s - $levels[0]) / GW_SIGMA_DB) * 100 + 0.5);
+        $r = snr_rate($s, $levels);
+        if ($r > (int)$c['rating']) {
+            if (isset($pd['trace'])) $pd['trace']['gw'][$name] = $r - (int)$c['rating'];
+            $c['rating'] = $r; $c['es'] = false; $c['gw'] = true;
+        }
+        $pd['bands'][$name] = $c;
+    }
+    $pd['groundwave'] = ['ground' => $g, 'snr' => $snrs];
+    return $pd;
 }
 
 function mix(array $a, array $b, float $f): array
@@ -1518,14 +1609,18 @@ function apply_confidence(array $hours, ?array $cal = null, ?array $obs = null, 
                 $c = $pd['bands'][$name];
                 $r = (int)$c['rating'];
                 $pes = isset($c['es_p']) ? $c['es_p'] / 100 : null;
-                if ($c['es'] && $r > 0 && $pes !== null) {
+                if (!empty($c['gw']) && isset($c['gw_p'])) $pes = $c['gw_p'] / 100;   // hevet av bakkebølgen
+                if (($c['es'] || !empty($c['gw'])) && $r > 0 && $pes !== null) {
                     $d = [1 - $pes, 0.0, 0.0, 0.0];
                     $d[$r] = $pes * CONF_ES_HIT;
                     $rest = array_values(array_filter([$r - 1, $r + 1], fn($k) => $k >= 1 && $k <= 3));
                     foreach ($rest as $k) $d[$k] = $pes * (1 - CONF_ES_HIT) / count($rest);
                 } else {
                     $d = confidence_dist($cal, $cls, $name, $ahead, (float)$h['kp'], $r);
-                    if ($r === 0 && $pes) { $d[1] += $d[0] * $pes; $d[0] *= 1 - $pes; }
+                    if ($r === 0 && ($pes || !empty($c['gw_p']))) {
+                        $alt = 1 - (1 - ($pes ?? 0.0)) * (1 - ($c['gw_p'] ?? 0) / 100);
+                        $d[1] += $d[0] * $alt; $d[0] *= 1 - $alt;
+                    }
                 }
                 $o = $po[$name] ?? null;
                 $spot = function (array $d, int $r) use ($o, $obsTime, $t): array {
@@ -1625,8 +1720,8 @@ function target_blend_main(array $blend, array $path): int
 /** Hvor mye av Es-sjansen som gjelder på en strekning (0–1, som target_es_fade i model.py). */
 function target_es_fade(float $km): float
 {
-    [[$a0, $a1], [$b0, $b1]] = TARGET_ES_FADE_KM;
-    return clamp(($km - $a0) / ($a1 - $a0), 0, 1) * clamp(($b1 - $km) / ($b1 - $b0), 0, 1);
+    [$b0, $b1] = TARGET_ES_FADE_KM[1];
+    return clamp(($b1 - $km) / ($b1 - $b0), 0, 1);
 }
 
 /** Stien med en annen avstandsklasse eller et annet antall hopp (som target_as_class i model.py). */
@@ -1646,7 +1741,7 @@ function target_as_class(array $path, string $cls, ?int $hops = null): array
     return $out;
 }
 
-const TARGET_BLEND_BAND_KEYS = ['rating', 'p', 'p_open', 'rel', 'es_p'];
+const TARGET_BLEND_BAND_KEYS = ['rating', 'p', 'p_open', 'rel', 'es_p', 'gw_p'];
 
 /**
  * Blander paths.target fra prognosene for hver klasse (som blend_target i model.py). $variants er
@@ -1678,7 +1773,7 @@ function blend_target(array $variants, int $main = 0): array
                 foreach ($pds as [$x, $w]) {
                     $v = $x['bands'][$name][$k] ?? null;
                     if ($v !== null) $any = true;
-                    elseif ($k === 'es_p') $v = 0;
+                    elseif ($k === 'es_p' || $k === 'gw_p') $v = 0;
                     else continue 2;
                     $sum += $w * $v;
                 }
@@ -1687,6 +1782,9 @@ function blend_target(array $variants, int $main = 0): array
             $esW = 0.0;
             foreach ($pds as [$x, $w]) if (!empty($x['bands'][$name]['es'])) $esW += $w;
             $c['es'] = $esW >= 0.5 && $c['rating'] > 0;
+            $gwW = 0.0;
+            foreach ($pds as [$x, $w]) if (!empty($x['bands'][$name]['gw'])) $gwW += $w;
+            if ($gwW >= 0.5 && $c['rating'] > 0) $c['gw'] = true; else unset($c['gw']);
             // p og p_open blandes hver for seg; ratingen avrundes (som _blend_consistent i model.py).
             if (isset($c['p'], $c['p_open'])) $c['p'] = $c['rating'] > 0 ? min($c['p'], $c['p_open']) : 100 - $c['p_open'];
             $pd['bands'][$name] = $c;
@@ -1804,8 +1902,11 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
                     ?array $station = null, bool $trace = false): array
 {
     if (!$hours) return $hours;
+    $ev = $events ?? [];
+    $ground = $path['ground'] ?? null;
     if ($path['class'] === 'nvis') {
-        // Samme rating som nær-avstanden, men MUF for akkurat denne strekningen (short_hop).
+        // Samme rating som nær-avstanden, men MUF for akkurat denne strekningen (short_hop),
+        // sporadisk E for akkurat denne avstanden og bakkebølgen.
         $mid = $path['points'][0];
         $gm = geomag_lat((float)$mid[0], (float)$mid[1]);
         foreach ($hours as &$h) {
@@ -1822,6 +1923,10 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
             if (!empty($nv['absorb'])) {
                 $h['paths']['target']['absorb'] = ['k' => $nv['absorb']['k'][0], 'cause' => $nv['absorb']['cause']];
             }
+            $t = parse_time($h['time']);
+            $h['paths']['target'] = apply_es($h['paths']['target'], [$mid], $t, (float)$path['km'], $mid, $ev);
+            $h['paths']['target'] = apply_groundwave($h['paths']['target'], (float)$path['km'], $ground, $lat, $lon, $t,
+                station_at($station, $lat, $lon, $t, [(float)$path['lat'], (float)$path['lon']]));
         }
         unset($h);
         return $hours;
@@ -1830,7 +1935,6 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
     foreach (PATHS as $x) if ($x['id'] === $path['class']) $p = $x;
     $t0 = parse_time($hours[0]['time']);
     $hopPts = $path['hop_points'];
-    $ev = $events ?? [];
     $dpts = [target_absorption_points($lat, $lon, $path)];
     $passes = TARGET_PASSES_PER_HOP * $path['hops'];
     $ov = ovation_usable($ev['ovation'] ?? null, $t0);
@@ -1889,7 +1993,7 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
                 'cause' => array_values(array_filter(ABSORB_CAUSES, fn($c) => $parts[$c] >= 0.3 * $peakPart)),
             ];
         }
-        $h['paths']['target'] = $pd;
+        $h['paths']['target'] = apply_groundwave($pd, (float)$path['km'], $ground, $lat, $lon, $t, $st);
     }
     unset($h);
     return $hours;

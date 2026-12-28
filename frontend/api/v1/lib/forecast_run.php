@@ -84,6 +84,7 @@ function power_query(array $q, string $key): array
 
 /**
  * Din stasjon fra spørringen: mode (ft8, cw, ssb), power (watt) og gain (dBi) eller antenna
+ * (ground er bakken mellom dere for bakkebølgen: sea, land eller dry; se GW_GROUNDS i model.php)
  * (en av ANTENNA_PRESETS, eller et tall i dBi). noise er støymiljøet der du bor (city, residential,
  * rural, quiet, eller menneskeskapt støy i dB over boligstrøk; se noise_value). Motstasjonen kan oppgis med to_power og
  * to_gain/to_antenna; ellers antas den å være standardstasjonen. Gir [stasjon eller null,
@@ -107,6 +108,8 @@ function station_query(array $q, ?float $defaultMhz = null): array
     if ($err) return [null, $err];
     [$toNoise, $err] = noise_query($q, 'to_noise');
     if ($err) return [null, $err];
+    $ground = isset($q['ground']) && is_scalar($q['ground']) ? strtolower(trim((string)$q['ground'])) : '';
+    if ($ground !== '' && !isset(GW_GROUNDS[$ground])) return [null, 'ground må være ' . implode(', ', array_keys(GW_GROUNDS)) . '.'];
     [$sm, $err] = smeter_query($q, 'smeter', $defaultMhz);
     if ($err) return [null, $err];
     [$toSm, $err] = smeter_query($q, 'to_smeter', $defaultMhz);
@@ -115,8 +118,10 @@ function station_query(array $q, ?float $defaultMhz = null): array
     if ($toSm && $toNoise !== null) return [null, 'Oppgi enten to_noise eller to_smeter, ikke begge.'];
     $remote = $toPowerW !== null || $toGainDbi !== null || $toNoise !== null || $toSm !== null;
     // Med smeter regnes støymiljøet ut i forecast_run (station_resolve_noise), når stedet og tiden er kjent.
-    $st = station_profile($mode, $powerW ?? ($remote ? STATION_REF_W : null), $gainDbi, $sm ? 0.0 : $noise);
+    $st = station_profile($mode, $powerW ?? ($remote || $ground !== '' ? STATION_REF_W : null), $gainDbi, $sm ? 0.0 : $noise);
     if ($st === null) return [null, null];
+    // Bakken mellom dere (sjø, land, tørr mark) for bakkebølgen på kort hold (apply_groundwave i model.php).
+    if ($ground !== '') $st['ground'] = $ground;
     if ($sm) { $st['noise'] = null; $st['smeter'] = $sm; }
     if ($ant !== null) $st['antenna'] = $ant;
     if ($remote) {
@@ -335,6 +340,8 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     // (target_blend og blend_target), så sjansen ikke hopper ved 400 eller 2500 km. Rundt 4000 km
     // (3600–4400) regnes det på samme måte med både ett og to hopp.
     $path = $target ? target_path($lat, $lon, $target[0], $target[1]) : null;
+    // Bakkebølgen på kort hold regnes over bakken som er oppgitt (ground=), ellers middels tørr mark.
+    if ($path) $path['ground'] = $station['ground'] ?? GW_GROUND_DEFAULT;
     $blend = $path ? target_blend((float)$path['km']) : [];
     $farClass = (bool)array_filter($blend, fn($v) => $v['class'] !== 'nvis');
     $vt = null;
@@ -376,7 +383,8 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
             foreach ($fc as &$fh) foreach (PATHS as $pp) unset($fh['paths'][$pp['id']]['snr']);
             unset($fh);
             $tinfo = ['lat' => $path['lat'], 'lon' => $path['lon'], 'km' => $path['km'], 'az' => $path['az'], 'hops' => $path['hops'],
-                'class' => $path['class'], 'points' => $path['points'], 'voacap' => $pvt !== null, 'nowcast' => $tnc];
+                'class' => $path['class'], 'points' => $path['points'], 'voacap' => $pvt !== null, 'nowcast' => $tnc,
+                'ground' => $path['ground'], 'groundwave' => (float)$path['km'] <= GW_MAX_KM];
         }
         // Flytt de nærmeste timene mot det spottene rundt stedet viser nå.
         $cobs = null;

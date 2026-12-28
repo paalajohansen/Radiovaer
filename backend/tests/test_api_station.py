@@ -311,7 +311,9 @@ def test_reliability_near_zero_well_above_muf(base):
             lim = pd["muf"] + extra + 2 * sigma if extra else 1.4 * pd["muf"]
             if mhz > lim and not c["es"] and not c.get("wspr", 0) > 0:
                 seen += 1
-                assert c["rel"] <= 3, (h["time"], b, pd["muf"], c)
+                # Via F2 alene; sporadisk E (es_p) og bakkebølgen er egne veier som kommer i tillegg.
+                assert c["rel_basis"].get("sky", c["rel"]) <= 3, (h["time"], b, pd["muf"], c)
+                assert c["rel"] <= 3 + c.get("es_p", 0) + c.get("gw_p", 0)
     assert seen
 
 

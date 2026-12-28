@@ -475,10 +475,24 @@ curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>angle.php?l
 
   <section id="es">
     <h2>Sporadisk E</h2>
-    <p>For 17, 15, 12, 10 og 6 m regnes sjansen for åpning via sporadisk E (se <a href="modell.html#es">forklaringen</a>). Den står som <code>es_p</code> (prosent): per avstand i de statiske filene, og per bånd i <code>forecast.php</code> (<code>hours[].paths.eu.bands["10m"].es_p</code>, og i <code>paths.target</code> når målet er ett hopp unna). Den er også <code>p_open</code> for bånd som bare går via Es (<code>es</code> er sann), og den teller med i <code>rel</code>.</p>
+    <p>For 40–6 m regnes sjansen for åpning via sporadisk E (se <a href="modell.html#es">forklaringen</a>). Hvor høyt en Es-sky bærer, avhenger av avstanden (foEs × skråfaktoren), så sjansen regnes for avstanden: på Europa-avstanden (1300 km) for avstandsklassen, og for akkurat strekningen i <code>paths.target</code> når målet er ett hopp unna (opptil 2700 km, også på kort hold). Under LUF er den 0. Den står som <code>es_p</code> (prosent): per avstand i de statiske filene, og per bånd i <code>forecast.php</code> (<code>hours[].paths.eu.bands["10m"].es_p</code>, og i <code>paths.target</code>). Den er også <code>p_open</code> for bånd som bare går via Es (<code>es</code> er sann), og den teller med i <code>rel</code>: for bånd som bare går via Es er <code>rel</code> Es-sjansen, ellers er Es en egen vei i tillegg til F2 (1 − (1 − via F2)(1 − <code>es_p</code>)), og <code>rel_basis</code> får <code>es</code> og <code>sky</code> (sjansen via F2 alene).</p>
     <p><code>forecast.php</code> har i tillegg feltet <code>es</code> med det sjansen bygger på nå: <code>sources</code> er antall Es-celler (midtpunkter på 2° × 2° per bånd) per kilde (<code>wspr</code>, <code>pskr</code>, <code>rbn</code>, <code>dxc</code>), med tid og om de kom fra timesjobben (<code>hourly</code>), ble hentet nå (<code>live</code>) eller fra spotparene (<code>spots</code>). <code>sondes</code> er ionosondene inntil 2000 km fra stedet med fersk foEs (høyst to timer gammel): <code>foes</code> i MHz, avstanden <code>km</code> og <code>muf_es</code>, hvor høyt Es-skyen reflekterer på et 1300 km-hopp (foEs × 4,8). Timesjobbens Es-celler og ionosonder ligger i <code>data/indices.json</code> under <code>es</code> (<code>cells</code> og <code>sondes</code>).</p>
 <pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;step=60&amp;steps=3" \
   | jq '.es, [.hours[].paths.eu.bands["10m"] | {rating, es, es_p, p_open}]'</code></pre>
+  </section>
+
+  <section id="bakkebolge">
+    <h2>Bakkebølge</h2>
+    <p>Mot et mål under 500 km (<code>to=</code>) regnes også bakkebølgen, som går langs bakken uavhengig av ionosfæren (se <a href="modell.html#bakkebolge">forklaringen</a>). <code>paths.target.groundwave</code> er <code>{"ground", "snr"}</code>: bakken og SNR via bakkebølgen per bånd i dB-Hz for din stasjon og modus (samme skala som <code>paths.target.snr</code>). Hvert bånd får <code>gw_p</code>, sjansen i prosent for at bakkebølgen alene når kravet for modusen, og <code>gw: true</code> der bakkebølgen gir bedre rating enn ionosfæren (da er <code>es</code> usann og <code>p_open</code> lik <code>gw_p</code>). I <code>rel</code> er bakkebølgen en egen vei: 1 − (1 − via ionosfæren)(1 − <code>gw_p</code>). <code>rel_basis</code> får <code>groundwave</code> (prosent), <code>groundwave_snr</code> og <code>sky</code> (sjansen via ionosfæren alene), og <code>main</code> er <code>groundwave</code> når bakkebølgen bærer og ionosfæren ikke gjør det. <code>target.ground</code> er bakken, og <code>target.groundwave</code> er <code>true</code> når målet er nært nok.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Parameter</th><th>Betydning</th></tr></thead>
+      <tbody>
+        <tr><td><code>ground</code></td><td>Bakken mellom dere: <code>land</code> (middels tørr mark, standard), <code>sea</code> (sjø; mye sterkere bakkebølge) eller <code>dry</code> (tørr mark, fjell). Gjelder <code>forecast.php</code> og <code>angle.php</code>.</td></tr>
+        <tr><td><code>antenna</code>, <code>to_antenna</code></td><td>Bakkebølgen er vertikalt polarisert: <code>vertical</code>, <code>short_vertical</code> og <code>mobile</code> kobler fullt, <code>endfed</code> halvt (7,5 dB tap), alle andre (og uten antennetype) regnes som horisontale med 15 dB tap i hver ende.</td></tr>
+      </tbody>
+    </table></div>
+<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>forecast.php?lat=59.91&amp;lon=10.75&amp;to=JO59fq&amp;mode=ft8&amp;ground=land&amp;steps=1" \
+  | jq '.hours[0].paths.target | {groundwave, b20: .bands["20m"] | {rating, gw, gw_p, rel, rel_basis}}'</code></pre>
   </section>
 
   <section id="qso">
