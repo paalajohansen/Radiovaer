@@ -119,7 +119,7 @@ def test_real_forecast_runs_and_writes_history(tmp_path):
     subprocess.run(["php", "-r", code], check=True, env=env)
     d = json.loads((data / "sanity.json").read_text())
     assert d["checked"]["forecasts"] == 9 and len(d["history"]) == 2
-    assert set(d["by_rule"]) == {"over_muf", "jump_km", "mode", "jump_time", "rating", "range", "muf_split"}
+    assert set(d["by_rule"]) == {"over_muf", "jump_km", "mode", "jump_time", "rating", "range", "muf_split", "muf_low"}
 
 
 def test_health_shows_findings_but_status_ignores_them(tmp_path):
@@ -183,3 +183,16 @@ echo json_encode(M\\sanity_single($h, 'nvis', [['class' => 'nvis', 'w' => 0.5], 
     # 40 m med 39 % er rimelig når kort hold har MUF 7,7 MHz; at klassene er uenige, er funnet.
     assert rules == ["muf_split"]
     assert "Kort hold gir MUF 7,7 MHz, Europa-avstanden 3,8 MHz" in f[0]["text"]
+
+
+def test_spots_on_the_same_path_make_it_a_low_muf_warning():
+    # 2026-12-29: 40 m på 1000 km med MUF 2,9 MHz og 99 %, fordi spotter mellom stedene viste at båndet
+    # gikk. Da er det MUF i modellen som er for lav, ikke sjansen: en advarsel, ikke en feil.
+    spec = ("return $km === 1000.0 ? ['40m' => ['rating' => 1, 'wspr' => 1, 'p_open' => 98, 'p' => 50, 'rel' => 99, "
+            "'rel_basis' => ['spot_q' => %s]]] : [];")
+    d = check(spec % "0.95", muf=2.9)
+    f = [x for x in d["findings"] if x["band"] == "40m"]
+    assert [x["rule"] for x in f] == ["muf_low"] and f[0]["severity"] == "warning"
+    assert "MUF i modellen er trolig for lav" in f[0]["text"] and d["errors"] == 0
+    weak = check(spec % "0.3", muf=2.9)
+    assert [x["rule"] for x in weak["findings"] if x["band"] == "40m"] == ["over_muf"] and weak["errors"] == 1

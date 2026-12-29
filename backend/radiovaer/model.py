@@ -188,6 +188,12 @@ ES_SONDE_P = 0.85  # foEs × skråfaktor når opp til båndet
 ES_SONDE_NEAR = (0.8, 0.4)  # når opp til 80 % av båndet: skyen er flekkete, så kanskje
 ES_SONDE_MISS = 0.7  # foEs målt, men for lavt: så mye lavere enn klimatologien
 ES_RATING_P = (0.25, 0.6)  # svakt fra 25 %, godt fra 60 %
+# Myke kanter, så sjansen ikke hopper fra over 80 % til 1 % når målet flyttes 100 km og
+# refleksjonspunktet går ut av radiusen rundt en ionosonde eller en Es-celle:
+ES_EDGE = (0.5, 1.5)  # full vekt innenfor 0,5 × radiusen, ingen utenfor 1,5 × (lineært imellom)
+ES_UPBAND_W = ((1.0, 1.0), (1.1, ES_UPBAND), (0.9 * ES_UPBAND_MAX, ES_UPBAND), (1.1 * ES_UPBAND_MAX, 0.0))  # f_eu / cellens MHz
+ES_SONDE_PQ = ((0.7, 0.0), (ES_SONDE_NEAR[0], ES_SONDE_NEAR[1]), (1.0, ES_SONDE_P))  # foEs × sec / f → sjanse
+ES_SONDE_MISS_Q = ((0.7, 1.0), (ES_SONDE_NEAR[0], 0.0))  # hvor mye av ES_SONDE_MISS som gjelder
 
 
 def es_climate(lat: float, lon: float, t: datetime, f: float, km: float = ES_EU_KM) -> float:
@@ -222,6 +228,24 @@ def _hours_since(t: datetime, iso_time: str) -> float:
     return max(0.0, (t - tc).total_seconds() / 3600)
 
 
+def es_interp(table, x: float) -> float:
+    """Lineært i tabellen [(x, y), ...], flatt utenfor endene."""
+    if x <= table[0][0]:
+        return table[0][1]
+    for (x0, y0), (x1, y1) in zip(table, table[1:]):
+        if x <= x1:
+            return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    return table[-1][1]
+
+
+def es_near_w(pts: list[tuple[float, float]], lat: float, lon: float, r: float) -> float:
+    """Vekten (0–1) for en måling ved (lat, lon) som gjelder innenfor radiusen r: 1 nær et av
+    refleksjonspunktene, avtagende lineært fra ES_EDGE[0] × r til 0 ved ES_EDGE[1] × r."""
+    lo, hi = ES_EDGE[0] * r, ES_EDGE[1] * r
+    d = min(distance_km(a, b, lat, lon) for a, b in pts)
+    return min(1.0, max(0.0, (hi - d) / (hi - lo)))
+
+
 def es_prob(pts: list[tuple[float, float]], t: datetime, f: float, km: float, clim: float,
             cells: list[dict] | None, sondes: list[dict] | None) -> float:
     """Sannsynligheten for Es-åpning på f ved tiden t, for refleksjonspunktene pts på en sti på km.
@@ -229,7 +253,9 @@ def es_prob(pts: list[tuple[float, float]], t: datetime, f: float, km: float, cl
     `clim` er klimatologien (`es_climate`). `cells` er Es-cellene fra spotter (`es.py`):
     {"mhz", "lat", "lon", "n", "time"}. `sondes` er ionosonder med foEs:
     {"lat", "lon", "foes", "time"}. Det sterkeste positive tegnet vinner; finnes ingen,
-    trekker en ionosonde som måler for lav foEs sannsynligheten ned.
+    trekker en ionosonde som måler for lav foEs sannsynligheten ned. Avstanden til målingen,
+    hvor høyt båndet er over cellen og hvor nær foEs er båndet, teller gradvis (ES_EDGE,
+    ES_UPBAND_W, ES_SONDE_PQ), så sjansen ikke hopper mellom nabomål.
     """
     if f < ES_MIN_MHZ:
         return 0.0
@@ -244,23 +270,23 @@ def es_prob(pts: list[tuple[float, float]], t: datetime, f: float, km: float, cl
         if w < 0.05:
             continue
         s = ES_SEEN_P[0] + (ES_SEEN_P[1] - ES_SEEN_P[0]) * min(1.0, (c["n"] - 1) / (ES_SEEN_FULL - 1))
-        if c["mhz"] < f_eu - 0.5:
-            s *= ES_UPBAND if f_eu <= ES_UPBAND_MAX * c["mhz"] else 0.0
-        p = clim + max(0.0, s - clim) * w
-        if p > best and any(distance_km(a, b, c["lat"], c["lon"]) <= ES_RADIUS_KM for a, b in pts):
-            best = p
+        s *= es_interp(ES_UPBAND_W, f_eu / c["mhz"])
+        if s <= clim:
+            continue
+        wd = es_near_w(pts, c["lat"], c["lon"], ES_RADIUS_KM)
+        best = max(best, clim + (s - clim) * w * wd)
     for s in sondes or ():
         if s.get("foes") is None:
             continue
         w = math.exp(-_hours_since(t, s["time"]) / ES_TAU_H)
-        if w < 0.05 or not any(distance_km(a, b, s["lat"], s["lon"]) <= ES_SONDE_KM for a, b in pts):
+        if w < 0.05:
+            continue
+        wd = es_near_w(pts, s["lat"], s["lon"], ES_SONDE_KM)
+        if wd <= 0:
             continue
         q = s["foes"] * sec / f
-        if q >= 1 or q >= ES_SONDE_NEAR[0]:
-            sp = ES_SONDE_P if q >= 1 else ES_SONDE_NEAR[1]
-            best = max(best, clim + max(0.0, sp - clim) * w)
-        else:
-            miss = max(miss, ES_SONDE_MISS * w)
+        best = max(best, clim + max(0.0, es_interp(ES_SONDE_PQ, q) - clim) * w * wd)
+        miss = max(miss, ES_SONDE_MISS * es_interp(ES_SONDE_MISS_Q, q) * w * wd)
     return best if best > clim else clim * (1 - miss)
 
 

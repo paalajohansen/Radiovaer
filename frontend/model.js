@@ -175,6 +175,11 @@
   var ES_SEEN_P = [0.6, 0.9], ES_SEEN_FULL = 4, ES_UPBAND = 0.3, ES_UPBAND_MAX = 2;
   var ES_SONDE_KM = 400, ES_SONDE_P = 0.85, ES_SONDE_NEAR = [0.8, 0.4], ES_SONDE_MISS = 0.7;
   var ES_RATING_P = [0.25, 0.6];
+  // Myke kanter (se model.py): radius, bånd over cellen og foEs mot båndet teller gradvis.
+  var ES_EDGE = [0.5, 1.5];
+  var ES_UPBAND_W = [[1, 1], [1.1, ES_UPBAND], [0.9 * ES_UPBAND_MAX, ES_UPBAND], [1.1 * ES_UPBAND_MAX, 0]];
+  var ES_SONDE_PQ = [[0.7, 0], [ES_SONDE_NEAR[0], ES_SONDE_NEAR[1]], [1, ES_SONDE_P]];
+  var ES_SONDE_MISS_Q = [[0.7, 1], [ES_SONDE_NEAR[0], 0]];
 
   function esClimate(lat, lon, t, f, km) {
     if (f < ES_MIN_MHZ) return 0;
@@ -199,26 +204,42 @@
     return Math.sqrt(x * x + y * y) / y;
   }
 
+  function esInterp(table, x) {
+    if (x <= table[0][0]) return table[0][1];
+    for (var i = 1; i < table.length; i++) {
+      var x0 = table[i - 1][0], y0 = table[i - 1][1], x1 = table[i][0], y1 = table[i][1];
+      if (x <= x1) return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+    }
+    return table[table.length - 1][1];
+  }
+
+  function esNearW(pts, lat, lon, r) {
+    var lo = ES_EDGE[0] * r, hi = ES_EDGE[1] * r;
+    var d = Math.min.apply(null, pts.map(function (q) { return distanceKm(q[0], q[1], lat, lon); }));
+    return Math.min(1, Math.max(0, (hi - d) / (hi - lo)));
+  }
+
   function esProb(pts, t, f, km, clim, cells, sondes) {
     if (f < ES_MIN_MHZ) return 0;
     var best = clim, miss = 0, sec = esObliquity(km), fEu = f * esObliquity(ES_EU_KM) / sec;
-    function near(lat, lon, r) { return pts.some(function (q) { return distanceKm(q[0], q[1], lat, lon) <= r; }); }
     (cells || []).forEach(function (c) {
       if (c.mhz < ES_CELL_MIN_MHZ - 0.5) return;
       var w = Math.exp(-Math.max(0, (t - parseUtc(c.time)) / 3600e3) / ES_TAU_H);
       if (w < 0.05) return;
       var s = ES_SEEN_P[0] + (ES_SEEN_P[1] - ES_SEEN_P[0]) * Math.min(1, (c.n - 1) / (ES_SEEN_FULL - 1));
-      if (c.mhz < fEu - 0.5) s *= fEu <= ES_UPBAND_MAX * c.mhz ? ES_UPBAND : 0;
-      var p = clim + Math.max(0, s - clim) * w;
-      if (p > best && near(c.lat, c.lon, ES_RADIUS_KM)) best = p;
+      s *= esInterp(ES_UPBAND_W, fEu / c.mhz);
+      if (s <= clim) return;
+      best = Math.max(best, clim + (s - clim) * w * esNearW(pts, c.lat, c.lon, ES_RADIUS_KM));
     });
     (sondes || []).forEach(function (s) {
       if (s.foes == null) return;
       var w = Math.exp(-Math.max(0, (t - parseUtc(s.time)) / 3600e3) / ES_TAU_H);
-      if (w < 0.05 || !near(s.lat, s.lon, ES_SONDE_KM)) return;
+      if (w < 0.05) return;
+      var wd = esNearW(pts, s.lat, s.lon, ES_SONDE_KM);
+      if (wd <= 0) return;
       var q = s.foes * sec / f;
-      if (q >= ES_SONDE_NEAR[0]) best = Math.max(best, clim + Math.max(0, (q >= 1 ? ES_SONDE_P : ES_SONDE_NEAR[1]) - clim) * w);
-      else miss = Math.max(miss, ES_SONDE_MISS * w);
+      best = Math.max(best, clim + Math.max(0, esInterp(ES_SONDE_PQ, q) - clim) * w * wd);
+      miss = Math.max(miss, ES_SONDE_MISS * esInterp(ES_SONDE_MISS_Q, q) * w * wd);
     });
     return best > clim ? best : clim * (1 - miss);
   }

@@ -130,6 +130,11 @@ const ES_SONDE_P = 0.85;
 const ES_SONDE_NEAR = [0.8, 0.4];
 const ES_SONDE_MISS = 0.7;
 const ES_RATING_P = [0.25, 0.6];
+// Myke kanter (se model.py): radius, bånd over cellen og foEs mot båndet teller gradvis.
+const ES_EDGE = [0.5, 1.5];
+const ES_UPBAND_W = [[1.0, 1.0], [1.1, ES_UPBAND], [0.9 * ES_UPBAND_MAX, ES_UPBAND], [1.1 * ES_UPBAND_MAX, 0.0]];
+const ES_SONDE_PQ = [[0.7, 0.0], [ES_SONDE_NEAR[0], ES_SONDE_NEAR[1]], [1.0, ES_SONDE_P]];
+const ES_SONDE_MISS_Q = [[0.7, 1.0], [ES_SONDE_NEAR[0], 0.0]];
 
 function es_climate(float $lat, float $lon, float $t, float $f, float $km = ES_EU_KM): float
 {
@@ -161,10 +166,24 @@ function es_obliquity(float $km): float
     return hypot($x, $y) / $y;
 }
 
-function es_near(array $pts, float $lat, float $lon, float $r): bool
+/** Lineært i tabellen [[x, y], ...], flatt utenfor endene (som es_interp i model.py). */
+function es_interp(array $table, float $x): float
 {
-    foreach ($pts as [$a, $b]) if (distance_km($a, $b, $lat, $lon) <= $r) return true;
-    return false;
+    if ($x <= $table[0][0]) return (float)$table[0][1];
+    for ($i = 1; $i < count($table); $i++) {
+        [$x0, $y0] = $table[$i - 1]; [$x1, $y1] = $table[$i];
+        if ($x <= $x1) return $y0 + ($y1 - $y0) * ($x - $x0) / ($x1 - $x0);
+    }
+    return (float)$table[count($table) - 1][1];
+}
+
+/** Vekten 0–1 for en måling innenfor radiusen $r (som es_near_w i model.py). */
+function es_near_w(array $pts, float $lat, float $lon, float $r): float
+{
+    $lo = ES_EDGE[0] * $r; $hi = ES_EDGE[1] * $r;
+    $d = INF;
+    foreach ($pts as [$a, $b]) $d = min($d, distance_km($a, $b, $lat, $lon));
+    return clamp(($hi - $d) / ($hi - $lo), 0.0, 1.0);
 }
 
 /** Sannsynligheten for Es-åpning på $f; se es_prob i model.py. */
@@ -179,17 +198,20 @@ function es_prob(array $pts, float $t, float $f, float $km, float $clim, ?array 
         $w = exp(-max(0.0, ($t - parse_time($c['time'])) / 3600) / ES_TAU_H);
         if ($w < 0.05) continue;
         $s = ES_SEEN_P[0] + (ES_SEEN_P[1] - ES_SEEN_P[0]) * min(1.0, ($c['n'] - 1) / (ES_SEEN_FULL - 1));
-        if ($c['mhz'] < $fEu - 0.5) $s *= $fEu <= ES_UPBAND_MAX * $c['mhz'] ? ES_UPBAND : 0.0;
-        $p = $clim + max(0.0, $s - $clim) * $w;
-        if ($p > $best && es_near($pts, (float)$c['lat'], (float)$c['lon'], ES_RADIUS_KM)) $best = $p;
+        $s *= es_interp(ES_UPBAND_W, $fEu / $c['mhz']);
+        if ($s <= $clim) continue;
+        $wd = es_near_w($pts, (float)$c['lat'], (float)$c['lon'], ES_RADIUS_KM);
+        $best = max($best, $clim + ($s - $clim) * $w * $wd);
     }
     foreach ($sondes ?? [] as $s) {
         if (!isset($s['foes'])) continue;
         $w = exp(-max(0.0, ($t - parse_time($s['time'])) / 3600) / ES_TAU_H);
-        if ($w < 0.05 || !es_near($pts, (float)$s['lat'], (float)$s['lon'], ES_SONDE_KM)) continue;
+        if ($w < 0.05) continue;
+        $wd = es_near_w($pts, (float)$s['lat'], (float)$s['lon'], ES_SONDE_KM);
+        if ($wd <= 0) continue;
         $q = $s['foes'] * $sec / $f;
-        if ($q >= ES_SONDE_NEAR[0]) $best = max($best, $clim + max(0.0, ($q >= 1 ? ES_SONDE_P : ES_SONDE_NEAR[1]) - $clim) * $w);
-        else $miss = max($miss, ES_SONDE_MISS * $w);
+        $best = max($best, $clim + max(0.0, es_interp(ES_SONDE_PQ, $q) - $clim) * $w * $wd);
+        $miss = max($miss, ES_SONDE_MISS * es_interp(ES_SONDE_MISS_Q, $q) * $w * $wd);
     }
     return $best > $clim ? $best : $clim * (1 - $miss);
 }

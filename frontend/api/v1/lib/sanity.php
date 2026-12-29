@@ -18,6 +18,8 @@
  *  - jump_time: stort sprang i sjansen fra en halvtime til den neste.
  *  - rating:    ratingen og sjansen spriker («Godt» med nesten 0 %, «Stengt» med høy sjanse).
  *  - range:     prosenter utenfor 0–100, eller p (riktig rating) større enn p_open (åpent) for et åpent bånd.
+ *  - muf_low:   som over_muf, men spotter på omtrent samme strekning viser at båndet går (spot_q minst
+ *               SANITY_SPOT_PROOF): da er det MUF i modellen som er for lav, ikke sjansen (bare advarsel).
  *  - muf_split: nær en klassegrense gir de to klassene MUF som skiller seg med mer enn en faktor 1,5
  *               (bånd "-"): da blir blandingen et kompromiss mellom to modeller som er uenige.
  *
@@ -63,7 +65,8 @@ const SANITY_MODE_PP = 10;         // FT8 lavere enn CW/SSB med mer enn dette
 const SANITY_RATING_LOW = 10;      // «Godt» eller bedre med under 10 %
 const SANITY_RATING_HIGH = 60;     // «Stengt» med minst 60 %
 const SANITY_ERROR_PP = 60;        // fra 60 (prosent eller prosentpoeng) er funnet en feil, ellers en advarsel
-const SANITY_WARN_ONLY = ['jump_time', 'rating', 'muf_split'];   // kan ha en forklaring (solnedgang, grålinje): alltid bare advarsel
+const SANITY_SPOT_PROOF = 0.8;     // spot_q: spottene viser at båndet går, så MUF i modellen er for lav
+const SANITY_WARN_ONLY = ['jump_time', 'rating', 'muf_split', 'muf_low'];   // kan ha en forklaring (solnedgang, grålinje): alltid bare advarsel
 const SANITY_MAX_FINDINGS = 40;    // i fila; tellingene per regel tar med alle
 const SANITY_HISTORY = 48;
 const SANITY_PART_MAX_H = 10;      // funn fra et sted og retningspar som ikke er sjekket på så mange timer, tas ut
@@ -76,6 +79,7 @@ const SANITY_RULES = [
     'rating' => 'Rating og prosent spriker',
     'range' => 'Ugyldige prosenter',
     'muf_split' => 'Klassene er uenige om MUF',
+    'muf_low' => 'Spotter går over MUF i modellen',
 ];
 const SANITY_MODE_NAMES = ['ft8' => 'FT8', 'cw' => 'CW', 'ssb' => 'SSB'];
 const SANITY_BASIS_NAMES = ['model' => 'modell', 'spots' => 'spotter', 'rqso' => 'ringqso-rapport', 'es' => 'sporadisk E', 'gw' => 'bakkebølge'];
@@ -200,10 +204,12 @@ function sanity_single(array $hours, string $cls, ?array $blend = null): array
                         : rel_muf_smooth($hours, $i, $mhz[$band], $k === 'nvis' ? $band : null));
                 }
                 if ($mf < SANITY_MUF_FACTOR && ($relSky >= SANITY_MUF_REL || ($r >= 2 && empty($c['gw'])))) {
-                    $out[] = ['cause' => sanity_cause($c), 'rule' => 'over_muf', 'band' => $band, 'i' => $i, 'value' => max($rel, $r >= 2 ? (float)SANITY_ERROR_PP : 0.0),
+                    $proof = (float)($c['rel_basis']['spot_q'] ?? 0) >= SANITY_SPOT_PROOF;
+                    $out[] = ['cause' => sanity_cause($c), 'rule' => $proof ? 'muf_low' : 'over_muf', 'band' => $band, 'i' => $i, 'value' => max($rel, $r >= 2 ? (float)SANITY_ERROR_PP : 0.0),
                         'basis' => $basis, 'values' => ['rel' => $rel, 'rating' => $r, 'muf' => $muf, 'mhz' => $mhz[$band]],
                         'text' => sanity_num($mhz[$band], 2) . ' MHz med MUF ' . sanity_num($muf, 1) . ' MHz gir ' . round($rel) . ' % sjanse'
-                            . ($r >= 2 ? ' og rating «' . ($r >= 3 ? 'Meget godt' : 'Godt') . '»' : '') . '.'];
+                            . ($r >= 2 ? ' og rating «' . ($r >= 3 ? 'Meget godt' : 'Godt') . '»' : '') . '.'
+                            . ($proof ? ' Spotter på omtrent samme strekning viser at båndet går, så MUF i modellen er trolig for lav.' : '')];
                 }
             }
             if (empty($c['es']) && empty($c['gw'])) {
