@@ -175,3 +175,26 @@ def test_swpc_fetch_gives_ap_from_a_running():
     assert rows["2026-10-11T03:00:00Z"]["ap"] == 15
     assert rows["2026-10-11T15:00:00Z"]["ap"] == 56  # prognose: fra Kp 5.33
     assert "a_index" in idx.to_json()
+
+
+def test_static_build_uses_dias_when_kc2g_is_down(tmp_path, monkeypatch):
+    from radiovaer import dias, static_build
+    from tests.test_dias import sao
+
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    t0 = now - timedelta(minutes=30)
+    entries = [sao("PQ052", t0 + timedelta(minutes=5 * i), 5.0 + 0.05 * i, 18.0, 3.2) for i in range(6)]
+
+    def boom():
+        raise RuntimeError("nede")
+
+    monkeypatch.setattr(static_build, "SwpcClient", lambda: SwpcClient(mock_client()))
+    monkeypatch.setattr(static_build, "fetch_raw", boom)
+    monkeypatch.setattr(dias, "fetch_recent", lambda client=None, now=None, plaus=None: dias.clean_rows(entries, plaus))
+    out = tmp_path / "data"
+    assert static_build.main(["x", str(out)]) == 0
+    iono = json.loads((out / "ionosondes.json").read_text())
+    assert iono["source"].startswith("DIAS") and [s["code"] for s in iono["stations"]] == ["PQ052"]
+    assert iono["stations"][0]["src"] == "dias"
+    idx = json.loads((out / "indices.json").read_text())
+    assert [s["code"] for s in idx["es"]["sondes"]] == ["PQ052"]
