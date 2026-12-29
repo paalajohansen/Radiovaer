@@ -79,8 +79,37 @@ def test_quiet_days_give_no_absorption_and_a_dip_is_measured():
     assert r["a30"] == 0
     r = riometer.build(_hist(today_dip=1.5), NOW)
     assert abs(r["a_db"] - 1.5) < 0.1
-    assert abs(r["a30"] - (r["a_db"] - riometer.RIO_FLOOR_DB) * (38.2 / 30) ** 2) < 0.02
+    assert abs(r["a30"] - (r["a_db"] - r["floor_db"]) * (38.2 / 30) ** 2) < 0.02 and r["floor_db"] >= 0.25
     assert len(json.dumps(r)) < 12_000
+
+
+def test_day_to_day_gain_jitter_gives_no_absorption_on_quiet_days():
+    """Som i Lycksele i desember 2026: det rolige nivået varierer ±8 % fra døgn til døgn, og
+    noen få døgn ligger høyt. Før ga det rundt 0,5 dB «dempning» hele døgnet."""
+    gains = [1.17, 1.10, 1.03, 0.99, 1.02, 1.19, 1.14, 1.06, 1.08, 1.03, 1.08, 1.07, 1.05, 1.01]
+    saved = riometer.MIN_SAMPLES
+    riometer.MIN_SAMPLES = 30
+    try:
+        bins = {}
+        days = [datetime(NOW.year, NOW.month, NOW.day, tzinfo=timezone.utc) - timedelta(days=i) for i in range(14, 0, -1)]
+        for d, g in zip(days, gains):
+            got = riometer.parse_lines(day_lines(d, step=10))
+            bins.update({b: v * g for b, v in got.items()})
+        today = datetime(NOW.year, NOW.month, NOW.day, tzinfo=timezone.utc)
+        got = riometer.parse_lines(day_lines(today, step=10, until=NOW))
+        bins.update({b: v * 1.0 for b, v in got.items()})
+    finally:
+        riometer.MIN_SAMPLES = saved
+    hist = {"bins": {str(b): v for b, v in bins.items()}, "done": []}
+    r = riometer.build(hist, NOW)
+    assert r["a30"] == 0, r
+    assert max(a for _, a in r["series"]) < 0.45  # IRFs «snitt av de to høyeste» ga ~0,6 her
+    # En ekte dempning på 1,5 dB i dag kommer fortsatt fram.
+    for b in list(hist["bins"]):
+        if int(b) >= NOW.timestamp() - 7200:
+            hist["bins"][b] *= 10 ** (-1.5 / 10)
+    r = riometer.build(hist, NOW)
+    assert r["a30"] > 1.2 * (38.2 / 30) ** 2 * 0.7, r["a30"]
 
 
 def test_too_few_days_waits_for_the_curve():

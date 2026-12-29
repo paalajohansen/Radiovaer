@@ -455,7 +455,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
         'sfi' => $sfi, 'kp_now' => $live['kp_now'], 'a_index' => $live['a_index'] ?? null, 'ssn' => round(ssn_from_sfi($sfi)),
         'voacap' => $vc !== null, 'step_minutes' => $stepMin,
         'ovation' => $ovation['time'] ?? null,
-        'riometer' => $riometer ? array_intersect_key($riometer, array_flip(['name', 'lat', 'lon', 'mhz', 'time', 'a_db', 'a30', 'qdc_days', 'status', 'source'])) : null,
+        'riometer' => $riometer ? array_intersect_key($riometer, array_flip(['name', 'lat', 'lon', 'mhz', 'time', 'a_db', 'baseline_db', 'floor_db', 'a30', 'qdc_days', 'status', 'source'])) : null,
         'calibration' => ($cal && $vc !== null) ? ['generated_at' => $cal['generated_at'] ?? null, 'groups' => $cal['groups'] ?? null] : null,
         'confidence' => !empty($cal['conf']) ? ['generated_at' => $cal['conf']['generated_at'] ?? null, 'outcomes' => $cal['conf']['outcomes'] ?? 0]
             : ['generated_at' => null, 'outcomes' => 0],

@@ -14,15 +14,20 @@ Fra volt til dB:
 1. Hvert døgn gjøres om til medianer over 10 minutter (144 per døgn). Medianene for de siste
    15 døgnene lagres i `riometer_history.json`, så hver time henter vi bare dagens fil (og
    gårsdagens hvis den ikke var hentet ferdig, og noen få manglende døgn).
-2. «Stille dag»-kurven (QDC) lages som IRF beskriver (riographs/qd_algorithm.html): verdiene
-   fra de siste 14 døgnene sorteres i 10-minuttersbinger etter stjernetid (den kosmiske
-   støyen følger himmelen, ikke sola), den største kastes (forstyrrelser), og snittet av de
-   to neste er kurven.
+2. «Stille dag»-kurven (QDC) lages omtrent som IRF beskriver (riographs/qd_algorithm.html):
+   verdiene fra de siste 14 døgnene sorteres i 10-minuttersbinger etter stjernetid (den
+   kosmiske støyen følger himmelen, ikke sola) og den største kastes (forstyrrelser). IRF tar
+   snittet av de to neste, men i Lycksele varierer det rolige nivået rundt ±8 % fra døgn til
+   døgn (målt desember 2026), så de to høyeste dagene ga en kurve rundt 0,5 dB over et vanlig
+   rolig døgn. Vi bruker i stedet øvre kvartil (QDC_QUANTILE) av resten.
 3. Dempningen er 10·log10(QDC / U). Riometeret gir en spenning som følger støyeffekten, så
    forholdet mellom spenningene er forholdet mellom effektene. Negative verdier (radioutbrudd
    fra sola, forstyrrelser) settes til 0.
-4. For modellen trekkes RIO_FLOOR_DB fra (stille dager ligger litt under kurven), og
-   dempningen regnes om til 30 MHz med f⁻²: A30 = A38 · (38,2 / 30)².
+4. Det rolige nivået siste døgn (`baseline_db`, 20-persentilen av dempningen, høyst
+   RIO_BASELINE_MAX) og litt til for støy (RIO_FLOOR_DB, minst 0,25 dB i alt) trekkes fra
+   før modellen bruker tallet. Dempningen regnes så om til 30 MHz med f⁻²:
+   A30 = (A38 − gulv) · (38,2 / 30)². Ved 80 m er 0,4 dB ved 30 MHz nærmere 30 dB, så et
+   lite fast avvik her ville stengt de lave båndene rundt Lycksele.
 """
 
 from __future__ import annotations
@@ -49,7 +54,12 @@ QDC_MIN_DAYS = 7           # færre døgn enn dette: ingen dempning ennå
 QDC_MIN_VALUES = 4         # verdier i en stjernetidsbinge før den teller
 BACKFILL_PER_RUN = 4       # manglende eldre døgn som hentes per time
 FETCH_BUDGET_S = 90.0      # brukt så lang tid, hentes ikke flere døgn denne timen (timesjobben skal bli ferdig)
-RIO_FLOOR_DB = 0.25        # stille dager ligger litt under kurven; trekkes fra før modellen bruker tallet
+QDC_QUANTILE = 0.75        # øvre kvartil av verdiene i en stjernetidsbinge (etter at den største er kastet)
+RIO_FLOOR_DB = 0.15        # støy rundt det rolige nivået; trekkes fra sammen med baseline_db
+RIO_FLOOR_MIN_DB = 0.25    # gulvet er aldri lavere enn dette
+RIO_BASELINE_HOURS = 24    # det rolige nivået regnes over så mange timer (det rolige nivået flytter seg fra døgn til døgn)
+RIO_BASELINE_Q = 0.2       # … som denne persentilen av dempningen
+RIO_BASELINE_MAX = 0.6     # og aldri over dette (lange protonhendelser skal ikke spises opp)
 SIDEREAL_DAY_S = 86164.0905
 SERIES_HOURS = 24
 
@@ -94,7 +104,7 @@ def lst_bin(t: float, lon: float = STATION["lon"]) -> int:
 
 def quiet_day_curve(bins: dict[int, float], now: float) -> tuple[dict[int, float], int]:
     """Stille dag-kurven per stjernetidsbinge fra de siste QDC_DAYS døgnene, og hvor mange døgn
-    som hadde data. Største verdi kastes, snittet av de to neste brukes (IRFs metode)."""
+    som hadde data. Største verdi kastes, og øvre kvartil av resten brukes."""
     since = now - QDC_DAYS * 86400
     by: dict[int, list[float]] = {}
     days = set()
@@ -105,9 +115,17 @@ def quiet_day_curve(bins: dict[int, float], now: float) -> tuple[dict[int, float
     qdc = {}
     for k, vs in by.items():
         if len(vs) >= QDC_MIN_VALUES:
-            s = sorted(vs, reverse=True)
-            qdc[k] = (s[1] + s[2]) / 2
+            qdc[k] = _quantile(sorted(vs)[:-1], QDC_QUANTILE)
     return qdc, len(days)
+
+
+def _quantile(xs: list[float], q: float) -> float:
+    """Persentil `q` (0–1) av sorterte verdier, lineært mellom nabopunkter."""
+    if not xs:
+        raise ValueError("ingen verdier")
+    x = q * (len(xs) - 1)
+    i = int(math.floor(x))
+    return xs[i] if i + 1 >= len(xs) else xs[i] + (x - i) * (xs[i + 1] - xs[i])
 
 
 def _qdc_at(qdc: dict[int, float], k: int) -> float | None:
@@ -127,9 +145,14 @@ def absorption_db(volt: float, quiet: float) -> float:
     return max(0.0, 10 * math.log10(quiet / volt))
 
 
-def to_30mhz(a_db: float, mhz: float = STATION["mhz"]) -> float:
-    """Dempning ved 30 MHz etter at stille dag-støyen (RIO_FLOOR_DB) er trukket fra."""
-    return max(0.0, a_db - RIO_FLOOR_DB) * (mhz / 30.0) ** 2
+def floor_db(baseline: float) -> float:
+    """Det som trekkes fra før modellen bruker tallet: rolig nivå pluss støy."""
+    return max(RIO_FLOOR_MIN_DB, baseline + RIO_FLOOR_DB)
+
+
+def to_30mhz(a_db: float, baseline: float = 0.0, mhz: float = STATION["mhz"]) -> float:
+    """Dempning ved 30 MHz etter at det rolige nivået og støyen (`floor_db`) er trukket fra."""
+    return max(0.0, a_db - floor_db(baseline)) * (mhz / 30.0) ** 2
 
 
 def build(hist: dict, now: datetime) -> dict:
@@ -142,17 +165,22 @@ def build(hist: dict, now: datetime) -> dict:
     if ndays < QDC_MIN_DAYS:
         out["status"] = f"bygger stille dag-kurven ({ndays} av {QDC_MIN_DAYS} døgn)"
         return out
-    series = []
+    series, recent = [], []
     for b in sorted(bins):
-        if b < ts - SERIES_HOURS * 3600:
+        if b < ts - RIO_BASELINE_HOURS * 3600:
             continue
         q = _qdc_at(qdc, lst_bin(b + BIN_S / 2))
         if q:
-            series.append([_iso(b + BIN_S), round(absorption_db(bins[b], q), 2)])
+            a = absorption_db(bins[b], q)
+            recent.append(a)
+            if b >= ts - SERIES_HOURS * 3600:
+                series.append([_iso(b + BIN_S), round(a, 2)])
     out["series"] = series
     if series:
+        base = min(RIO_BASELINE_MAX, _quantile(sorted(recent), RIO_BASELINE_Q))
         t, a = series[-1]
-        out.update({"time": t, "a_db": a, "a30": round(to_30mhz(a), 2), "status": "ok"})
+        out.update({"time": t, "a_db": a, "baseline_db": round(base, 2), "floor_db": round(floor_db(base), 2),
+                    "a30": round(to_30mhz(a, base), 2), "status": "ok"})
     else:
         out["status"] = "ingen ferske målinger"
     return out
