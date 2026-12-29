@@ -282,7 +282,9 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     if (!$live) throw new \RuntimeException('Romværdata mangler.');
     $station = station_resolve_noise($station, $lat, $lon, (float)$now, $target);
 
-    $kpAt = kp_with_estimate(kp_from_series($live['kp_series'] ?? [], (float)$live['kp_now']), $live['kp_estimate'] ?? null);
+    // CME-er på vei (NASA DONKI, WSA-ENLIL) hever Kp rundt ventet ankomst; målt Kp «nå» vinner.
+    $kpAt = kp_with_estimate(kp_with_cme(kp_from_series($live['kp_series'] ?? [], (float)$live['kp_now']), $live['cme'] ?? null, (float)$now),
+        $live['kp_estimate'] ?? null);
     // Solvinden ved L1 (hentet direkte, høyst 5 minutter gammel) hever Kp de nærmeste timene
     // når en storm er på vei, 30–60 minutter før den når jorda (lib/solarwind.php).
     [$sw, $swsrc] = solarwind_latest($live['solar_wind'] ?? null, (float)$now);
@@ -457,6 +459,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
         'target' => $tinfo,
         'station' => $station,
         'solar_wind' => $sw ? $sw + ['from' => $swsrc] : null,
+        'cme' => $live['cme'] ?? null,
         'ionosondes' => ['source' => $isrc, 'fetched_at' => $itime],
         'es' => $esInfo,
         'tec' => $tec ? ['time' => $tec['time'], 'source' => $tecSrc, 'calibration_stations' => count($tec['cal'])] : null,

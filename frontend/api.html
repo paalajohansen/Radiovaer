@@ -81,7 +81,7 @@ button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); ba
         <tr><td><code>../../data/calib/stations.json</code></td><td>Hver stasjons lærte nivå i PSKReporter og RBN, som sender og mottaker. Brukes til å normalisere SNR fra disse kildene. Se <a href="#stasjoner">under</a>.</td></tr>
         <tr><td><code>../../data/calib/accuracy.json</code></td><td>Treffsikkerheten per døgn (siste 60) og per bånd (siste 14 døgn), med og uten kalibreringen. Det samme som vises på <a href="treffsikkerhet.html">treffsikkerhetssiden</a>.</td></tr>
         <tr><td><code>health.php</code></td><td>Driftsstatus for serveren: når timesjobben sist gikk, hvordan hvert steg gikk, hvilke datakilder som svarte, alderen på dataene, VOACAP-tabellene, kalibreringen og rapportene fra ringqso. Se <a href="#helse">under</a>.</td></tr>
-        <tr><td><code>spaceweather.json</code></td><td>Romværet prognosen bygger på: solfluks (SFI), solflekktall, Kp nå og Kp-prognosen fra NOAA (hver blokk med <code>ap</code>), A-indeksen (<code>a_index</code>, se <a href="#aindeks">under</a>), røntgen- og protonfluks fra GOES, solvinden ved L1 (<code>solar_wind</code>, se <a href="#solvind">stormvarsel</a>) og nordlysvarselet OVATION (varseltid og høyeste sannsynlighet i nord og sør).</td></tr>
+        <tr><td><code>spaceweather.json</code></td><td>Romværet prognosen bygger på: solfluks (SFI), solflekktall, Kp nå og Kp-prognosen fra NOAA (hver blokk med <code>ap</code>), A-indeksen (<code>a_index</code>, se <a href="#aindeks">under</a>), røntgen- og protonfluks fra GOES, solvinden ved L1 (<code>solar_wind</code>, se <a href="#solvind">stormvarsel</a>), CME-er på vei fra NASA DONKI (<code>cme</code>, se <a href="#cme">under</a>), Kp, Hp30 og F10.7 fra GFZ Potsdam (<code>gfz</code>, se <a href="#gfz">under</a>) og nordlysvarselet OVATION (varseltid og høyeste sannsynlighet i nord og sør). <code>source</code> er <code>swpc</code>, <code>delvis</code> (noe fra NOAA manglet) eller <code>gfz</code> (NOAA svarte ikke; Kp og F10.7 er fra GFZ).</td></tr>
       </tbody>
     </table></div>
   </section>
@@ -358,6 +358,38 @@ for step in d["forecast"][:12]:
         <tr><th>lead_min</th><td>Minutter plasmaet bruker fra L1 til jorda med farten nå. Ionosfæren svarer omtrent 30 minutter senere.</td></tr>
       </tbody>
     </table></div>
+  </section>
+
+  <section id="cme">
+    <h2>CME på vei (NASA DONKI)</h2>
+    <p>NASA CCMC kjører modellen WSA-ENLIL for hver koronamasseutkasting (CME) som kan treffe jorda, og anslår når sjokket kommer (typisk ±7 timer) og hvor høy Kp blir. Timesjobben henter de nyeste kjøringene og målte sjokk ved jorda fra <a href="https://ccmc.gsfc.nasa.gov/tools/DONKI/">DONKI</a>. <code>spaceweather.json</code> og <code>forecast.php</code> har feltet <code>cme</code> (eller <code>null</code> når DONKI ikke svarte). <code>kp</code> i stegene heves rundt ankomsten: fra 7 timer før ventet tid til en time etter, holdes 9 timer og går så tilbake mot NOAAs prognose med tidskonstant 6 timer. Er sjokket målt, brukes faktisk tid; uteblir det mer enn 12 timer etter ventet tid, regnes CME-en som bom. Kp heves aldri over det ENLIL anslår og senkes aldri. Se <a href="modell.html#cme">forklaringen</a>.</p>
+<pre><code>curl -s "<span class="base">https://lb7pj.no/radiovaer/api/v1/</span>spaceweather.json" | jq '.cme.arrivals[] | {eta, observed, kp, kp_90, kp_180, glancing}'</code></pre>
+    <div class="scroll"><table>
+      <thead><tr><th>Felt</th><th>Betydning</th></tr></thead>
+      <tbody>
+        <tr><th>arrivals</th><td>Én rad per ventet treff ved jorda fra den nyeste ENLIL-kjøringen for CME-en(e), tatt med til 36 timer etter ankomst.</td></tr>
+        <tr><th>eta, observed</th><td>Ventet ankomst for sjokket (UTC), og målt ankomst ved jorda (IPS i DONKI) eller <code>null</code>.</td></tr>
+        <tr><th>kp, kp_90, kp_135, kp_180</th><td>Kp prognosen bruker (= <code>kp_135</code>), og ENLILs anslag for tre retninger på magnetfeltet i CME-en (180° er rett sørover og gir mest storm).</td></tr>
+        <tr><th>glancing, speed, duration_h</th><td>Bare et streifslag, CME-ens fart fra sola i km/s, og hvor lenge forstyrrelsen ventes å vare (timer).</td></tr>
+        <tr><th>cmes, start, simulation, model_time, link</th><td>DONKI-ID-ene til CME-ene, når de forlot sola, ENLIL-kjøringen, når den ble ferdig, og lenke til den hos CCMC.</td></tr>
+        <tr><th>shocks</th><td>Sjokk målt ved jorda siste uke (<code>time</code>, <code>id</code>).</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="gfz">
+    <h2>Kp og Hp30 fra GFZ Potsdam</h2>
+    <p>GFZ lager den offisielle Kp-indeksen. Timesjobben henter Kp (siste tre døgn), Hp30 (en Kp-lignende indeks for hver halvtime, som kan gå over 9) og målt F10.7 fra <a href="https://kp.gfz.de/">kp.gfz.de</a> (CC BY 4.0). Svarer ikke NOAA, brukes GFZs Kp og F10.7 i stedet, og mangler NOAAs estimerte Kp fra minuttdata, brukes siste Hp30 (høyst 9) som Kp nå.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Felt</th><th>Betydning</th></tr></thead>
+      <tbody>
+        <tr><th>kp</th><td>3-timersblokker (<code>time</code> er start), med <code>status</code> <code>def</code> (endelig) eller <code>pre</code> (foreløpig).</td></tr>
+        <tr><th>hp30, hp30_now</th><td>Hp30 per halvtime siste døgn, og den siste.</td></tr>
+        <tr><th>f107</th><td>Siste målte F10.7 (<code>date</code>, <code>flux</code> i sfu).</td></tr>
+        <tr><th>used</th><td>Det som ble brukt i stedet for NOAA denne timen: <code>kp</code> og/eller <code>f107</code>. Tom liste når NOAA svarte.</td></tr>
+      </tbody>
+    </table></div>
+    <p><code>kp_estimate.source</code> er <code>gfz_hp30</code> når Kp nå kommer fra Hp30.</p>
   </section>
 
   <section id="maal">

@@ -93,7 +93,9 @@
     var live = state.live || FALLBACK, sfi = live.sfi, kpNow = live.kp_now;
     var p = state.place, now = Date.now();
     // Solvinden ved L1 hever Kp de nærmeste timene når en storm er på vei (30–60 min forvarsel).
-    var kpAt = M.kpWithSolarwind(M.kpWithEstimate(M.kpFromSeries(live.kp_series, live.kp_now), live.kp_estimate), live.solar_wind, now);
+    // CME-er på vei (NASA DONKI, WSA-ENLIL) hever Kp rundt ventet ankomst; målt Kp «nå» vinner.
+    var kpAt = M.kpWithSolarwind(M.kpWithEstimate(M.kpWithCme(M.kpFromSeries(live.kp_series, live.kp_now), live.cme, now), live.kp_estimate),
+      live.solar_wind, now);
     // Røntgenutbrudd og protonhendelser målt nå gir ekstra dempning som klinger av.
     var events = { xray: live.xray ? live.xray.flux : null, protons: live.protons ? live.protons.flux : null };
     // Sporadisk E: spotter på 17–6 m over 500–2300 km siste time og foEs fra ionosondene; sjansen regnes for 40–6 m
@@ -401,6 +403,34 @@
   function rScale(f) { return f >= 2e-3 ? 5 : f >= 1e-3 ? 4 : f >= 1e-4 ? 3 : f >= 5e-5 ? 2 : f >= 1e-5 ? 1 : 0; }
   function sScale(j) { return j >= 1e5 ? 5 : j >= 1e4 ? 4 : j >= 1e3 ? 3 : j >= 100 ? 2 : j >= 10 ? 1 : 0; }
 
+  // CME-er som NASA-modellen WSA-ENLIL venter treffer jorda (NASA CCMC DONKI, se kpWithCme i model.js).
+  function utcWhen(iso) {
+    var t = new Date(iso), now = new Date(), pad = function (n) { return (n < 10 ? "0" : "") + n; };
+    var day = t.toISOString().slice(0, 10) === now.toISOString().slice(0, 10) ? "" : t.getUTCDate() + "." + (t.getUTCMonth() + 1) + ". ";
+    return day + pad(t.getUTCHours()) + ":" + pad(t.getUTCMinutes()) + " UTC";
+  }
+  function cmeKpText(a) {
+    var r = [a.kp_90, a.kp_180].filter(function (x) { return x != null; });
+    return "Kp rundt " + num(a.kp, 0) + (r.length === 2 && r[0] !== r[1] ? " (" + num(r[0], 0) + "–" + num(r[1], 0) + ")" : "");
+  }
+  function cmeAlerts(l) {
+    var now = Date.now();
+    return ((l.cme && l.cme.arrivals) || []).filter(function (a) {
+      // Bare de som fortsatt teller, og som ventes å gi storm (G1, Kp 5-) eller mer enn Kp nå.
+      var at = Date.parse(a.observed || a.eta);
+      if (!a.observed && now - at > M.CME_MISS_H * 3600e3) return false;  // uteble: bom
+      return a.kp >= 4.67 && a.kp > l.kp_now && now - at < 12 * 3600e3;
+    }).map(function (a) {
+      var eta = Date.parse(a.eta), head;
+      if (a.observed) head = "CME traff jorda " + utcWhen(a.observed);
+      else if (eta > now) head = "CME på vei, ventes " + utcWhen(a.eta) + " (±" + M.CME_ERR_H + " t)";
+      else head = "CME ventet " + utcWhen(a.eta) + ", ikke målt ennå";
+      return "<b>" + head + "</b> · NASA-modellen WSA-ENLIL anslår " + cmeKpText(a) + (a.glancing ? ", streifslag" : "") +
+        (a.speed ? " (" + a.speed + " km/s fra sola)" : "") + ". MUF kan falle og nordlige stier bli dempet i timene etter. " +
+        "Prognosen regner med det" + (a.observed ? "" : ", og solvinden ved L1 bekrefter det omtrent en time før") + ".";
+    });
+  }
+
   function renderAlerts() {
     var l = state.live, out = [];
     if (l) {
@@ -421,6 +451,7 @@
           (eta > 0 ? " om ca. " + eta + " min" : " nå") + " (målt ved L1: " + Math.round(sw.speed) + " km/s, Bz " + num(sw.bz, 1) + " nT). " +
           "MUF kan falle og nordlige stier bli dempet. Prognosen for de nærmeste timene regner med det.");
       }
+      cmeAlerts(l).forEach(function (x) { out.push(x); });
       var ab = absorbAlert();
       if (ab) out.push(ab);
       if (l.kp_now >= 5) out.push("<b>Geomagnetisk storm G" + Math.min(5, Math.floor(l.kp_now) - 4) + "</b> · Kp " + l.kp_now.toFixed(1) + ". Lavere MUF og nordlysabsorpsjon langt nord.");
@@ -535,6 +566,25 @@
       " <small>" + esc(sw.source) + ", målt " + esc(sw.time.slice(11, 16)) + " UTC (" + Math.round(ahead) + " min siden), snitt siste " + sw.window_min + " min</small>";
   }
 
+  function cmeText(c) {
+    if (!c) return "ingen data fra NASA DONKI";
+    var arr = c.arrivals || [];
+    return (arr.length ? arr.map(function (a) {
+      return (a.observed ? "traff " + utcWhen(a.observed) + " (ventet " + utcWhen(a.eta) + ")" : "ventes " + utcWhen(a.eta)) +
+        ", " + cmeKpText(a) + (a.glancing ? ", streifslag" : "") + (a.speed ? ", " + a.speed + " km/s" : "");
+    }).join(" · ") : "ingen CME ventet ved jorda") +
+      " <small>NASA CCMC DONKI (WSA-ENLIL), hentet " + esc(c.fetched_at.slice(11, 16)) + " UTC</small>";
+  }
+  function gfzText(g) {
+    if (!g) return "ingen data";
+    var hp = g.hp30_now, used = g.used || [];
+    return (hp ? "Hp30 " + num(hp.hp30, 2) + " (halvtimen fra " + esc(hp.time.slice(11, 16)) + " UTC)" : "Hp30 mangler") +
+      (g.kp && g.kp.length ? " · offisiell Kp " + num(g.kp[g.kp.length - 1].kp, 2) + " (" + esc(g.kp[g.kp.length - 1].time.slice(11, 16)) + " UTC)" : "") +
+      (used.length ? " · brukt i stedet for NOAA: " + used.map(function (u) { return u === "kp" ? "Kp" : "F10.7"; }).join(", ") : " · reserve, ikke i bruk") +
+      (l0().kp_estimate && l0().kp_estimate.source === "gfz_hp30" ? " · Hp30 brukt som Kp nå" : "");
+  }
+  function l0() { return state.live || FALLBACK; }
+
   function spotSourceList() {
     var s = state.data.spotSources || {};
     return Object.keys(s).filter(function (k) { return s[k].cells > 0; }).map(function (k) { return SPOT_NAMES[k] || k; }).join(", ") || "ingen kilder";
@@ -555,7 +605,8 @@
     var elev = Math.asin(clamp(io.sunCos, -1, 1)) * 180 / Math.PI;
     var corr = h0.fof2, base = M.iono(p.lat, p.lon, t, r.vsfi == null ? d.sfi : r.vsfi, 0).fof2;
     var k = r.events ? r.events : {};
-    var kpSrc = l.kp_estimate && Math.abs(t - Date.parse(l.kp_estimate.time)) <= 1.5 * 3600e3 ? "estimert fra minuttdata" : "3-timersblokk";
+    var kpSrc = l.kp_estimate && Math.abs(t - Date.parse(l.kp_estimate.time)) <= 1.5 * 3600e3
+      ? (l.kp_estimate.source === "gfz_hp30" ? "Hp30 fra GFZ (NOAAs minuttdata mangler)" : "estimert fra minuttdata") : "3-timersblokk";
     var nc = d.nowcast, m = state.voacap.meta;
     var rows = [
       ["Time (UTC)", h0.time.replace("T", " ").replace(":00Z", "")],
@@ -566,6 +617,8 @@
       ["Kp brukt", num(kp, 2) + " · " + kpSrc],
       ["A-indeks", aText(l.a_index)],
       ["Solvind ved L1", swText(d.solarWind)],
+      ["CME på vei", cmeText(l.cme)],
+      ["GFZ Potsdam", gfzText(l.gfz)],
       ["Røntgen 0,1–0,8 nm", l.xray ? sci(l.xray.flux) + " W/m² (" + flareClass(l.xray.flux) + "), topp siste time " + flareClass(l.xray.peak_1h || l.xray.flux) : "–"],
       ["Protoner ≥ 10 MeV", l.protons ? num(l.protons.flux, 2) + " pfu" : "–"],
       ["Polkalottgrense", num(M.pcaCutoff(kp), 1) + "° geomagnetisk"],
