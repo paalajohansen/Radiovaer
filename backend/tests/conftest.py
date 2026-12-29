@@ -13,3 +13,8 @@ def no_space_weather_network(monkeypatch):
     monkeypatch.setattr(static_build, "fetch_gfz", lambda **_k: {"errors": []})
     monkeypatch.setattr(static_build, "fetch_cme", lambda **_k: None)
     monkeypatch.setattr(static_build.riosrc, "update_history", lambda prev, now, client=None: (prev, ["riometer: frakoblet i test"]))
+    # DIAS (dias.py): ingen ionosonder derfra med mindre testen sier noe annet.
+    from radiovaer import dias
+
+    monkeypatch.setattr(dias, "fetch_recent", lambda client=None, now=None, plaus=None: {})
+    monkeypatch.setattr(dias, "fetch_history", lambda client=None: None)

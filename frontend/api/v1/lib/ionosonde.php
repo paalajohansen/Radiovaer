@@ -4,13 +4,15 @@
  * data/ionosondes.json kan være opptil en time gammel. Her hentes siste måling
  * direkte, høyst hvert IONO_CACHE_S sekund, og flettes inn i timesjobbens liste, som
  * har døgnprofilene (se ionosondes.py). Svarer ikke KC2G, brukes forrige svar
- * (høyst IONO_STALE_S gammelt) og ellers timesjobbens fil alene.
+ * (høyst IONO_STALE_S gammelt) og ellers timesjobbens fil alene. DIAS (lib/dias.php) fyller
+ * inn ionosondene KC2G mangler eller henger etter med.
  */
 declare(strict_types=1);
 
 namespace Radiovaer;
 
 require_once __DIR__ . '/wspr.php';  // http_get()
+require_once __DIR__ . '/dias.php';
 
 const IONO_URL = 'https://prop.kc2g.com/api/stations.json?maxage=21600';
 const IONO_CACHE_S = 300;
@@ -34,6 +36,7 @@ function iono_parse(array $data): array
             'hmf2' => isset($row['hmf2']) ? round((float)$row['hmf2'], 1) : null,
             'hf2' => isset($row['hf2']) ? round((float)$row['hf2'], 1) : null,
             'cs' => ($cs !== null && $cs >= 0) ? $cs : 50,
+            'src' => ($row['source'] ?? null) === 'dias' ? 'dias' : 'kc2g',
         ];
         // foEs (sporadisk E rett over ionosonden), til lib/es.php.
         if (isset($row['foes'])) $item['foes'] = round((float)$row['foes'], 2);
@@ -43,8 +46,9 @@ function iono_parse(array $data): array
     return $out;
 }
 
-/** Timesjobbens ionosonder med ferskere målinger flettet inn. Svarer med [stasjoner, kilde, tidspunkt]. */
-function ionosonde_stations(string $dataDir, ?int $now = null): array
+/** Timesjobbens ionosonder med ferskere målinger flettet inn. Svarer med [stasjoner, kilde, tidspunkt].
+ * $plaus(lat, lon, t) er modellens foF2, til rensingen av DIAS; uten den regnes den fra indices.json. */
+function ionosonde_stations(string $dataDir, ?int $now = null, ?callable $plaus = null): array
 {
     $now = $now ?? time();
     $hourly = @file_get_contents($dataDir . '/ionosondes.json');
@@ -52,15 +56,26 @@ function ionosonde_stations(string $dataDir, ?int $now = null): array
     $byCode = [];
     foreach ($hourly['stations'] ?? [] as $st) $byCode[$st['code']] = $st;
     [$live, $src, $time] = ionosonde_live($now);
-    if ($live === null) return [array_values($byCode), $hourly ? 'hourly' : 'none', $hourly['fetched_at'] ?? null];
-    foreach ($live as $code => $st) {
+    foreach ($live ?? [] as $code => $st) {
         $old = $byCode[$code] ?? null;
         if ($old !== null && $old['time'] >= $st['time']) continue;
         if ($old !== null && isset($old['profile'])) $st['profile'] = $old['profile'];
         $byCode[$code] = $st;
     }
+    if ($plaus === null) {
+        $idx = json_decode((string)@file_get_contents($dataDir . '/indices.json'), true);
+        $psfi = (float)($idx['sfi'] ?? 120);
+        $pkp = (float)($idx['kp_now'] ?? 2);
+        $plaus = fn(float $la, float $lo, float $t): float => iono($la, $lo, $t, $psfi, $pkp)['fof2'];
+    }
+    $dias = dias_live($now, $plaus);
+    if ($dias) {
+        $byCode = dias_merge($byCode, $dias, $now);
+        if ($live === null) $src = 'dias';
+    }
     ksort($byCode);
-    return [array_values($byCode), $src, $time];
+    if ($live === null && !$dias) return [array_values($byCode), $hourly ? 'hourly' : 'none', $hourly['fetched_at'] ?? null];
+    return [array_values($byCode), $src, $time ?? iso((float)$now)];
 }
 
 function ionosonde_live(int $now): array

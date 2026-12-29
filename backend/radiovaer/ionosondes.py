@@ -1,4 +1,4 @@
-"""Henter målt foF2 fra ionosonder (GIRO/INGV, samlet av prop.kc2g.com).
+"""Henter målt foF2 fra ionosonder (GIRO/INGV, samlet av prop.kc2g.com; DIAS fyller inn, se dias.py).
 
 I tillegg til siste måling per ionosonde holdes en historikk over de siste døgnene
 (én verdi per halvtime), og av den regnes en døgnprofil: hvor mye modellen har
@@ -59,6 +59,8 @@ def parse_stations(data: list, now: datetime) -> list[dict]:
             "hmf2": round(float(row["hmf2"]), 1) if row.get("hmf2") is not None else None,
             "hf2": round(float(row["hf2"]), 1) if row.get("hf2") is not None else None,
             "cs": cs if cs is not None and cs >= 0 else 50,
+            # Hvor målingen kom fra: KC2G, eller DIAS der KC2G manglet (se dias.py).
+            "src": "dias" if row.get("source") == "dias" else "kc2g",
         }
         prev = latest.get(item["code"])
         if prev is None or item["time"] > prev["time"]:
