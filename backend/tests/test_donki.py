@@ -29,11 +29,11 @@ def sim(sid, done_h, cme="2026-12-28T02:00:00-CME-001", eta_h=20.0, kp=(5, 6, 7)
         "simulationID": f"WSA-ENLIL/{sid}/-1", "modelCompletionTime": _z(NOW + timedelta(hours=done_h)),
         "au": 2.0,
         "cmeInputs": [{"cmeStartTime": _z(NOW - timedelta(hours=30)), "latitude": 5.0, "longitude": -10.0,
-                       "speed": speed, "halfAngle": 35.0, "isMostAccurate": True, "cmeid": cme}],
+                       "speed": speed, "halfAngle": 35.0, "isMostAccurate": True, "ipsList": [], "CMEID": cme}],
         "estimatedShockArrivalTime": _z(NOW + timedelta(hours=eta_h)) if eta_h is not None else None,
         "estimatedDuration": 20.5, "rmin_re": 6.1,
         "kp_18": None, "kp_90": kp[0], "kp_135": kp[1], "kp_180": kp[2],
-        "isEarthGB": gb, "impactList": [], "link": f"https://kauai.ccmc.gsfc.nasa.gov/DONKI/view/WSA-ENLIL/{sid}/-1",
+        "isEarthGB": gb, "isEarthMinorImpact": False, "impactList": [], "link": f"https://ccmc.gsfc.nasa.gov/DONKI/view/WSA-ENLIL/{sid}/-1",
     }
 
 
