@@ -104,6 +104,8 @@
     if (live.es && live.es.sondes) events.es_sondes = live.es.sondes;
     // NOAAs nordlysvarsel (OVATION) gir nordlysovalen de nærmeste timene; ellers regnes den fra Kp.
     if (state.ovation) events.ovation = state.ovation;
+    // Målt dempning fra riometeret i Lycksele retter nordlys og PCA nær stasjonen.
+    if (state.riometer && state.riometer.a30 != null) events.riometer = state.riometer;
     // Modellen justeres mot målte ionosonder i nærheten.
     // Én justering per avstand, regnet der signalet reflekteres (midtveis på hvert hopp).
     // Timene framover går justeringen over mot døgnprofilen: hvor mye modellen har bommet
@@ -290,6 +292,13 @@
     }).then(function (d) { state.ovation = d; }).catch(function () { state.ovation = null; });
   }
 
+  function loadRiometer() {
+    return fetch("data/riometer.json", { cache: "no-cache" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (d) { state.riometer = d; }).catch(function () { state.riometer = null; });
+  }
+
   function loadSpots() {
     return fetch("data/spots.json", { cache: "no-cache" }).then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
@@ -314,7 +323,7 @@
   }
 
   function loadAll() {
-    return loadIonosondes().then(loadTec).then(loadWspr).then(loadSpots).then(loadCalibration).then(loadOvation).then(loadVoacapMeta).then(loadVoacapRows).then(loadVoacapDir).then(loadIndices);
+    return loadIonosondes().then(loadTec).then(loadWspr).then(loadSpots).then(loadCalibration).then(loadOvation).then(loadRiometer).then(loadVoacapMeta).then(loadVoacapRows).then(loadVoacapDir).then(loadIndices);
   }
 
   function loadIndices() {
@@ -596,7 +605,16 @@
     var x = (1 - Math.cos(ml * 15 * Math.PI / 180)) / 2, eq = (66.5 - 2.05 * kp) * (1 - x) + (74 - kp) * x;
     var ov = state.ovation ? "OVATION " + Math.round(M.ovationAt(state.ovation, p.lat, p.lon)) + " % (varsel " + esc(state.ovation.time.slice(11, 16)) + " UTC)" : "OVATION mangler";
     return ov + " · magnetisk lokaltid " + num(ml, 1) + " · Kp-ovalens sørgrense " + num(eq, 1) +
-      "° geomagnetisk (stedet " + num(Math.abs(gm), 1) + "°) · " + num(M.ovalA30(gm, ml, kp), 2) + " dB ved 30 MHz fra Kp";
+      "° geomagnetisk (stedet " + num(Math.abs(gm), 1) + "°) · " + num(M.ovalA30(gm, ml, kp), 2) + " dB ved 30 MHz fra Kp · " + riometerHere();
+  }
+
+  // Siste måling fra riometeret i Lycksele (målt dempning rett opp).
+  function riometerHere() {
+    var r = state.riometer;
+    if (!r) return "riometeret i Lycksele mangler";
+    if (r.a_db == null) return "riometeret i Lycksele: " + esc(r.status || "ingen måling");
+    return "riometeret i Lycksele " + num(r.a_db, 2) + " dB ved " + num(r.mhz, 1) + " MHz (" + num(r.a30, 2) +
+      " dB ved 30 MHz, " + esc(r.time.slice(11, 16)) + " UTC)";
   }
 
   function renderRaw() {

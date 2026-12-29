@@ -209,6 +209,16 @@ def test_aurora_and_ovation(lat, lon, kp):
              "rows": rows(), "vsfi": 130, "events": {"xray": 2e-4, "protons": 300.0, "ovation": ov}})
 
 
+@pytest.mark.parametrize("lat,lon,kp,a30", [(64.61, 18.75, 1, 2.5), (63.83, 20.26, 6, 0.0), (59.91, 10.75, 4, 1.0)])
+def test_riometer(lat, lon, kp, a30):
+    from radiovaer import ovation
+    from tests.test_aurora import noaa_ovation
+    ov = ovation.parse(noaa_ovation(ring=(58, 66), pct=50, t="2026-12-08T22:10:00Z"))
+    rio = {"name": "Lycksele", "lat": 64.61, "lon": 18.75, "mhz": 38.2, "time": "2026-12-08T21:50:00Z", "a30": a30}
+    compare({"lat": lat, "lon": lon, "start": "2026-12-08T22:00:00Z", "hours": 10, "sfi": 140, "kp": kp, "step": 30,
+             "rows": rows(), "vsfi": 130, "events": {"protons": 30.0, "ovation": ov, "riometer": rio}})
+
+
 @pytest.mark.parametrize("lat,lon,start", [
     (59.91, 10.75, "2026-12-08T06:00:00Z"), (69.65, 18.96, "2026-03-08T03:00:00Z"), (-0.2, -78.5, "2026-06-01T09:00:00Z"),
 ])

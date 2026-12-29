@@ -5,7 +5,7 @@ rett inn i nettmappen. Erstatter timeskjøringen på GitHub (se server/timesjobb
 
 Gjør det samme som publiseringen på GitHub gjorde hver time, i samme rekkefølge:
 
-1. `static_build` henter romvær, ionosonder, WSPR, RBN/DX-cluster, OVATION og TEC til en
+1. `static_build` henter romvær, ionosonder, WSPR, RBN/DX-cluster, OVATION, TEC og riometeret til en
    arbeidsmappe (forrige ionosondehistorikk og stasjonsnivåene leses fra nettmappen).
 2. `validate` sjekker forrige times prognose mot WSPR og legger timen til historikken.
 3. Filene byttes inn i nettmappens data/ én og én (midlertidig fil + rename, så siden aldri
@@ -51,8 +51,10 @@ from pathlib import Path
 
 # Filene timesjobben lager i data/. validation.json beholdes hvis WSPR-sjekken feiler.
 DATA_FILES = ["indices.json", "ionosondes.json", "ionosonde_history.json", "wspr.json", "spots.json",
-              "ovation.json", "tec.json", "validation.json"]
-KEEP_IF_MISSING = {"validation.json"}
+              "ovation.json", "tec.json", "validation.json", "riometer.json", "riometer_history.json"]
+# riometer_history.json er medianene bak stille dag-kurven; static_build skriver den forrige videre
+# hvis IRF ikke svarte, men den skal aldri forsvinne.
+KEEP_IF_MISSING = {"validation.json", "riometer_history.json"}
 # Mappene som skrives av andre (serverens kalibrering og VOACAP fra GitHub); lest, aldri skrevet her.
 SHARED_DIRS = ["voacap", "calib"]
 VOACAP_DISPATCH_EVERY_S = 6 * 3600
@@ -62,7 +64,7 @@ STATUS_FILE = "status.json"
 STATUS_HISTORY = 48
 # Kildene static_build henter, etter fila de havner i (mangler fila, feilet kilden).
 SOURCES = {"indices.json": "noaa", "ionosondes.json": "ionosondes", "wspr.json": "wspr", "spots.json": "spots",
-           "ovation.json": "ovation", "tec.json": "tec"}
+           "ovation.json": "ovation", "tec.json": "tec", "riometer.json": "riometer"}
 
 
 def _log(msg: str) -> None:
@@ -165,6 +167,7 @@ class Status:
 def fetch_sources(work: Path, errors: list[str]) -> dict:
     """Hvilke kilder static_build fikk hentet, med feilmeldingen for dem som feilet."""
     keys = {"ionosondes": "ionosonde", "wspr": "WSPR", "spots": "RBN", "ovation": "OVATION", "tec": "TEC",
+            "riometer": "riometer",
             "noaa": "NOAA"}
     out = {}
     for fname, src in SOURCES.items():

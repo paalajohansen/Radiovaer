@@ -874,6 +874,8 @@
   var AURORA_KP0 = 1.5, OVATION_MIN = 10, OVATION_DB = 0.015, OVATION_TAU_H = 1.5, OVATION_MAX_AGE_H = 2;
   var AURORA_MIN_GM = 45, ABSORB_REPORT_K = 30, ABSORB_CAUSES = ["flare", "pca", "aurora"];
   var POLE_LAT = 80.7, POLE_LON = -72.7;
+  // Riometeret i Lycksele retter nordlys og PCA nær stasjonen (som i model.py).
+  var RIO_SCALE_GM = 2, RIO_SCALE_MLON = 15, RIO_TAU_H = 1.5, RIO_MAX_AGE_H = 3, RIO_RATIO = [0.2, 5];
 
   // Pythons round() runder halvdeler til partall; gjør det samme her så API-ene blir like.
   function roundHalfEven(x) {
@@ -933,6 +935,33 @@
     return row[j];
   }
 
+  /* Se riometer_fix i model.py. */
+  function riometerFix(events, t, ahead, kp, subMlon, wOv) {
+    var rio = events.riometer;
+    if (!rio || rio.a30 == null || !rio.time) return null;
+    var age = (t - parseUtc(rio.time)) / 3600e3;
+    if (age > RIO_MAX_AGE_H + ahead || age < -1) return null;
+    var w = Math.exp(-Math.max(0, age) / RIO_TAU_H);
+    var la = +rio.lat, lo = +rio.lon, gm = geomagLat(la, lo), ml = geomagLon(la, lo);
+    var ov = wOv > 0 ? events.ovation : null;
+    var a = ovalA30(gm, mlt(ml, subMlon), kp);
+    if (ov) a = wOv * OVATION_DB * Math.max(0, ovationAt(ov, la, lo) - OVATION_MIN) + (1 - wOv) * a;
+    var mod = a + (events.protons ? dlayerK(la, lo, t, ahead, kp, null, events.protons) / 900 : 0);
+    var flare = events.xray ? dlayerK(la, lo, t, ahead, kp, events.xray, null) / 900 : 0;
+    var obs = Math.max(0, +rio.a30 - flare);
+    return { w: w, gm: gm, mlon: ml, obs: obs, mod: mod, ratio: clamp((obs + 0.1) / (mod + 0.1), RIO_RATIO[0], RIO_RATIO[1]) };
+  }
+
+  /* Se riometer_apply i model.py. */
+  function riometerApply(fix, gm, ml, a) {
+    if (!fix) return a;
+    var dm = ((ml - fix.mlon + 540) % 360 + 360) % 360 - 180;
+    var ws = fix.w * Math.exp(-0.5 * (Math.pow((gm - fix.gm) / RIO_SCALE_GM, 2) + Math.pow(dm / RIO_SCALE_MLON, 2)));
+    if (ws < 0.01) return a;
+    var target = fix.obs >= fix.mod ? Math.max(a + fix.obs - fix.mod, a * fix.ratio) : a * fix.ratio;
+    return a + ws * (target - a);
+  }
+
   function absorptionGeometry(lat, lon) {
     var out = {};
     Object.keys(DLAYER_POINTS).forEach(function (pid) {
@@ -951,6 +980,7 @@
    * Svarer med {ks: [...], parts: {flare, pca, aurora}} som absorption_k i model.py. */
   function absorptionK(passes, dirs, t, ahead, kp, events, subMlon, wOv) {
     var xray = events.xray, protons = events.protons, ov = wOv > 0 ? events.ovation : null;
+    var fix = riometerFix(events, t, ahead, kp, subMlon, wOv);
     var ks = [], parts = { flare: 0, pca: 0, aurora: 0 };
     dirs.forEach(function (pts) {
       var tot = { flare: 0, pca: 0, aurora: 0 };
@@ -958,12 +988,17 @@
         var la = q[0], lo = q[1], gm = q[2], ml = q[3], w = q[4];
         if (!xray && !protons && Math.abs(gm) < AURORA_MIN_GM) return;
         if (xray) tot.flare += w * dlayerK(la, lo, t, ahead, kp, xray, null);
-        if (protons) tot.pca += w * dlayerK(la, lo, t, ahead, kp, null, protons);
+        var pca = protons ? dlayerK(la, lo, t, ahead, kp, null, protons) / 900 : 0, a = 0;
         if (Math.abs(gm) >= AURORA_MIN_GM) {
-          var a = ovalA30(gm, mlt(ml, subMlon), kp);
+          a = ovalA30(gm, mlt(ml, subMlon), kp);
           if (ov) a = wOv * OVATION_DB * Math.max(0, ovationAt(ov, la, lo) - OVATION_MIN) + (1 - wOv) * a;
-          tot.aurora += w * 900 * a;
         }
+        if (fix && Math.abs(gm) >= AURORA_MIN_GM) {
+          var b = riometerApply(fix, gm, ml, a + pca), s = a + pca;
+          if (s > 0) { a = a * b / s; pca = pca * b / s; } else a = b;
+        }
+        tot.pca += w * 900 * pca;
+        tot.aurora += w * 900 * a;
       });
       ABSORB_CAUSES.forEach(function (c) { parts[c] = Math.max(parts[c], passes * tot[c]); });
       ks.push(passes * (tot.flare + tot.pca + tot.aurora));
@@ -1518,7 +1553,7 @@
     VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath, nvisExtra: nvisExtra, nvisMufExtra: nvisMufExtra, shortHop: shortHop, gyroMhz: gyroMhz,
     kpWithEstimate: kpWithEstimate, kpWithSolarwind: kpWithSolarwind, kpWithCme: kpWithCme, cmeWeight: cmeWeight, CME_ERR_H: CME_ERR_H, CME_MISS_H: CME_MISS_H, solarwindWeight: solarwindWeight, newellCoupling: newellCoupling,
     kpFromSolarwind: kpFromSolarwind, stormLevel: stormLevel, SW_L1_KM: SW_L1_KM, SW_RESPONSE_H: SW_RESPONSE_H, SW_MAX_AGE_H: SW_MAX_AGE_H, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esClimate: esClimate, esProb: esProb, groundwaveField: groundwaveField, groundwaveSnr: groundwaveSnr, applyGroundwave: applyGroundwave, GW_GROUNDS: GW_GROUNDS, GW_MAX_KM: GW_MAX_KM, esObliquity: esObliquity, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
-    geomagLon: geomagLon, subsolarMlon: subsolarMlon, mlt: mlt, ovalA30: ovalA30, ovationAt: ovationAt,
+    geomagLon: geomagLon, subsolarMlon: subsolarMlon, mlt: mlt, ovalA30: ovalA30, ovationAt: ovationAt, riometerFix: riometerFix, riometerApply: riometerApply,
     absorptionGeometry: absorptionGeometry, absorptionK: absorptionK, median: median, AZ8: AZ8,
     AURORA_KP0: AURORA_KP0, OVATION_MIN: OVATION_MIN, OVATION_DB: OVATION_DB, ABSORB_REPORT_K: ABSORB_REPORT_K,
     sunElev: sunElev, grayline: grayline, GRAYLINE_MAX_MHZ: GRAYLINE_MAX_MHZ, GRAYLINE_PATHS: GRAYLINE_PATHS,

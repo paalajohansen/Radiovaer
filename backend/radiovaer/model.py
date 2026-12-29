@@ -1530,6 +1530,16 @@ AURORA_MIN_GM = 45.0
 # 30 gir 2 dB på 80 m og 0,15 dB på 20 m.
 ABSORB_REPORT_K = 30.0
 ABSORB_CAUSES = ("flare", "pca", "aurora")
+# Riometeret i Lycksele (`riometer.py`) måler dempningen rett opp ved 30 MHz. Modellens
+# nordlys- og PCA-dempning nær stasjonen rettes mot målingen: full vekt der, mindre jo
+# lenger unna i geomagnetisk bredde (RIO_SCALE_GM grader) og lengde (RIO_SCALE_MLON),
+# siden nordlyset ligger i bånd langs ovalen. Rettingen klinger av med RIO_TAU_H timer
+# fra målingen, og er målingen eldre enn RIO_MAX_AGE_H, brukes den ikke.
+RIO_SCALE_GM = 2.0
+RIO_SCALE_MLON = 15.0
+RIO_TAU_H = 1.5
+RIO_MAX_AGE_H = 3.0
+RIO_RATIO = (0.2, 5.0)
 
 _POLE_LAT, _POLE_LON = 80.7, -72.7
 
@@ -1609,6 +1619,55 @@ def ovation_at(ov: dict, lat: float, lon: float) -> float:
     return float(row[j])
 
 
+def riometer_fix(events: dict, t: datetime, ahead: float, kp: float, sub_mlon: float, w_ov: float) -> dict | None:
+    """Hvor mye modellens nordlys- og PCA-dempning ved riometeret bommer, til `riometer_apply`.
+
+    Svarer med None når det ikke er noen brukbar måling. Ellers {"w": vekt i tid, "gm"/"mlon":
+    stasjonens geomagnetiske koordinater, "obs": målt dempning ved 30 MHz uten modellens
+    flaredempning, "mod": modellens nordlys + PCA der, "ratio": forholdet mellom dem}.
+    """
+    rio = events.get("riometer")
+    if not rio or rio.get("a30") is None or not rio.get("time"):
+        return None
+    tr = datetime.fromisoformat(rio["time"].replace("Z", "+00:00"))
+    age = (t - tr).total_seconds() / 3600
+    # En prognose som starter lenger tilbake (tilbaketesting) får ikke målingen.
+    if age > RIO_MAX_AGE_H + ahead or age < -1:
+        return None
+    w = math.exp(-max(0.0, age) / RIO_TAU_H)
+    la, lo = float(rio["lat"]), float(rio["lon"])
+    gm, ml = geomag_lat(la, lo), geomag_lon(la, lo)
+    xray, protons, ov = events.get("xray"), events.get("protons"), events.get("ovation") if w_ov > 0 else None
+    a = oval_a30(gm, mlt(ml, sub_mlon), kp)
+    if ov:
+        a = w_ov * OVATION_DB * max(0.0, ovation_at(ov, la, lo) - OVATION_MIN) + (1 - w_ov) * a
+    mod = a + (dlayer_k(la, lo, t, ahead, kp, None, protons) / 900 if protons else 0.0)
+    flare = dlayer_k(la, lo, t, ahead, kp, xray, None) / 900 if xray else 0.0
+    obs = max(0.0, float(rio["a30"]) - flare)
+    ratio = _clamp((obs + 0.1) / (mod + 0.1), *RIO_RATIO)
+    return {"w": w, "gm": gm, "mlon": ml, "obs": obs, "mod": mod, "ratio": ratio}
+
+
+def riometer_apply(fix: dict | None, gm: float, ml: float, a: float) -> float:
+    """Nordlys + PCA (dB ved 30 MHz) i et D-lagspunkt, rettet mot riometeret (`riometer_fix`).
+
+    Målte riometeret mer enn modellen, legges forskjellen til (eller ganges med forholdet om
+    det gir mer); målte det mindre, ganges modellen ned. Vekten faller med avstanden fra
+    stasjonen langs og på tvers av ovalen og med tiden siden målingen.
+    """
+    if not fix:
+        return a
+    dm = (ml - fix["mlon"] + 540) % 360 - 180
+    ws = fix["w"] * math.exp(-0.5 * (((gm - fix["gm"]) / RIO_SCALE_GM) ** 2 + (dm / RIO_SCALE_MLON) ** 2))
+    if ws < 0.01:
+        return a
+    if fix["obs"] >= fix["mod"]:
+        target = max(a + fix["obs"] - fix["mod"], a * fix["ratio"])
+    else:
+        target = a * fix["ratio"]
+    return a + ws * (target - a)
+
+
 def absorption_geometry(lat: float, lon: float) -> dict:
     """D-lagspunktene per avstandsklasse og retning (AZ8), med geomagnetiske koordinater.
 
@@ -1633,6 +1692,7 @@ def absorption_k(passes: float, dirs: list, t: datetime, ahead: float, kp: float
     """
     xray, protons, ov = events.get("xray"), events.get("protons"), events.get("ovation")
     ov = ov if w_ov > 0 else None
+    fix = riometer_fix(events, t, ahead, kp, sub_mlon, w_ov)
     ks = []
     parts = {c: 0.0 for c in ABSORB_CAUSES}
     for pts in dirs:
@@ -1642,13 +1702,22 @@ def absorption_k(passes: float, dirs: list, t: datetime, ahead: float, kp: float
                 continue
             if xray:
                 tot["flare"] += w * dlayer_k(la, lo, t, ahead, kp, xray, None)
-            if protons:
-                tot["pca"] += w * dlayer_k(la, lo, t, ahead, kp, None, protons)
+            pca = dlayer_k(la, lo, t, ahead, kp, None, protons) / 900 if protons else 0.0
+            a = 0.0
             if abs(gm) >= AURORA_MIN_GM:
                 a = oval_a30(gm, mlt(ml, sub_mlon), kp)
                 if ov:
                     a = w_ov * OVATION_DB * max(0.0, ovation_at(ov, la, lo) - OVATION_MIN) + (1 - w_ov) * a
-                tot["aurora"] += w * 900 * a
+            if fix and abs(gm) >= AURORA_MIN_GM:
+                # Riometeret retter nordlys og PCA sammen; det nye fordeles som før, og
+                # er det helt nytt (modellen hadde null), regnes det som nordlys.
+                b = riometer_apply(fix, gm, ml, a + pca)
+                if a + pca > 0:
+                    a, pca = a * b / (a + pca), pca * b / (a + pca)
+                else:
+                    a = b
+            tot["pca"] += w * 900 * pca
+            tot["aurora"] += w * 900 * a
         for c in ABSORB_CAUSES:
             parts[c] = max(parts[c], passes * tot[c])
         ks.append(passes * sum(tot.values()))

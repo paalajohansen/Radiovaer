@@ -10,7 +10,9 @@ F10.7 og CME-er på vei fra NASA DONKI), `ionosondes.json` (målt foF2 med døgn
 `wspr.json` (hvilke bånd som gikk siste time, fra WSPR-spotter),
 `spots.json` (det samme fra Reverse Beacon Network og DX-cluster),
 `ovation.json` (NOAAs nordlysvarsel, for nordlysdempning langs banen) og `tec.json`
-(siste TEC-kart fra GNSS, NOAA GloTEC; se tec.py). Avslutter
+(siste TEC-kart fra GNSS, NOAA GloTEC; se tec.py) og `riometer.json` (målt nordlys- og
+PCA-dempning fra riometeret i Lycksele, med medianene bak stille dag-kurven i
+`riometer_history.json` i samme mappe som forrige ionosondehistorikk). Avslutter
 med feilkode hvis NOAA ikke svarte i det hele tatt, slik at publiseringen
 hopper over datafilene og serveren beholder forrige gode versjon. Feiler bare
 ionosondene, skrives indeksene likevel, og siden viser ren modell.
@@ -34,6 +36,7 @@ from . import gfz as gfzsrc
 from .gfz import fetch_gfz
 from .ionosondes import fetch_export, fetch_raw, stations_with_profiles, update_history
 from .ovation import fetch_ovation, summary as ovation_summary
+from . import riometer as riosrc
 from .solarwind import fetch_solarwind
 from .swpc import SwpcClient
 from . import spots as spotsrc
@@ -142,6 +145,32 @@ def write_tec(out: Path) -> None:
         print(f"Fikk ikke hentet TEC-kart: {e}", file=sys.stderr)
 
 
+def write_riometer(out: Path, prev_src: str | None) -> None:
+    """riometer.json og historikken bak stille dag-kurven. Forrige historikk ligger ved siden av
+    forrige ionosondehistorikk (nettmappens data/). Svarer ikke IRF, skrives den forrige videre."""
+    now = datetime.now(timezone.utc)
+    prev = None
+    if prev_src and not prev_src.startswith("http"):
+        try:
+            prev = json.loads((Path(prev_src).parent / "riometer_history.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            prev = None
+    try:
+        hist, errors = riosrc.update_history(prev, now)
+    except Exception as e:  # noqa: BLE001 - siden virker uten riometeret
+        hist, errors = prev, [f"riometer: {e}"]
+    if hist:
+        (out / "riometer_history.json").write_text(json.dumps(hist, separators=(",", ":")), encoding="utf-8")
+    for e in errors:
+        print(f"Riometeret: {e}", file=sys.stderr)
+    if not hist:
+        print("Fikk ikke hentet riometeret i Lycksele", file=sys.stderr)
+        return
+    rio = riosrc.build(hist, now)
+    _write(out / "riometer.json", rio)
+    print(f"Skrev riometer.json: {riosrc.summary(rio)}")
+
+
 def main(argv: list[str]) -> int:
     if len(argv) not in (2, 3):
         print("Bruk: python -m radiovaer.static_build <datamappe> [forrige ionosonde_history.json]", file=sys.stderr)
@@ -197,6 +226,7 @@ def main(argv: list[str]) -> int:
     except Exception as e:  # noqa: BLE001 - siden virker uten OVATION
         print(f"Fikk ikke hentet OVATION-nordlysvarselet: {e}", file=sys.stderr)
     write_tec(out)
+    write_riometer(out, argv[2] if len(argv) == 3 else None)
     return 0
 
 
