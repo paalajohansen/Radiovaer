@@ -97,7 +97,7 @@ function health(string $site, int $now, ?callable $rqso = null): array
     $src = $st['sources'] ?? [];
     if ($src) {
         $labels = ['noaa' => 'NOAA', 'ionosondes' => 'ionosonder', 'wspr' => 'WSPR', 'spots' => 'RBN/DX-cluster',
-            'ovation' => 'OVATION', 'tec' => 'TEC'];
+            'ovation' => 'OVATION', 'tec' => 'TEC', 'riometer' => 'riometer (Lycksele)'];
         $bad = [];
         $why = [];
         foreach ($src as $k => $v) {

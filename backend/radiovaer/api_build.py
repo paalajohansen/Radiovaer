@@ -120,6 +120,10 @@ class Inputs:
         self.ovation = _read(data_dir / "ovation.json")
         if self.ovation:
             self.events["ovation"] = self.ovation
+        # Målt dempning fra riometeret i Lycksele retter nordlys og PCA nær stasjonen.
+        self.riometer = _read(data_dir / "riometer.json")
+        if self.riometer and self.riometer.get("a30") is not None:
+            self.events["riometer"] = self.riometer
         self.vsfi = model.sfi_from_ssn(self.meta["ssn"]) if self.meta else None
         # Halvtimesoppløsning og WSPR-justering brukes når modellen har dem, slik siden gjør.
         self.step = 30 if "step_minutes" in inspect.signature(model.forecast).parameters else 60
@@ -203,6 +207,7 @@ def forecast_doc(inp: Inputs, lat: float, lon: float, place: dict) -> dict:
             if inp.tec and any(c.get("tec") for c in nc.values()) else None,
             "wspr": inp.use_wspr,
             "ovation": inp.ovation["time"] if inp.ovation else None,
+            "riometer": riometer_summary(inp.riometer),
             # Hvilke spotkilder justeringen bygger på (wspr, rbn, dxc).
             "spot_sources": inp.spot_sources if inp.use_wspr else [],
             "calibration": {"generated_at": inp.cal.get("generated_at"), "groups": inp.cal.get("groups")}
@@ -213,6 +218,16 @@ def forecast_doc(inp: Inputs, lat: float, lon: float, place: dict) -> dict:
         },
         "forecast": [_step(s) for s in steps],
     }
+
+
+def riometer_summary(rio: dict | None, series: bool = False) -> dict | None:
+    """Riometeret i Lycksele i API-et: siste måling (null mens stille dag-kurven bygges)."""
+    if not rio:
+        return None
+    out = {k: rio.get(k) for k in ("name", "lat", "lon", "mhz", "time", "a_db", "a30", "qdc_days", "status", "source")}
+    if series:
+        out["series"] = rio.get("series", [])
+    return out
 
 
 def index_doc(inp: Inputs) -> dict:
@@ -254,6 +269,7 @@ def spaceweather_doc(inp: Inputs) -> dict:
         "ovation": {"time": inp.ovation["time"], "observed": inp.ovation.get("observed"),
                     "north_max": max(max(r) for r in inp.ovation["north"]),
                     "south_max": max(max(r) for r in inp.ovation["south"])} if inp.ovation else None,
+        "riometer": riometer_summary(inp.riometer, series=True),
         "solar_wind": ix.get("solar_wind"),
         "cme": ix.get("cme"),
         "gfz": ix.get("gfz"),

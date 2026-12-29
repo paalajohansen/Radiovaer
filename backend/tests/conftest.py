@@ -5,7 +5,7 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def no_space_weather_network(monkeypatch):
-    """Testene skal aldri hente røntgen-, proton-, Kp-, Es-, GFZ- eller DONKI-data fra nettet."""
+    """Testene skal aldri hente røntgen-, proton-, Kp-, Es-, GFZ-, DONKI- eller riometerdata fra nettet."""
     from radiovaer import static_build
 
     monkeypatch.setattr(static_build, "fetch_events", lambda: {"errors": []})
@@ -13,6 +13,7 @@ def no_space_weather_network(monkeypatch):
                                                        "sources": {}, "sondes": []})
     monkeypatch.setattr(static_build, "fetch_gfz", lambda **_k: {"errors": []})
     monkeypatch.setattr(static_build, "fetch_cme", lambda **_k: None)
+    monkeypatch.setattr(static_build.riosrc, "update_history", lambda prev, now, client=None: (prev, ["riometer: frakoblet i test"]))
     # DIAS (dias.py): ingen ionosonder derfra med mindre testen sier noe annet.
     from radiovaer import dias
 

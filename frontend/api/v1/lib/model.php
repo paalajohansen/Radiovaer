@@ -1217,6 +1217,12 @@ const OVATION_MAX_AGE_H = 2.0;
 const AURORA_MIN_GM = 45.0;
 const ABSORB_REPORT_K = 30.0;
 const ABSORB_CAUSES = ['flare', 'pca', 'aurora'];
+// Riometeret i Lycksele retter nordlys og PCA nær stasjonen (som i model.py).
+const RIO_SCALE_GM = 2.0;
+const RIO_SCALE_MLON = 15.0;
+const RIO_TAU_H = 1.5;
+const RIO_MAX_AGE_H = 3.0;
+const RIO_RATIO = [0.2, 5.0];
 const POLE_LAT = 80.7;
 const POLE_LON = -72.7;
 
@@ -1281,6 +1287,38 @@ function ovation_at(array $ov, float $lat, float $lon): float
     return (float)$row[$j];
 }
 
+/** Se riometer_fix i model.py. */
+function riometer_fix(array $events, float $t, float $ahead, float $kp, float $subMlon, float $wOv): ?array
+{
+    $rio = $events['riometer'] ?? null;
+    if (!$rio || !isset($rio['a30']) || empty($rio['time'])) return null;
+    $age = ($t - parse_time($rio['time'])) / 3600;
+    if ($age > RIO_MAX_AGE_H + $ahead || $age < -1) return null;
+    $w = exp(-max(0.0, $age) / RIO_TAU_H);
+    $la = (float)$rio['lat']; $lo = (float)$rio['lon'];
+    $gm = geomag_lat($la, $lo); $ml = geomag_lon($la, $lo);
+    $xray = $events['xray'] ?? null; $protons = $events['protons'] ?? null;
+    $ov = $wOv > 0 ? ($events['ovation'] ?? null) : null;
+    $a = oval_a30($gm, mlt($ml, $subMlon), $kp);
+    if ($ov) $a = $wOv * OVATION_DB * max(0.0, ovation_at($ov, $la, $lo) - OVATION_MIN) + (1 - $wOv) * $a;
+    $mod = $a + ($protons ? dlayer_k($la, $lo, $t, $ahead, $kp, null, (float)$protons) / 900 : 0.0);
+    $flare = $xray ? dlayer_k($la, $lo, $t, $ahead, $kp, (float)$xray, null) / 900 : 0.0;
+    $obs = max(0.0, (float)$rio['a30'] - $flare);
+    $ratio = clamp(($obs + 0.1) / ($mod + 0.1), RIO_RATIO[0], RIO_RATIO[1]);
+    return ['w' => $w, 'gm' => $gm, 'mlon' => $ml, 'obs' => $obs, 'mod' => $mod, 'ratio' => $ratio];
+}
+
+/** Se riometer_apply i model.py. */
+function riometer_apply(?array $fix, float $gm, float $ml, float $a): float
+{
+    if (!$fix) return $a;
+    $dm = fmod(fmod($ml - $fix['mlon'] + 540, 360) + 360, 360) - 180;
+    $ws = $fix['w'] * exp(-0.5 * ((($gm - $fix['gm']) / RIO_SCALE_GM) ** 2 + ($dm / RIO_SCALE_MLON) ** 2));
+    if ($ws < 0.01) return $a;
+    $target = $fix['obs'] >= $fix['mod'] ? max($a + $fix['obs'] - $fix['mod'], $a * $fix['ratio']) : $a * $fix['ratio'];
+    return $a + $ws * ($target - $a);
+}
+
 function absorption_geometry(float $lat, float $lon): array
 {
     $out = [];
@@ -1302,6 +1340,7 @@ function absorption_k(float $passes, array $dirs, float $t, float $ahead, float 
 {
     $xray = $events['xray'] ?? null; $protons = $events['protons'] ?? null;
     $ov = $wOv > 0 ? ($events['ovation'] ?? null) : null;
+    $fix = riometer_fix($events, $t, $ahead, $kp, $subMlon, $wOv);
     $ks = [];
     $parts = ['flare' => 0.0, 'pca' => 0.0, 'aurora' => 0.0];
     foreach ($dirs as $pts) {
@@ -1309,12 +1348,19 @@ function absorption_k(float $passes, array $dirs, float $t, float $ahead, float 
         foreach ($pts as [$la, $lo, $gm, $ml, $w]) {
             if (!$xray && !$protons && abs($gm) < AURORA_MIN_GM) continue;
             if ($xray) $tot['flare'] += $w * dlayer_k($la, $lo, $t, $ahead, $kp, (float)$xray, null);
-            if ($protons) $tot['pca'] += $w * dlayer_k($la, $lo, $t, $ahead, $kp, null, (float)$protons);
+            $pca = $protons ? dlayer_k($la, $lo, $t, $ahead, $kp, null, (float)$protons) / 900 : 0.0;
+            $a = 0.0;
             if (abs($gm) >= AURORA_MIN_GM) {
                 $a = oval_a30($gm, mlt($ml, $subMlon), $kp);
                 if ($ov) $a = $wOv * OVATION_DB * max(0.0, ovation_at($ov, $la, $lo) - OVATION_MIN) + (1 - $wOv) * $a;
-                $tot['aurora'] += $w * 900 * $a;
             }
+            if ($fix && abs($gm) >= AURORA_MIN_GM) {
+                $b = riometer_apply($fix, $gm, $ml, $a + $pca);
+                if ($a + $pca > 0) { $s = $a + $pca; $a = $a * $b / $s; $pca = $pca * $b / $s; }
+                else $a = $b;
+            }
+            $tot['pca'] += $w * 900 * $pca;
+            $tot['aurora'] += $w * 900 * $a;
         }
         foreach (ABSORB_CAUSES as $c) $parts[$c] = max($parts[$c], $passes * $tot[$c]);
         $ks[] = $passes * array_sum($tot);
