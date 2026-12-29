@@ -4,10 +4,10 @@ Knowledge, Information).
 CCMC kjører modellen WSA-ENLIL+Cone for hver CME som kan treffe noe. Kjøringene ligger åpent
 (uten nøkkel) som JSON:
 
-    https://kauai.ccmc.gsfc.nasa.gov/DONKI/WS/get/WSAEnlilSimulations?startDate=2026-12-22&endDate=2026-12-29
-    https://kauai.ccmc.gsfc.nasa.gov/DONKI/WS/get/IPS?startDate=2026-12-22&endDate=2026-12-29&location=Earth
+    https://ccmc.gsfc.nasa.gov/DONKI/WS/get/WSAEnlilSimulations?startDate=2026-12-22&endDate=2026-12-29
+    https://ccmc.gsfc.nasa.gov/DONKI/WS/get/IPS?startDate=2026-12-22&endDate=2026-12-29&location=Earth
 
-En kjøring har `cmeInputs` (CME-ene, med `cmeid`, `cmeStartTime` og `speed`),
+En kjøring har `cmeInputs` (CME-ene, med `CMEID`, `cmeStartTime` og `speed`),
 `estimatedShockArrivalTime` (når sjokket ventes ved jorda, null hvis den bommer),
 `isEarthGB` (bare et streifslag), `estimatedDuration` (timer) og anslått Kp `kp_90`,
 `kp_135` og `kp_180` (for tre retninger på magnetfeltet i CME-en; 180 er rett sørover,
@@ -28,7 +28,8 @@ import httpx
 
 from .swpc import _parse_time
 
-BASE = "https://kauai.ccmc.gsfc.nasa.gov/DONKI/WS/get"
+# kauai.ccmc.gsfc.nasa.gov videresender hit; den direkte adressen svarer raskere.
+BASE = "https://ccmc.gsfc.nasa.gov/DONKI/WS/get"
 ENLIL_URL = f"{BASE}/WSAEnlilSimulations"
 IPS_URL = f"{BASE}/IPS"
 SOURCE = "NASA CCMC DONKI (WSA-ENLIL)"
@@ -60,7 +61,7 @@ def _num(x) -> float | None:
 
 
 def _cme_ids(sim: dict) -> list[str]:
-    ids = [str(c.get("cmeid") or c.get("associatedCMEID") or "") for c in sim.get("cmeInputs") or []]
+    ids = [str(c.get("CMEID") or c.get("cmeid") or "") for c in sim.get("cmeInputs") or []]
     ids = [i for i in ids if i]
     return ids or [str(sim.get("simulationID") or "")]
 
@@ -104,7 +105,7 @@ def summarize(sims: list, ips: list, now: datetime) -> dict:
         if (now - at).total_seconds() > KEEP_AFTER_H * 3600:
             continue
         kps = {k: _num(s.get(k)) for k in ("kp_90", "kp_135", "kp_180")}
-        glancing = bool(s.get("isEarthGB"))
+        glancing = bool(s.get("isEarthGB") or s.get("isEarthMinorImpact"))
         kp = kps["kp_135"]
         if kp is None:
             known = [v for v in kps.values() if v is not None]
@@ -133,7 +134,7 @@ def summarize(sims: list, ips: list, now: datetime) -> dict:
 
 
 def fetch_cme(client: httpx.Client | None = None, now: datetime | None = None) -> dict:
-    client = client or httpx.Client(timeout=30, headers={"User-Agent": "radiovaer/0.1"})
+    client = client or httpx.Client(timeout=60, follow_redirects=True, headers={"User-Agent": "radiovaer/0.1"})
     now = now or datetime.now(timezone.utc)
     q = {"startDate": (now - timedelta(days=LOOKBACK_DAYS)).date().isoformat(),
          "endDate": (now + timedelta(days=1)).date().isoformat()}
