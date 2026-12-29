@@ -9,7 +9,8 @@ def no_space_weather_network(monkeypatch):
     from radiovaer import static_build
 
     monkeypatch.setattr(static_build, "fetch_events", lambda: {"errors": []})
-    monkeypatch.setattr(static_build, "fetch_es", lambda: {"time": "2026-10-12T12:00:00Z", "window_min": 60, "cells": []})
+    monkeypatch.setattr(static_build, "fetch_es", lambda: {"time": "2026-10-12T12:00:00Z", "window_min": 60, "source": "", "cells": [],
+                                                       "sources": {}, "sondes": []})
     monkeypatch.setattr(static_build, "fetch_gfz", lambda **_k: {"errors": []})
     monkeypatch.setattr(static_build, "fetch_cme", lambda **_k: None)
     # DIAS (dias.py): ingen ionosonder derfra med mindre testen sier noe annet.

@@ -152,6 +152,8 @@ def add_sources(es: dict | None, spots: dict | None, raw_sondes: list | None, no
     now = now or datetime.now(timezone.utc)
     out = es or {"time": now.replace(microsecond=0).isoformat().replace("+00:00", "Z"), "window_min": WINDOW_MIN,
                  "source": "", "cells": [], "sources": {}, "sondes": []}
+    out.setdefault("sources", {})
+    out.setdefault("cells", [])
     names = [out["source"]] if out.get("source") else []
     if spots and spots.get("links"):
         extra = link_cells(spots["links"], spots["time"])
