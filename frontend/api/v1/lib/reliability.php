@@ -340,10 +340,15 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
             if ($r0 === 3 && in_array($name, $tr['gl'] ?? [], true)) $r0 = 2;
             $mf = rel_muf_smooth($hours, $i, $b['mhz'], $cls === 'nvis' ? $name : null);
             $lufF = $snr === null && isset($pd['luf']) ? rel_luf((float)$pd['luf'], $b['mhz']) : null;
-            // Spotter mot målet løfter MUF-leddet gradvis (rel_spot_q), i stedet for å slå det av.
+            $gwSnr = $pd['groundwave']['snr'][$name] ?? null;
+            $pgw = $gwSnr === null ? 0.0 : norm_cdf(((float)$gwSnr - $levels[0]) / GW_SIGMA_DB);
+            // Spotter mot målet løfter MUF-leddet gradvis (rel_spot_q), i stedet for å slå det av. På kort
+            // hold, der bakkebølgen alene kan forklare spottene (P_gw), sier de tilsvarende mindre om
+            // ionosfæren: ellers fikk 40 m på 30 km 99 % via ionosfæren med MUF 3,5 MHz.
             $mfEff = $mf;
             if ($spotObs !== null) {
                 $q = $spotTime === null ? 0.0 : rel_spot_q($spotObs[$name] ?? null, $km, (parse_time($h['time']) - $spotTime) / 3600);
+                $q *= 1 - $pgw;
                 $c['spot_q'] = $q;
                 $sso = $spotObs[$name]['snr'] ?? null;
                 if ($sso !== null && $snr !== null) $c['spot_snr'] = (float)$sso + (float)($tr['db'][$name] ?? $db);
@@ -351,7 +356,6 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
             }
             // Bakkebølgen (apply_groundwave i model.php) er en egen vei, uavhengig av ionosfæren: sjansen via
             // ionosfæren regnes med ratingen før bakkebølgen hevet den, og så er QSO mulig om én av dem bærer.
-            $gwSnr = $pd['groundwave']['snr'][$name] ?? null;
             $lift = (int)($tr['gw'][$name] ?? 0);
             $cs = $c;
             if ($lift > 0) {
@@ -362,7 +366,6 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
             $parts = rel_parts($cs, $snr, $r0, $mfEff, $levels, $lufF);
             $rel = (int)round(100 * rel_mix($parts, $w));
             $relSky = $cls === null ? $rel : rel_recal($cal, $cls, $ahead, $rel, $name);
-            $pgw = $gwSnr === null ? 0.0 : norm_cdf(((float)$gwSnr - $levels[0]) / GW_SIGMA_DB);
             // Sporadisk E er også en egen vei når båndet går via F2 eller ikke er hevet av Es (for den modusen):
             // ellers kunne FT8, som når opp via F2 og derfor ikke får Es-løftet, få lavere sjanse enn CW, som får det.
             $pes = (empty($cs['es']) && !empty($c['es_p'])) ? (float)$c['es_p'] / 100 : 0.0;

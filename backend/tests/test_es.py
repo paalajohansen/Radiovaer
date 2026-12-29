@@ -99,12 +99,30 @@ def test_ionosonde_foes_opens_or_closes():
     strong = _eu_prob(59.9, 10.7, t, 50.2, sondes=[{**near, "foes": 11.0}])  # 11 × 4,8 ≈ 53 MHz
     assert strong > 0.75 and model.es_rating(strong) == 2
     patchy = _eu_prob(59.9, 10.7, t, 50.2, sondes=[{**near, "foes": 9.0}])  # ≈ 43 MHz: 86 % av 6 m
-    assert 0.35 < patchy < 0.45
+    assert 0.4 < patchy < 0.6 and patchy < strong
     weak = _eu_prob(59.9, 10.7, t, 50.2, sondes=[{**near, "foes": 3.0}])
     assert weak < clim * 0.4
     # Ingen foEs (ikke tolket) sier ingenting; det gjør heller ikke en ionosonde langt unna.
     assert _eu_prob(59.9, 10.7, t, 50.2, sondes=[{**near, "foes": None}]) == pytest.approx(clim)
     assert _eu_prob(59.9, 10.7, t, 50.2, sondes=[{**near, "lat": 37.0, "lon": -6.0, "foes": 11.0}]) == pytest.approx(clim)
+
+
+def test_no_jump_at_the_edge_of_an_ionosonde_or_cell():
+    # Rimelighetssjekken 2026-12-29: Tromsø 40 m 700 km 81 %, 800 km 1 %, fordi midtpunktet gikk fra
+    # 356 til 406 km fra ionosonden i Tromsø (ES_SONDE_KM 400). Nå avtar vekten gradvis.
+    t = datetime(2026, 12, 29, 3, tzinfo=timezone.utc)
+    sonde = [{"code": "TR169", "lat": 69.6, "lon": 19.2, "foes": 4.0, "time": "2026-12-29T02:55:00Z"}]
+    cell = [{"mhz": 18.1, "lat": 69.6, "lon": 19.2, "n": 4, "time": "2026-12-29T02:55:00Z"}]
+    for ev, f, r in ((dict(sondes=sonde), 7.1, model.ES_SONDE_KM), (dict(cells=cell), 10.12, model.ES_RADIUS_KM)):
+        ps = []
+        for km in range(0, int(2 * r), 20):
+            mid = model.destination(69.6, 19.2, 0, km)
+            ps.append(model.es_prob([mid], t, f, 800, 0.01, ev.get("cells"), ev.get("sondes")))
+        assert ps[0] > 0.6 and ps[-1] == pytest.approx(0.01)
+        assert max(abs(a - b) for a, b in zip(ps, ps[1:])) < 0.06  # høyst 6 prosentpoeng per 20 km
+    # foEs rett under eller over det båndet krever: heller ikke sprang i sjansen.
+    qs = [model.es_prob([(69.6, 19.2)], t, 7.1, 800, 0.01, None, [{**sonde[0], "foes": fo / 100}]) for fo in range(100, 300, 5)]
+    assert max(abs(a - b) for a, b in zip(qs, qs[1:])) < 0.1
 
 
 def test_sondes_pick_newest_foes_also_without_fof2():

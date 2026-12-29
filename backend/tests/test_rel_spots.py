@@ -142,3 +142,29 @@ def test_stored_full_recal_does_not_lift_over_muf(data, tmp_path):
     s = json.loads(subprocess.run(["php", "-r", code], capture_output=True, text=True, check=True, env=env).stdout)
     assert s["by_rule"]["over_muf"] == 0 and s["by_rule"]["rating"] == 0
     assert not [f for f in s["all"] if f.get("cause") == "recal"]
+
+
+GW_RUN = r"""
+require "%(lib)s/sanity.php"; use Radiovaer as M;
+$now = %(now)d; $lat = 59.91; $lon = 10.75; $d = "%(data)s";
+// 40 m-spotter på kort hold rundt Oslo: bakkebølgen alene forklarer dem.
+$b = M\destination($lat, $lon, 0.0, 30.0);
+$cells = [['lat' => 59.95, 'lon' => 10.8, 'band' => '40m', 'src' => 'rbn', 'act' => 8, 'nvis' => [8, 40.0]]];
+$t = M\iso((float)$now - 600);
+file_put_contents("$d/spots.json", json_encode(['time' => $t, 'sources' => ['rbn' => ['time' => $t]], 'cells' => $cells, 'links' => []]));
+$fc = M\sanity_forecast_runner($d, $now)($lat, $lon, $b, 'ft8');
+$c = $fc['hours'][0]['paths']['target']['bands']['40m'];
+echo json_encode(['muf' => $fc['hours'][0]['paths']['target']['muf'], 'rel' => $c['rel'], 'basis' => $c['rel_basis']]);
+"""
+
+
+def test_groundwave_explains_short_spots_not_the_ionosphere(data):
+    # Rimelighetssjekken 29. des. 2026: 40 m på 30 km fikk 99 % via ionosfæren med MUF 3,5 MHz, fordi
+    # spotter på 30 km (bakkebølge) løftet MUF-leddet. Nå teller spottene bare for det bakkebølgen ikke forklarer.
+    code = GW_RUN % {"lib": LIB, "now": NOW, "data": data}
+    env = {**os.environ, "RADIOVAER_NO_LIVE_WSPR": "1", "RADIOVAER_NO_RQSO": "1"}
+    out = json.loads(subprocess.run(["php", "-r", code], capture_output=True, text=True, check=True, env=env).stdout)
+    (data / "spots.json").unlink()
+    b = out["basis"]
+    assert out["muf"] < 7.1 / 1.3 and b["groundwave"] >= 90 and out["rel"] >= 90
+    assert b.get("spot_q", 0) < 0.2 and b["sky"] < 30
