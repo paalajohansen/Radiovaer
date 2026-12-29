@@ -435,6 +435,7 @@
       else if (eta > now) head = "CME på vei, ventes " + utcWhen(a.eta) + " (±" + M.CME_ERR_H + " t)";
       else head = "CME ventet " + utcWhen(a.eta) + ", ikke målt ennå";
       return "<b>" + head + "</b> · NASA-modellen WSA-ENLIL anslår " + cmeKpText(a) + (a.glancing ? ", streifslag" : "") +
+        (!a.observed && a.p != null ? ". Slike varsler har truffet i " + Math.round(a.p * 100) + " % av tilfellene" : "") +
         (a.speed ? " (" + a.speed + " km/s fra sola)" : "") + ". MUF kan falle og nordlige stier bli dempet i timene etter. " +
         "Prognosen regner med det" + (a.observed ? "" : ", og solvinden ved L1 bekrefter det omtrent en time før") + ".";
     });

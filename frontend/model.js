@@ -713,11 +713,11 @@
   function cmeWeight(a, t, now) {
     var at = parseUtc(a.observed || a.eta);
     if (!a.observed && now - at > CME_MISS_H * 3600e3) return 0;
-    var h = (t - at) / 3600e3, lo = a.observed ? 0 : -CME_ERR_H;
+    var h = (t - at) / 3600e3, lo = a.observed ? 0 : -CME_ERR_H, p = a.observed || a.p == null ? 1 : a.p;
     if (h <= lo) return 0;
-    if (h < CME_RESPONSE_H) return (h - lo) / (CME_RESPONSE_H - lo);
-    if (h < CME_RESPONSE_H + CME_HOLD_H) return 1;
-    return Math.exp(-(h - CME_RESPONSE_H - CME_HOLD_H) / CME_TAU_H);
+    if (h < CME_RESPONSE_H) return p * (h - lo) / (CME_RESPONSE_H - lo);
+    if (h < CME_RESPONSE_H + CME_HOLD_H) return p;
+    return p * Math.exp(-(h - CME_RESPONSE_H - CME_HOLD_H) / CME_TAU_H);
   }
   function kpWithCme(kpAt, cme, now) {
     var arr = ((cme && cme.arrivals) || []).filter(function (a) { return a.kp != null && a.eta; });

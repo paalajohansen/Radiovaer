@@ -51,6 +51,7 @@ require_once __DIR__ . '/ringqso.php';    // rapportene fra ringqso som kilde (r
 require_once __DIR__ . '/spotstore.php';  // eget spottarkiv (spot_pairs, spot_long)
 require_once __DIR__ . '/calib_gw.php';   // bakkebølgen mot ringqso under 50 km (calibration.json "gw")
 require_once __DIR__ . '/calib_muf.php';  // MUF-grensen på kort hold (calibration.json "muf")
+require_once __DIR__ . '/calib_cme.php';  // ENLIL-anslagene fra DONKI mot målt Kp (calibration.json "cme")
 require_once __DIR__ . '/tune.php';       // parametrene i sjansen for QSO mot ringqso (calibration.json "tune")
 
 const CALIB_VERSION = 1;
@@ -759,6 +760,12 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
     $msg = 'logget ' . count($logged) . ' timer (' . array_sum($logged) . ' grupper)';
     $msg .= "; $store";
     $msg .= ', ' . calib_dist_log($db, $dataDir, $now, $distFetch) . ' timer per avstand';
+    try {
+        [$nc, $nk] = cme_log($db, calib_read_json("$dataDir/indices.json"), $now);
+        $msg .= ", $nc CME-anslag og $nk Kp-blokker lagret";
+    } catch (\Throwable $e) {
+        $msg .= '; CME-logging feilet: ' . $e->getMessage();
+    }
     $age = $cal ? $now - (int)parse_time($cal['generated_at']) : PHP_INT_MAX;
     if ($force || $age >= CALIB_EVERY_S) {
         $new = calib_compute(calib_rows($db, $now - CALIB_WINDOW_D * 86400), $cal, $now);
@@ -768,6 +775,12 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
         $new['muf'] = calib_muf_compute(calib_muf_rows($db, $now - CALIB_WINDOW_D * 86400), $cal['muf'] ?? null, $now);
         // Bakkebølgen mot QSO-rapporter på under 50 km (calib_gw.php).
         $new['gw'] = calib_gw_compute(calib_gw_rows($db, $now - CALIB_WINDOW_D * 86400), $cal['gw'] ?? null, $now);
+        // Hvor godt ENLIL-anslagene for CME-er treffer (calib_cme.php).
+        try {
+            $new['cme'] = cme_calib_compute($db, $now);
+        } catch (\Throwable $e) {
+            $new['cme'] = ($cal['cme'] ?? null);
+        }
         $new['recal'] = verify_recal($db, $now); // etterjustering av prosentene (verify.php)
         // Parametrene i sjansen for QSO, prøvd mot QSO-rapportene fra ringqso (tune.php). Feiler det,
         // beholdes de forrige.
@@ -794,6 +807,6 @@ function calib_run(\PDO $db, string $dataDir, int $now, ?array $sources = null, 
     $msg .= "; {$stations['stations']} stasjonsnivåer";
     calib_write("$dataDir/calib/accuracy.json", calib_accuracy($db, $now, $cal) + ['by_lead' => conf_by_lead($db, $now),
         'reliability' => verify_report($db, $now), 'by_distance' => calib_dist_accuracy($db, $now, $cal),
-        'rqso' => rqso_report($db, $now), 'tune' => isset($cal['tune']) ? array_diff_key($cal['tune'], ['tried' => 1]) + ['tried_n' => count($cal['tune']['tried'] ?? [])] : null]);
+        'rqso' => rqso_report($db, $now), 'cme' => $cal['cme'] ?? null, 'tune' => isset($cal['tune']) ? array_diff_key($cal['tune'], ['tried' => 1]) + ['tried_n' => count($cal['tune']['tried'] ?? [])] : null]);
     return $msg;
 }

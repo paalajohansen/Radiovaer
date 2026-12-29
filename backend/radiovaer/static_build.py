@@ -31,7 +31,7 @@ from . import model
 from . import dias as diassrc
 from . import es as essrc
 from .es import fetch_es
-from .donki import fetch_cme
+from .donki import apply_calib as apply_cme_calib, fetch_cme
 from .events import fetch_events
 from . import gfz as gfzsrc
 from .gfz import fetch_gfz
@@ -200,6 +200,14 @@ def main(argv: list[str]) -> int:
         print("NOAA SWPC svarte ikke: " + "; ".join(data["errors"]), file=sys.stderr)
         return 1
     out.mkdir(parents=True, exist_ok=True)
+    # Det kalibreringen har lært om ENLIL-anslagene (calib/calibration.json "cme", calib_cme.php).
+    try:
+        cal = json.loads((out / "calib" / "calibration.json").read_text(encoding="utf-8")).get("cme")
+        data["cme"] = apply_cme_calib(data["cme"], cal)
+    except FileNotFoundError:
+        pass
+    except Exception as e:  # noqa: BLE001 - ulært er også greit
+        print(f"Fikk ikke brukt CME-kalibreringen: {e}", file=sys.stderr)
     _write(out / "indices.json", data)
     print(f"Skrev indices.json: SFI {data['sfi']}, Kp {data['kp_now']}, kilde {data['source']}, "
           f"røntgen {data['xray'] and data['xray']['flux']}, protoner {data['protons'] and data['protons']['flux']}, "
