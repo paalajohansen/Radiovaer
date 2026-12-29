@@ -1105,10 +1105,12 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
     levels = station["levels"] if station else SNR_LEVELS
     cal = [offsets.get(VOACAP_BANDS[k].name, 0.0) + station_band_db(station, VOACAP_BANDS[k].name) for k in order]
     raw = {}
+    snr_cal = {}
     for k, f in enumerate(freqs):
         s = _snr_at(freqs, snr, max(freqs[peak], f / ratio)) if k > peak else snr[k]
         raw[VOACAP_BANDS[order[k]].name] = round(s, 1)
         r = snr_rate(s + cal[k], levels)
+        snr_cal[VOACAP_BANDS[order[k]].name] = s + cal[k]
         if f > muf + (nvis_extra(VOACAP_BANDS[order[k]].name, mx)[0] if nvis else 0.0):
             r = min(r, 1)
         bands[VOACAP_BANDS[order[k]].name] = {"rating": r, "es": False}
@@ -1130,7 +1132,8 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
         k = next(k for k in range(1, peak + 1) if snr[k] >= good)
         w = (good - snr[k - 1]) / (snr[k] - snr[k - 1])
         luf = freqs[k - 1] * (freqs[k] / freqs[k - 1]) ** w
-    out = {"muf": round(muf, 2), "luf": round(min(luf, muf), 2), "bands": bands}
+    out = {"muf": round(muf, 2), "luf": round(min(luf, muf), 2), "bands": bands,
+           "snr_cal": {"levels": list(levels), "snr": snr_cal}}  # til apply_absorption, fjernes der
     if trace:
         out["snr"] = raw
     return out
@@ -1372,16 +1375,29 @@ def dlayer_k(lat: float, lon: float, t: datetime, hours_ahead: float, kp: float,
     return k
 
 
+def absorption_rating(rating: int, loss: float, sc: dict | None, name: str) -> int:
+    """Ratingen etter `loss` dB ekstra dempning. Med SNR fra VOACAP (`sc`, se voacap_path) trekkes tapet
+    fra SNR og ratingen regnes på nytt mot grensene for modusen; trinn som er lagt til etterpå (gråsone,
+    Es) beholdes, og ratingen blir aldri høyere. Ellers (160 m, 6 m, uten VOACAP) ett, to eller tre trinn
+    ned ved 3, 6 og 10 dB. Slik stenger 12 dB ikke 80 m på 30 km der SNR har 30 dB å gå på."""
+    s = sc["snr"].get(name) if sc else None
+    if s is None:
+        drop = 3 if loss >= 10 else 2 if loss >= 6 else 1 if loss >= 3 else 0
+        return max(0, rating - drop)
+    r0 = snr_rate(s, sc["levels"])
+    return max(0, min(rating, snr_rate(s - loss, sc["levels"]) + max(0, rating - r0)))
+
+
 def apply_absorption(pd: dict, k: float, passes: float) -> dict:
-    """Trekker ned ratingen der ekstra dempning er 3, 6 eller 10 dB eller mer, og hever LUF."""
+    """Trekker ned ratingen der ekstra dempning tar SNR under grensene (absorption_rating), og hever LUF."""
+    sc = pd.pop("snr_cal", None)
     if k <= 0:
         return pd
     for b in BANDS:
         loss = passes * k / b.mhz ** 2
-        drop = 3 if loss >= 10 else 2 if loss >= 6 else 1 if loss >= 3 else 0
-        if drop:
-            old = pd["bands"][b.name]
-            r = max(0, old["rating"] - drop)
+        old = pd["bands"][b.name]
+        r = absorption_rating(old["rating"], loss, sc, b.name)
+        if r != old["rating"]:
             pd["bands"][b.name] = {**old, "rating": r, "es": old["es"] and r > 0}
     pd["luf"] = round(min(max(pd["luf"], math.sqrt(passes * k / 3)), pd["muf"]), 2)
     return pd
