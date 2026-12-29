@@ -227,7 +227,12 @@ function apply_es(array $pd, array $pts, float $t, float $km, array $at, array $
         if ($b['mhz'] < $pd['luf']) $p = 0.0;
         $old = $pd['bands'][$b['name']];
         $r = es_rating($p);
-        if ($r > $old['rating']) $old = ['rating' => $r, 'es' => (int)$old['rating'] === 0 || $b['mhz'] > $pd['muf']];
+        if ($r > $old['rating']) {
+            // Med sporing (bare PHP-API-et): hvor mange trinn Es hevet båndet, så lib/reliability.php regner
+            // sjansen via F2 med ratingen før og legger Es-sjansen (es_p) til som en egen vei.
+            if (isset($pd['trace'])) $pd['trace']['es'][$b['name']] = $r - (int)$old['rating'];
+            $old = ['rating' => $r, 'es' => (int)$old['rating'] === 0 || $b['mhz'] > $pd['muf']];
+        }
         $old['es_p'] = (int)floor($p * 100 + 0.5);
         $pd['bands'][$b['name']] = $old;
     }
@@ -847,12 +852,13 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple,
     $muf = $vp['muf'][$hour] * $ratio;
     $bands = $simple['bands'];
     $cal = array_map(fn($k) => (float)($offsets[$vb[$k]['name']] ?? 0.0) + station_band_db($station, $vb[$k]['name']), $order);
-    $raw = [];
+    $raw = []; $snrCal = [];
     foreach ($freqs as $k => $f) {
         $name = $vb[$order[$k]]['name'];
         $s = $k > $peak ? snr_at($freqs, $snr, max($freqs[$peak], $f / $ratio)) : $snr[$k];
         $raw[$name] = round($s, 1);
         $r = snr_rate($s + $cal[$k], $levels);
+        $snrCal[$name] = $s + $cal[$k];
         if ($f > $muf + ($nvis ? nvis_extra($name, $mx)[0] : 0.0)) $r = min($r, 1);
         $bands[$name] = ['rating' => $r, 'es' => false];
     }
@@ -880,7 +886,8 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple,
         $w = ($good - $snr[$k - 1]) / ($snr[$k] - $snr[$k - 1]);
         $luf = $freqs[$k - 1] * ($freqs[$k] / $freqs[$k - 1]) ** $w;
     }
-    $out = ['muf' => round2($muf), 'luf' => round2(min($luf, $muf)), 'bands' => $bands];
+    $out = ['muf' => round2($muf), 'luf' => round2(min($luf, $muf)), 'bands' => $bands,
+        'snr_cal' => ['levels' => array_values($levels), 'snr' => $snrCal]];   // til apply_absorption, fjernes der
     if ($trace) $out['snr'] = $raw;
     return $out;
 }
@@ -1072,15 +1079,33 @@ function dlayer_k(float $lat, float $lon, float $t, float $ahead, float $kp, ?fl
     return $k;
 }
 
+/** Se absorption_rating i model.py. */
+function absorption_rating(int $rating, float $loss, ?array $sc, string $name): int
+{
+    $s = $sc['snr'][$name] ?? null;
+    if ($s === null) {
+        $drop = $loss >= 10 ? 3 : ($loss >= 6 ? 2 : ($loss >= 3 ? 1 : 0));
+        return max(0, $rating - $drop);
+    }
+    $r0 = snr_rate($s, $sc['levels']);
+    return max(0, min($rating, snr_rate($s - $loss, $sc['levels']) + max(0, $rating - $r0)));
+}
+
 function apply_absorption(array $pd, float $k, float $passes): array
 {
+    $sc = $pd['snr_cal'] ?? null;
+    unset($pd['snr_cal']);
     if ($k <= 0) return $pd;
+    // Med sporing (bare PHP-API-et): tapet i dB og hvor mange trinn det tok per bånd, og LUF før
+    // dempningen, så lib/reliability.php trekker det samme tapet fra SNR i sjansen for QSO.
+    $tr = isset($pd['trace']);
+    if ($tr && !isset($pd['trace']['luf0'])) $pd['trace']['luf0'] = $pd['luf'];
     foreach (BANDS as $b) {
         $loss = $passes * $k / $b['mhz'] ** 2;
-        $drop = $loss >= 10 ? 3 : ($loss >= 6 ? 2 : ($loss >= 3 ? 1 : 0));
-        if ($drop) {
-            $old = $pd['bands'][$b['name']];
-            $r = max(0, $old['rating'] - $drop);
+        $old = $pd['bands'][$b['name']];
+        $r = absorption_rating((int)$old['rating'], $loss, $sc, $b['name']);
+        if ($tr && $loss >= 0.05) $pd['trace']['abs'][$b['name']] = [round($loss, 2), (int)$old['rating'] - $r];
+        if ($r !== (int)$old['rating']) {
             $pd['bands'][$b['name']] = ['rating' => $r, 'es' => $old['es'] && $r > 0] + $old;
         }
     }
@@ -1184,6 +1209,8 @@ function forecast(float $lat, float $lon, float $start, int $hours, float $sfi, 
             }
             [$ks, $parts] = absorption_k((float)DLAYER_PASSES[$p['id']], $geo[$p['id']], $t, $ahead, $kp, $ev, $sub, $wOv);
             $kMed = median($ks);
+            // Sporing for sjansen for QSO (bare PHP): dempningen under (apply_absorption) legges i "trace".
+            if ($trace) $pd['trace'] = [];
             if ($gl && in_array($p['id'], GRAYLINE_PATHS, true)) $pd = apply_grayline($pd, $kMed >= ABSORB_REPORT_K);
             if ($p['id'] === 'eu') $pd = apply_es($pd, $esPts, $t, ES_EU_KM, [$lat, $lon], $ev);
             $pd = apply_absorption($pd, $kMed, 1.0);
@@ -2028,9 +2055,13 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
             if ($trace && isset($nv['snr'])) {
                 // Se trace under; her fra forecast(..., trace: true) for nærstien.
                 $t = parse_time($h['time']);
+                // Ratingen før dempningen (nordlys, PCA, flare): tapet trekkes fra SNR i stedet (trace.abs).
+                $abs = $nv['trace']['abs'] ?? [];
                 $h['paths']['target']['trace'] = ['snr' => $nv['snr'],
                     'offs' => calibration_offsets($calibration, $lat, $lon, $t, $kpAt($t))['nvis'] ?? [],
-                    'r0' => array_map(fn($x) => $x['rating'], $nv['bands'])];
+                    'r0' => array_combine(array_keys($nv['bands']),
+                        array_map(fn($x, $n) => $x['rating'] + ($abs[$n][1] ?? 0), $nv['bands'], array_keys($nv['bands']))),
+                    'abs' => $abs] + (isset($nv['trace']['luf0']) ? ['luf0' => $nv['trace']['luf0']] : []);
             }
             if (!empty($nv['absorb'])) {
                 $h['paths']['target']['absorb'] = ['k' => $nv['absorb']['k'][0], 'cause' => $nv['absorb']['cause']];

@@ -104,13 +104,18 @@ function verify_probs(array $fc, float $lat, float $lon, ?array $cal, ?array $ob
                 $rc = $raw[$i]['paths'][$pid]['bands'][$name];
                 $snr = $pd['snr'][$name] ?? null;
                 $r0 = $c['rating'];
+                // Dempningen (forecast(..., trace: true) legger tapet i "trace"): som dB i SNR, som på nettsiden.
+                [$loss, $drop] = rel_abs($pd['trace'] ?? null, $name);
                 if ($snr !== null) {
                     $snr = (float)$snr + (float)($offs[$pid][$name] ?? 0.0);
                     $r0 = snr_rate($snr);
                     if ($b['mhz'] > (float)$pd['muf'] + ($pid === 'nvis' ? nvis_extra($name, $pd['muf_extra'] ?? null)[0] : 0.0)) $r0 = min($r0, 1);
+                    $snr -= $loss;
+                    $r0 -= $drop;
                 }
                 $parts = rel_parts($c, $snr, (int)$r0, rel_muf((float)$pd['muf'], $b['mhz'], $pid === 'nvis' ? $name : null, $pd['muf_extra'] ?? null), SNR_LEVELS,
-                    $snr === null && isset($pd['luf']) ? rel_luf((float)$pd['luf'], $b['mhz']) : null);
+                    $snr === null && isset($pd['luf'])
+                        ? rel_luf((float)($pd['trace']['luf0'] ?? $pd['luf']), $b['mhz']) * rel_abs_open($loss, (int)$c['rating'] + $drop) : null);
                 $relw = array_map(fn($x) => (int)round(100 * rel_mix($parts, $x / 100)), VERIFY_REL_WEIGHTS);
                 $out[$i][$pid][$name] = [
                     'r' => (int)$c['rating'],

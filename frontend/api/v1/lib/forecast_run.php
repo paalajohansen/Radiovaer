@@ -386,7 +386,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
             $pvt = $path['class'] !== 'nvis' ? $vt : null;
             $fc = add_target($fc, $lat, $lon, $path, $sfi, $kpAt, $tnc, $pvt, $vsfi, $events, $cal, $station, true);
             // SNR fra VOACAP (trace) trengs bare for sjansen for QSO mot målet; ikke med i svaret.
-            foreach ($fc as &$fh) foreach (PATHS as $pp) unset($fh['paths'][$pp['id']]['snr']);
+            foreach ($fc as &$fh) foreach (PATHS as $pp) unset($fh['paths'][$pp['id']]['snr'], $fh['paths'][$pp['id']]['trace']);
             unset($fh);
             $tinfo = ['lat' => $path['lat'], 'lon' => $path['lon'], 'km' => $path['km'], 'az' => $path['az'], 'hops' => $path['hops'],
                 'class' => $path['class'], 'points' => $path['points'], 'voacap' => $pvt !== null, 'nowcast' => $tnc,

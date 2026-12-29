@@ -38,6 +38,24 @@ const REL_HISTORY_WEIGHT = 0.5;   // vekten på p_open mot det fysiske anslaget 
 const REL_MIN = 0.01, REL_MAX = 0.99;   // aldri helt sikkert
 const REL_LUF_SIGMA = 0.15;       // ln(LUF): dempningen i D-laget varierer mer enn MUF
 const REL_MUF_SMOOTH_MIN = 30.0;  // når båndet lukker ved solnedgang, er usikkert med om lag en halvtime
+// Ekstra dempning (nordlys, PCA, flare; apply_absorption i model.php): tapet i dB trekkes fra SNR. For bånd uten
+// SNR fra VOACAP (160 m, 6 m) stenger tapet båndet rundt der ratingen faller til «Stengt» (absorption_rating:
+// 3, 6 og 10 dB for ett, to og tre trinn), med usikkerheten REL_ABS_SIGMA_DB.
+const REL_ABS_STEPS_DB = [3.0, 6.0, 10.0], REL_ABS_SIGMA_DB = 2.0;
+
+/** Tap ($loss dB) og trinn ($drop) fra dempningen for båndet i sporingen, eller [0, 0]. */
+function rel_abs(?array $tr, string $name): array
+{
+    $a = $tr['abs'][$name] ?? null;
+    return $a ? [(float)$a[0], (int)$a[1]] : [0.0, 0];
+}
+
+/** Sjansen for at dempningen $loss dB ikke stenger et bånd uten SNR fra VOACAP som hadde ratingen $rPre før. */
+function rel_abs_open(float $loss, int $rPre): float
+{
+    if ($loss <= 0 || $rPre <= 0) return 1.0;
+    return norm_cdf((REL_ABS_STEPS_DB[min($rPre, 3) - 1] - $loss) / REL_ABS_SIGMA_DB);
+}
 /** Etterjusteringen av rel (verify.php) er lært av om båndet gikk et sted i avstandsklassen, ikke mot
  * akkurat målet, og er derfor en øvre grense: "cap" lar den bare trekke ned, "none" bruker den ikke.
  * lib/tune.php velger mot ringqso-rapportene. Den gamle måten ("full", som også kunne løfte) er tatt
@@ -328,18 +346,24 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
             $name = $b['name'];
             $c = $pd['bands'][$name];
             $r = (int)$c['rating'];
+            // Dempningen i D-laget (nordlys, PCA, flare) trekkes fra SNR som dB, ikke som trinn i ratingen: ellers
+            // fikk 80 m «Stengt» 95 % sjanse fordi tre trinn er færre dB enn tapet, og 160 m «Godt» 1 %.
+            [$loss, $drop] = rel_abs($tr, $name);
             if ($tr !== null && isset($tr['snr'][$name])) {
-                $snr = (float)$tr['snr'][$name] + (float)($tr['offs'][$name] ?? 0.0) + (float)($tr['db'][$name] ?? $db);
+                $snr = (float)$tr['snr'][$name] + (float)($tr['offs'][$name] ?? 0.0) + (float)($tr['db'][$name] ?? $db) - $loss;
                 $snrOut[$name] = round($snr, 1);
             } else {
                 $snr = null;
             }
-            $r0 = (int)($tr['r0'][$name] ?? $r);
+            $r0 = (int)($tr['r0'][$name] ?? $r) - $drop;
             // Grålinja løfter ett trinn, men ikke over «Meget godt»: da teller løftet likevel i SNR, så en
             // modus som alt var på toppen (FT8) ikke får lavere sjanse enn en som fikk trinnet (CW).
             if ($r0 === 3 && in_array($name, $tr['gl'] ?? [], true)) $r0 = 2;
             $mf = rel_muf_smooth($hours, $i, $b['mhz'], $cls === 'nvis' ? $name : null);
-            $lufF = $snr === null && isset($pd['luf']) ? rel_luf((float)$pd['luf'], $b['mhz']) : null;
+            // Uten SNR: LUF før dempningen, og så sjansen for at tapet ikke stenger båndet (rel_abs_open), i stedet
+            // for LUF etter dempningen, som er der tapet bare er 3 dB (ett trinn).
+            $lufF = $snr === null && isset($pd['luf'])
+                ? rel_luf((float)($tr['luf0'] ?? $pd['luf']), $b['mhz']) * rel_abs_open($loss, $r + $drop) : null;
             $gwSnr = $pd['groundwave']['snr'][$name] ?? null;
             $pgw = $gwSnr === null ? 0.0 : norm_cdf(((float)$gwSnr - $levels[0]) / GW_SIGMA_DB);
             // Spotter mot målet løfter MUF-leddet gradvis (rel_spot_q), i stedet for å slå det av. På kort
@@ -363,6 +387,15 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
                 unset($cs['gw']);
                 $cs['p_open'] = $c['p_open_r'][$cs['rating']] ?? ($cs['rating'] > 0 ? 60 : 10);
             }
+            // Det samme for sporadisk E (trace.es fra apply_es): sjansen via F2 med ratingen før Es-løftet, og
+            // Es-sjansen (es_p) som egen vei under. Ellers ble sjansen p_open for Es-ratingen, som hoppet fra
+            // 77 til 5 % mellom 2200 og 2500 km der Es-løftet tar slutt.
+            $esLift = (int)($tr['es'][$name] ?? 0);
+            if (!empty($cs['es']) && $esLift > 0 && isset($c['es_p'])) {
+                $cs['rating'] = max(0, (int)$cs['rating'] - $esLift);
+                $cs['es'] = false;
+                $cs['p_open'] = $c['p_open_r'][$cs['rating']] ?? ($cs['rating'] > 0 ? 60 : 10);
+            }
             $parts = rel_parts($cs, $snr, $r0, $mfEff, $levels, $lufF);
             $rel = (int)round(100 * rel_mix($parts, $w));
             $relSky = $cls === null ? $rel : rel_recal($cal, $cls, $ahead, $rel, $name);
@@ -379,7 +412,12 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
                 // Sjansen via F2 alene står i "sky" (rimelighetssjekken bruker den over MUF), Es-sjansen i "es".
                 $c['rel_basis']['sky'] = $relSky;
                 $c['rel_basis']['es'] = (int)$c['es_p'];
-                if ($pes >= 0.1 && $relSky < 95) $c['rel_basis']['text'] .= ' Sporadisk E gir i tillegg ' . (int)$c['es_p'] . ' % sjanse.';
+                if ($pes >= 0.5 && $relSky < 50 && !in_array($c['rel_basis']['main'], ['report', 'spots', 'groundwave'], true)) {
+                    $c['rel_basis']['main'] = 'es';
+                    $c['rel_basis']['text'] = 'Båndet går trolig via sporadisk E (sjanse for Es ' . (int)$c['es_p'] . ' %). Via F2 alene ' . $relSky . ' %.';
+                } elseif ($pes >= 0.1 && $relSky < 95) {
+                    $c['rel_basis']['text'] .= ' Sporadisk E gir i tillegg ' . (int)$c['es_p'] . ' % sjanse.';
+                }
             }
             // Før etterjusteringen, så det synes hvor mye den flyttet prosenten (rimelighetssjekken bruker det).
             $c['rel_basis']['rel_model'] = $rel;

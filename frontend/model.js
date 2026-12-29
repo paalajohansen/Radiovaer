@@ -599,12 +599,13 @@
     var muf = vp.muf[hour] * ratio, good = levels[0], luf, bands = {};
     Object.keys(simple.bands).forEach(function (n) { bands[n] = simple.bands[n]; });
     var cal = order.map(function (k) { var v = offsets && offsets[VOACAP_BANDS[k].name]; return (v == null ? 0 : v) + stationBandDb(station, VOACAP_BANDS[k].name); });
-    var raw = {};
+    var raw = {}, snrCal = {};
     freqs.forEach(function (f, k) {
       var name = VOACAP_BANDS[order[k]].name;
       var s = k > peak ? snrAt(freqs, snr, Math.max(freqs[peak], f / ratio)) : snr[k];
       raw[name] = Math.round(s * 10) / 10;
       var r = snrRate(s + cal[k], levels);
+      snrCal[name] = s + cal[k];
       if (f > muf + (nvis ? nvisExtra(name, mx)[0] : 0)) r = Math.min(r, 1);
       bands[name] = { rating: r, es: false };
     });
@@ -626,7 +627,8 @@
       var w = (good - snr[k - 1]) / (snr[k] - snr[k - 1]);
       luf = freqs[k - 1] * Math.pow(freqs[k] / freqs[k - 1], w);
     }
-    var out = { muf: round2(muf), luf: round2(Math.min(luf, muf)), bands: bands };
+    var out = { muf: round2(muf), luf: round2(Math.min(luf, muf)), bands: bands,
+      snr_cal: { levels: levels.slice(), snr: snrCal } };   // til applyAbsorption, fjernes der
     if (trace) out.snr = raw;
     return out;
   }
@@ -750,15 +752,25 @@
     return k;
   }
 
+  // Se absorption_rating i model.py.
+  function absorptionRating(rating, loss, sc, name) {
+    var s = sc ? sc.snr[name] : undefined;
+    if (s == null) {
+      var drop = loss >= 10 ? 3 : loss >= 6 ? 2 : loss >= 3 ? 1 : 0;
+      return Math.max(0, rating - drop);
+    }
+    var r0 = snrRate(s, sc.levels);
+    return Math.max(0, Math.min(rating, snrRate(s - loss, sc.levels) + Math.max(0, rating - r0)));
+  }
+
   function applyAbsorption(pd, k, passes) {
+    var sc = pd.snr_cal || null;
+    delete pd.snr_cal;
     if (k <= 0) return pd;
     BANDS.forEach(function (b) {
       var loss = passes * k / (b.mhz * b.mhz);
-      var drop = loss >= 10 ? 3 : loss >= 6 ? 2 : loss >= 3 ? 1 : 0;
-      if (drop) {
-        var old = pd.bands[b.name], r = Math.max(0, old.rating - drop);
-        pd.bands[b.name] = withBand(old, { rating: r, es: old.es && r > 0 });
-      }
+      var old = pd.bands[b.name], r = absorptionRating(old.rating, loss, sc, b.name);
+      if (r !== old.rating) pd.bands[b.name] = withBand(old, { rating: r, es: old.es && r > 0 });
     });
     pd.luf = round2(Math.min(Math.max(pd.luf, Math.sqrt(passes * k / 3)), pd.muf));
     return pd;
@@ -1554,7 +1566,7 @@
     kpWithEstimate: kpWithEstimate, kpWithSolarwind: kpWithSolarwind, kpWithCme: kpWithCme, cmeWeight: cmeWeight, CME_ERR_H: CME_ERR_H, CME_MISS_H: CME_MISS_H, solarwindWeight: solarwindWeight, newellCoupling: newellCoupling,
     kpFromSolarwind: kpFromSolarwind, stormLevel: stormLevel, SW_L1_KM: SW_L1_KM, SW_RESPONSE_H: SW_RESPONSE_H, SW_MAX_AGE_H: SW_MAX_AGE_H, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esClimate: esClimate, esProb: esProb, groundwaveField: groundwaveField, groundwaveSnr: groundwaveSnr, applyGroundwave: applyGroundwave, GW_GROUNDS: GW_GROUNDS, GW_MAX_KM: GW_MAX_KM, esObliquity: esObliquity, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
     geomagLon: geomagLon, subsolarMlon: subsolarMlon, mlt: mlt, ovalA30: ovalA30, ovationAt: ovationAt, riometerFix: riometerFix, riometerApply: riometerApply,
-    absorptionGeometry: absorptionGeometry, absorptionK: absorptionK, median: median, AZ8: AZ8,
+    absorptionGeometry: absorptionGeometry, absorptionK: absorptionK, absorptionRating: absorptionRating, median: median, AZ8: AZ8,
     AURORA_KP0: AURORA_KP0, OVATION_MIN: OVATION_MIN, OVATION_DB: OVATION_DB, ABSORB_REPORT_K: ABSORB_REPORT_K,
     sunElev: sunElev, grayline: grayline, GRAYLINE_MAX_MHZ: GRAYLINE_MAX_MHZ, GRAYLINE_PATHS: GRAYLINE_PATHS,
     calibrationCell: calibrationCell, calibrationOffsets: calibrationOffsets,
