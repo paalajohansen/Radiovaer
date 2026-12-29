@@ -10,3 +10,8 @@ def no_space_weather_network(monkeypatch):
 
     monkeypatch.setattr(static_build, "fetch_events", lambda: {"errors": []})
     monkeypatch.setattr(static_build, "fetch_es", lambda: {"time": "2026-10-12T12:00:00Z", "window_min": 60, "cells": []})
+    # DIAS (dias.py): ingen ionosonder derfra med mindre testen sier noe annet.
+    from radiovaer import dias
+
+    monkeypatch.setattr(dias, "fetch_recent", lambda client=None, now=None, plaus=None: {})
+    monkeypatch.setattr(dias, "fetch_history", lambda client=None: None)

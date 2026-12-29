@@ -4,7 +4,7 @@ Kjøres av GitHub Actions hver time før filene publiseres:
 
     python -m radiovaer.static_build ../frontend/data [forrige ionosonde_history.json, sti eller URL]
 
-Skriver `indices.json` (NOAA SWPC, med solvinden ved L1), `ionosondes.json` (målt foF2 med døgnprofil),
+Skriver `indices.json` (NOAA SWPC, med solvinden ved L1), `ionosondes.json` (målt foF2 med døgnprofil, fra KC2G og DIAS),
 `ionosonde_history.json` (målingene de siste døgnene, se ionosondes.py),
 `wspr.json` (hvilke bånd som gikk siste time, fra WSPR-spotter),
 `spots.json` (det samme fra Reverse Beacon Network og DX-cluster),
@@ -25,6 +25,7 @@ from pathlib import Path
 import httpx
 
 from . import model
+from . import dias as diassrc
 from . import es as essrc
 from .es import fetch_es
 from .events import fetch_events
@@ -82,31 +83,49 @@ def read_previous(src: str | None) -> dict | None:
 
 
 def ionosondes(out: Path, data: dict, prev_src: str | None) -> list | None:
-    """Skriver ionosondes.json og historikken; svarer med rådataene fra KC2G (til foEs)."""
+    """Skriver ionosondes.json og historikken; svarer med radene (KC2G pluss DIAS der
+    KC2G mangler, se dias.py), som også gir foEs."""
     from .validate import kp_function
     now = datetime.now(timezone.utc)
     prev = read_previous(prev_src)
+    kp = kp_function(data)
+
+    def plaus(lat: float, lon: float, t: datetime) -> float:
+        return model.iono(lat, lon, t, data["sfi"], kp(t)).fof2
+
+    raw, recent, sources = None, {}, []
     try:
         raw = fetch_raw()
-    except Exception as e:  # noqa: BLE001 - siden virker uten ionosondedata
-        print(f"Fikk ikke hentet ionosondedata: {e}", file=sys.stderr)
+        sources.append("GIRO/INGV via prop.kc2g.com")
+    except Exception as e:  # noqa: BLE001 - da brukes DIAS alene
+        print(f"Fikk ikke hentet ionosondedata fra KC2G: {e}", file=sys.stderr)
+    try:
+        recent = diassrc.fetch_recent(now=now, plaus=plaus)
+    except Exception as e:  # noqa: BLE001 - siden virker uten DIAS
+        print(f"Fikk ikke hentet ionosondedata fra DIAS: {e}", file=sys.stderr)
+    if raw is None and not recent:
         # Behold forrige historikk, så den ikke slettes på serveren ved neste opplasting.
         if prev:
             (out / "ionosonde_history.json").write_text(json.dumps(prev, separators=(",", ":")), encoding="utf-8")
         return None
-    hist = update_history(prev, raw, now, fetch_export())
+    hist = update_history(prev, raw or [], now, fetch_export() if raw is not None else None)
+    hist = diassrc.fill_history(hist, prev, recent, raw or [], now, diassrc.fetch_history(), hist["days"], plaus)
+    merged = diassrc.merge(raw or [], recent, now)
+    used = sorted({(r.get("station") or {}).get("code") for r in merged if r.get("source") == "dias"} - {None})
+    if used:
+        sources.append("DIAS (NOA): " + ", ".join(used))
     (out / "ionosonde_history.json").write_text(json.dumps(hist, separators=(",", ":")), encoding="utf-8")
-    stations = stations_with_profiles(raw, hist, now, data["sfi"], kp_function(data))
+    stations = stations_with_profiles(merged, hist, now, data["sfi"], kp)
     _write(out / "ionosondes.json", {
         "fetched_at": now.isoformat().replace("+00:00", "Z"),
-        "source": "GIRO/INGV via prop.kc2g.com",
+        "source": ", ".join(sources),
         "profile_days": model.PROFILE_DAYS,
         "stations": stations,
     })
     n_prof = sum(1 for s in stations if s.get("profile"))
-    print(f"Skrev ionosondes.json: {len(stations)} ionosonder, {n_prof} med døgnprofil "
+    print(f"Skrev ionosondes.json: {len(stations)} ionosonder, {n_prof} med døgnprofil, fra DIAS: {used or 'ingen'} "
           f"(historikk {'videreført' if prev else 'bygd på nytt'}, {len(hist['stations'])} ionosonder)")
-    return raw
+    return merged
 
 
 def write_tec(out: Path) -> None:

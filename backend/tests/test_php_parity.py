@@ -404,7 +404,7 @@ file_put_contents($f, json_encode(['fetched' => time(), 'stations' => $p]));
 echo json_encode(Radiovaer\\ionosonde_stations({json.dumps(str(data))}));
 """
     res = subprocess.run(["php", "-r", script], capture_output=True, text=True, check=True,
-                         env={**os.environ, "TMPDIR": str(tmp)})
+                         env={**os.environ, "TMPDIR": str(tmp), "RADIOVAER_NO_DIAS": "1"})
     stations, src, _t = json.loads(res.stdout)
     assert src == "cache"
     by = {s["code"]: s for s in stations}

@@ -296,7 +296,8 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     // Ionosonder: én justering per avstand, regnet der signalet reflekteres, med
     // døgnprofil for timene framover (se nowcast() og correction_at() i model.py).
     // TEC-kartet fra GNSS fyller inn mellom ionosondene (kalibrert mot dem, se tec_field()).
-    [$stations, $isrc, $itime] = ionosonde_stations($dataDir, $now);
+    [$stations, $isrc, $itime] = ionosonde_stations($dataDir, $now,
+        fn(float $la, float $lo, float $t): float => iono($la, $lo, $t, $sfi, $kpAt($t))['fof2']);
     [$tecGrid, $tecSrc] = tec_latest($dataDir, $now);
     $tec = tec_field($tecGrid, $stations);
     $nc = nowcast_paths($lat, $lon, $now, $stations, $sfi, $kpAt, $tec);
