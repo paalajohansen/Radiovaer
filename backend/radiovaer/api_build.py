@@ -224,7 +224,7 @@ def riometer_summary(rio: dict | None, series: bool = False) -> dict | None:
     """Riometeret i Lycksele i API-et: siste måling (null mens stille dag-kurven bygges)."""
     if not rio:
         return None
-    out = {k: rio.get(k) for k in ("name", "lat", "lon", "mhz", "time", "a_db", "a30", "qdc_days", "status", "source")}
+    out = {k: rio.get(k) for k in ("name", "lat", "lon", "mhz", "time", "a_db", "baseline_db", "floor_db", "a30", "qdc_days", "status", "source")}
     if series:
         out["series"] = rio.get("series", [])
     return out

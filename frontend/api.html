@@ -396,14 +396,15 @@ for step in d["forecast"][:12]:
 
   <section id="riometer">
     <h2>Riometeret i Lycksele</h2>
-    <p>Et riometer måler hvor mye kosmisk radiostøy D-laget demper rett over stasjonen, altså nordlys- og polkalottdempningen modellen ellers regner ut fra OVATION, Kp og protonfluksen. Timesjobben henter målingene fra riometeret i Lycksele (38,2 MHz) fra <a href="https://www2.irf.se/rio">IRF</a> (Institutet för rymdfysik, CC BY 4.0), lager selv en «stille dag»-kurve av de siste 14 døgnene etter IRFs metode og regner dempningen i dB. <code>spaceweather.json</code> og <code>forecast.php</code> har feltet <code>riometer</code> (eller <code>null</code> når det mangler):</p>
+    <p>Et riometer måler hvor mye kosmisk radiostøy D-laget demper rett over stasjonen, altså nordlys- og polkalottdempningen modellen ellers regner ut fra OVATION, Kp og protonfluksen. Timesjobben henter målingene fra riometeret i Lycksele (38,2 MHz) fra <a href="https://www2.irf.se/rio">IRF</a> (Institutet för rymdfysik, CC BY 4.0), lager selv en «stille dag»-kurve av de siste 14 døgnene (som IRFs metode, men med øvre kvartil i stedet for de to høyeste dagene) og regner dempningen i dB. <code>spaceweather.json</code> og <code>forecast.php</code> har feltet <code>riometer</code> (eller <code>null</code> når det mangler):</p>
     <div class="scroll"><table>
       <thead><tr><th>Felt</th><th>Betydning</th></tr></thead>
       <tbody>
         <tr><th>name, lat, lon, mhz</th><td>Stasjonen (Lycksele, 64,61° N 18,75° Ø) og frekvensen.</td></tr>
         <tr><th>time</th><td>Slutten av siste 10-minuttersmedian (UTC).</td></tr>
         <tr><th>a_db</th><td>Målt dempning i dB ved 38,2 MHz mot stille dag-kurven.</td></tr>
-        <tr><th>a30</th><td>Det samme ved 30 MHz, etter at 0,25 dB (stille dager ligger litt under kurven) er trukket fra: (a_db − 0,25) · (38,2/30)². Det er tallet modellen bruker.</td></tr>
+        <tr><th>baseline_db, floor_db</th><td>Det rolige nivået siste døgn (20-persentilen av <code>a_db</code>, høyst 0,6 dB), og gulvet som trekkes fra: <code>baseline_db</code> + 0,15, minst 0,25 dB.</td></tr>
+        <tr><th>a30</th><td>Det samme ved 30 MHz, etter at gulvet er trukket fra: (a_db − floor_db) · (38,2/30)². Det er tallet modellen bruker.</td></tr>
         <tr><th>qdc_days</th><td>Hvor mange døgn stille dag-kurven bygger på. Under 7 er <code>a_db</code> og <code>a30</code> <code>null</code>, og <code>status</code> sier at kurven bygges.</td></tr>
         <tr><th>status, source</th><td><code>ok</code> eller hvorfor tallet mangler, og kilden.</td></tr>
         <tr><th>series</th><td>Bare i <code>spaceweather.json</code>: siste døgn som <code>[tid, dB ved 38,2 MHz]</code> hvert tiende minutt.</td></tr>
