@@ -708,6 +708,29 @@
       return Math.round((base + w * (sw.kp_pred - base)) * 100) / 100;
     };
   }
+  // ---------- CME på vei, fra NASA CCMC DONKI (WSA-ENLIL), som kp_with_cme i model.py ----------
+  var CME_ERR_H = 7, CME_RESPONSE_H = 1, CME_HOLD_H = 9, CME_TAU_H = 6, CME_MISS_H = 12;
+  function cmeWeight(a, t, now) {
+    var at = parseUtc(a.observed || a.eta);
+    if (!a.observed && now - at > CME_MISS_H * 3600e3) return 0;
+    var h = (t - at) / 3600e3, lo = a.observed ? 0 : -CME_ERR_H;
+    if (h <= lo) return 0;
+    if (h < CME_RESPONSE_H) return (h - lo) / (CME_RESPONSE_H - lo);
+    if (h < CME_RESPONSE_H + CME_HOLD_H) return 1;
+    return Math.exp(-(h - CME_RESPONSE_H - CME_HOLD_H) / CME_TAU_H);
+  }
+  function kpWithCme(kpAt, cme, now) {
+    var arr = ((cme && cme.arrivals) || []).filter(function (a) { return a.kp != null && a.eta; });
+    if (!arr.length) return kpAt;
+    return function (t) {
+      var base = kpAt(t), best = base;
+      arr.forEach(function (a) {
+        var w = cmeWeight(a, t, now);
+        if (w > 0 && a.kp > base) best = Math.max(best, base + w * (a.kp - base));
+      });
+      return best === base ? base : Math.round(best * 100) / 100;
+    };
+  }
   function flareHaf(flux) { return 10 * Math.log10(flux) + 65; }
   function pcaCutoff(kp) { return 65 - 1.2 * kp; }
 
@@ -1493,7 +1516,7 @@
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
     nowcast: nowcast, nowcastPaths: nowcastPaths, tecField: tecField, tecAt: tecAt, tecFof2: tecFof2, correctionAt: correctionAt, profileSlot: profileSlot, M3000_REF: M3000_REF, distanceKm: distanceKm, destination: destination,
     VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath, nvisExtra: nvisExtra, nvisMufExtra: nvisMufExtra, shortHop: shortHop, gyroMhz: gyroMhz,
-    kpWithEstimate: kpWithEstimate, kpWithSolarwind: kpWithSolarwind, solarwindWeight: solarwindWeight, newellCoupling: newellCoupling,
+    kpWithEstimate: kpWithEstimate, kpWithSolarwind: kpWithSolarwind, kpWithCme: kpWithCme, cmeWeight: cmeWeight, CME_ERR_H: CME_ERR_H, CME_MISS_H: CME_MISS_H, solarwindWeight: solarwindWeight, newellCoupling: newellCoupling,
     kpFromSolarwind: kpFromSolarwind, stormLevel: stormLevel, SW_L1_KM: SW_L1_KM, SW_RESPONSE_H: SW_RESPONSE_H, SW_MAX_AGE_H: SW_MAX_AGE_H, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esClimate: esClimate, esProb: esProb, groundwaveField: groundwaveField, groundwaveSnr: groundwaveSnr, applyGroundwave: applyGroundwave, GW_GROUNDS: GW_GROUNDS, GW_MAX_KM: GW_MAX_KM, esObliquity: esObliquity, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
     geomagLon: geomagLon, subsolarMlon: subsolarMlon, mlt: mlt, ovalA30: ovalA30, ovationAt: ovationAt,
     absorptionGeometry: absorptionGeometry, absorptionK: absorptionK, median: median, AZ8: AZ8,

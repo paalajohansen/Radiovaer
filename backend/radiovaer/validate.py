@@ -102,7 +102,9 @@ def voacap_rows_around(lat: float, rows: list[dict]) -> list[dict]:
     return [rows[hi]] if rows[hi]["lat"] == lat else [rows[hi - 1], rows[hi]]
 
 
-def kp_function(indices: dict):
+def kp_function(indices: dict, now: datetime | None = None):
+    """Kp per tidspunkt fra indices.json. Med `now` (prognose, ikke etterkontroll) heves Kp også
+    rundt ankomsten til CME-er som er på vei (model.kp_with_cme); målt Kp «nå» vinner like fullt."""
     series = sorted((datetime.fromisoformat(s["time"].replace("Z", "+00:00")), s["kp"])
                     for s in indices.get("kp_series", []))
 
@@ -114,6 +116,8 @@ def kp_function(indices: dict):
             else:
                 break
         return val
+    if now is not None:
+        at = model.kp_with_cme(at, indices.get("cme"), now)
     return model.kp_with_estimate(at, indices.get("kp_estimate"))
 
 
