@@ -1288,6 +1288,59 @@ def kp_with_solarwind(kp_at: Callable[[datetime], float], sw: dict | None,
     return at
 
 
+# ---------- CME på vei, fra NASA CCMC DONKI (WSA-ENLIL) ----------
+# ENLIL gir ventet ankomst for sjokket ved jorda (typisk ±7 timer) og anslått Kp, døgn før
+# solvinden ved L1 kan se det. Kp heves gradvis fra CME_ERR_H timer før ventet ankomst til
+# ionosfæren har svart, holdes CME_HOLD_H timer og går så tilbake mot prognosen. Er sjokket
+# målt ved jorda, brukes den faktiske tiden. Uteblir det mer enn CME_MISS_H timer etter
+# ventet tid, regnes CME-en som bom. Som solvinden brukes den bare til å heve Kp.
+CME_ERR_H = 7.0
+CME_RESPONSE_H = 1.0
+CME_HOLD_H = 9.0
+CME_TAU_H = 6.0
+CME_MISS_H = 12.0
+
+
+def _utc(s: str) -> datetime:
+    t = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def cme_weight(a: dict, t: datetime, now: datetime) -> float:
+    """Hvor mye Kp fra én CME-ankomst teller ved tidspunktet t (0–1)."""
+    seen = a.get("observed")
+    at = _utc(seen or a["eta"])
+    if not seen and (now - at).total_seconds() > CME_MISS_H * 3600:
+        return 0.0
+    h = (t - at).total_seconds() / 3600
+    lo = 0.0 if seen else -CME_ERR_H
+    if h <= lo:
+        return 0.0
+    if h < CME_RESPONSE_H:
+        return (h - lo) / (CME_RESPONSE_H - lo)
+    if h < CME_RESPONSE_H + CME_HOLD_H:
+        return 1.0
+    return math.exp(-(h - CME_RESPONSE_H - CME_HOLD_H) / CME_TAU_H)
+
+
+def kp_with_cme(kp_at: Callable[[datetime], float], cme: dict | None,
+                now: datetime) -> Callable[[datetime], float]:
+    """Hever Kp rundt ankomsten til CME-er som ENLIL venter treffer jorda."""
+    arr = [a for a in (cme or {}).get("arrivals") or [] if a.get("kp") is not None and a.get("eta")]
+    if not arr:
+        return kp_at
+
+    def at(t: datetime) -> float:
+        base = kp_at(t)
+        best = base
+        for a in arr:
+            w = cme_weight(a, t, now)
+            if w > 0 and a["kp"] > base:
+                best = max(best, base + w * (a["kp"] - base))
+        return base if best == base else round(best, 2)
+    return at
+
+
 def flare_haf(flux: float) -> float:
     """Høyeste frekvens med 1 dB dempning under sola ved røntgenfluks `flux` (W/m², som D-RAP)."""
     return 10 * math.log10(flux) + 65

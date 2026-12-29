@@ -4,7 +4,8 @@ Kjøres av GitHub Actions hver time før filene publiseres:
 
     python -m radiovaer.static_build ../frontend/data [forrige ionosonde_history.json, sti eller URL]
 
-Skriver `indices.json` (NOAA SWPC, med solvinden ved L1), `ionosondes.json` (målt foF2 med døgnprofil),
+Skriver `indices.json` (NOAA SWPC, med solvinden ved L1, GFZ Potsdam som reserve for Kp og
+F10.7 og CME-er på vei fra NASA DONKI), `ionosondes.json` (målt foF2 med døgnprofil),
 `ionosonde_history.json` (målingene de siste døgnene, se ionosondes.py),
 `wspr.json` (hvilke bånd som gikk siste time, fra WSPR-spotter),
 `spots.json` (det samme fra Reverse Beacon Network og DX-cluster),
@@ -27,7 +28,10 @@ import httpx
 from . import model
 from . import es as essrc
 from .es import fetch_es
+from .donki import fetch_cme
 from .events import fetch_events
+from . import gfz as gfzsrc
+from .gfz import fetch_gfz
 from .ionosondes import fetch_export, fetch_raw, stations_with_profiles, update_history
 from .ovation import fetch_ovation, summary as ovation_summary
 from .solarwind import fetch_solarwind
@@ -39,7 +43,16 @@ from .wsprnow import fetch_wspr, summary
 
 def indices_json(client: SwpcClient) -> dict:
     idx = client.fetch()
+    now = datetime.now(timezone.utc)
+    # GFZ Potsdam (offisiell Kp, Hp30 hver halvtime og F10.7) fyller inn det NOAA ikke leverte.
+    try:
+        g = fetch_gfz(now=now)
+    except Exception as e:  # noqa: BLE001 - NOAA alene holder
+        g = {"errors": [f"gfz: {e}"]}
+    used = gfzsrc.apply_backup(idx, g, now)
     data = idx.to_json()
+    data["errors"] = data["errors"] + g.pop("errors", [])
+    data["gfz"] = ({**g, "used": used} if g.get("source") else None)
     data["ssn"] = round(model.ssn_from_sfi(idx.sfi))
     # Røntgen, protoner og estimert Kp er tillegg: feiler de, blir feltene null.
     ev = fetch_events()
@@ -57,6 +70,15 @@ def indices_json(client: SwpcClient) -> dict:
     except Exception as e:  # noqa: BLE001 - siden virker uten stormvarsel
         data["solar_wind"] = None
         data["errors"].append(f"solvind: {e}")
+    # CME-er på vei mot jorda (NASA CCMC DONKI, WSA-ENLIL), for Kp døgn i forveien.
+    try:
+        data["cme"] = fetch_cme(now=now)
+    except Exception as e:  # noqa: BLE001 - siden virker uten
+        data["cme"] = None
+        data["errors"].append(f"donki: {e}")
+    # Uten NOAAs Kp fra minuttdata gir siste Hp30 fra GFZ et ferskt «nå».
+    if not data["kp_estimate"]:
+        data["kp_estimate"] = gfzsrc.kp_estimate(data["gfz"], now)
     if data["kp_estimate"] and data["source"] != "reserve":
         data["kp_now"] = data["kp_estimate"]["kp"]
     return data
@@ -133,7 +155,9 @@ def main(argv: list[str]) -> int:
     _write(out / "indices.json", data)
     print(f"Skrev indices.json: SFI {data['sfi']}, Kp {data['kp_now']}, kilde {data['source']}, "
           f"røntgen {data['xray'] and data['xray']['flux']}, protoner {data['protons'] and data['protons']['flux']}, "
-          f"Es-celler {data['es'] and len(data['es']['cells'])}, solvind {data['solar_wind']}")
+          f"Es-celler {data['es'] and len(data['es']['cells'])}, solvind {data['solar_wind']}, "
+          f"GFZ {data['gfz'] and (data['gfz']['hp30_now'], data['gfz']['used'])}, "
+          f"CME {data['cme'] and [(a['eta'], a['kp']) for a in data['cme']['arrivals']]}")
     raw = None
     try:
         raw = ionosondes(out, data, argv[2] if len(argv) == 3 else None)

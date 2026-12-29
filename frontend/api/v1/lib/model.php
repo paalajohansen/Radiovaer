@@ -1014,6 +1014,41 @@ function kp_with_solarwind(callable $kpAt, ?array $sw, float $now): callable
     };
 }
 
+// ---------- CME på vei, fra NASA CCMC DONKI (WSA-ENLIL), som kp_with_cme i model.py ----------
+const CME_ERR_H = 7.0;
+const CME_RESPONSE_H = 1.0;
+const CME_HOLD_H = 9.0;
+const CME_TAU_H = 6.0;
+const CME_MISS_H = 12.0;
+
+function cme_weight(array $a, float $t, float $now): float
+{
+    $seen = $a['observed'] ?? null;
+    $at = parse_time($seen ?: $a['eta']);
+    if (!$seen && $now - $at > CME_MISS_H * 3600) return 0.0;
+    $h = ($t - $at) / 3600;
+    $lo = $seen ? 0.0 : -CME_ERR_H;
+    if ($h <= $lo) return 0.0;
+    if ($h < CME_RESPONSE_H) return ($h - $lo) / (CME_RESPONSE_H - $lo);
+    if ($h < CME_RESPONSE_H + CME_HOLD_H) return 1.0;
+    return exp(-($h - CME_RESPONSE_H - CME_HOLD_H) / CME_TAU_H);
+}
+
+function kp_with_cme(callable $kpAt, ?array $cme, float $now): callable
+{
+    $arr = array_values(array_filter($cme['arrivals'] ?? [], fn($a) => isset($a['kp']) && !empty($a['eta'])));
+    if (!$arr) return $kpAt;
+    return function (float $t) use ($kpAt, $arr, $now): float {
+        $base = $kpAt($t);
+        $best = $base;
+        foreach ($arr as $a) {
+            $w = cme_weight($a, $t, $now);
+            if ($w > 0 && (float)$a['kp'] > $base) $best = max($best, $base + $w * ((float)$a['kp'] - $base));
+        }
+        return $best == $base ? $base : round($best, 2);
+    };
+}
+
 function flare_haf(float $flux): float { return 10 * log10($flux) + 65; }
 function pca_cutoff(float $kp): float { return 65 - 1.2 * $kp; }
 
