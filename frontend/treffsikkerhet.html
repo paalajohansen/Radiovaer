@@ -175,6 +175,12 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
     <p class="muted">Én gang i døgnet sammenlignes QSO-rapportene fra ringqso.no der stasjonene er under 50 km fra hverandre med det modellen gir via bakkebølgen, og en korreksjon i dB læres (høyst 6 dB per døgn). Hørte rapporter fra 20 m og opp er målepunkter; de andre er øvre grenser, fordi signalet kan ha gått via ionosfæren (<a href="modell.html#bakkebolge">slik virker det</a>). Det samme som JSON: <code>calibration.gw</code> i <code>data/calib/accuracy.json</code>.</p>
   </section>
 
+  <section class="panel" id="cme">
+    <h2>CME-anslag fra NASA mot målt Kp</h2>
+    <div id="cmeBody"><p class="muted">Henter …</p></div>
+    <p class="muted">Hver time lagres de ventede CME-treffene fra <a href="https://ccmc.gsfc.nasa.gov/tools/DONKI/">NASA DONKI</a> (modellen WSA-ENLIL) og målt Kp. 36 timer etter ventet ankomst gjøres anslaget opp. Av dette læres hvor ofte et varslet treff faktisk kommer, og hvor mye Kp bommer; begge brukes i prognosen (<a href="modell.html#cme">slik virker det</a>). CME-er er sjeldne, så tallene flytter seg sakte. Det samme som JSON: <code>cme</code> i <code>data/calib/accuracy.json</code>.</p>
+  </section>
+
   <section class="panel">
     <h2>Per kilde, siste 14 døgn</h2>
     <div class="scroll" id="srcTable"></div>
@@ -425,6 +431,18 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
       f(g.median_resid) + " dB. Regnet ut " + new Date(g.generated_at).toLocaleString("nb-NO") + ".";
     el.className = "";
   }
+  function renderCme(c) {
+    if (!c) { $("cmeBody").innerHTML = '<p class="muted">Ikke regnet ut ennå. Det går med neste døgnkalibrering.</p>'; return; }
+    var sign = function (x, d) { return x == null ? "–" : (x > 0 ? "+" : "") + num(x, d); };
+    var head = "<p>" + (c.n ? esc(c.n_hit) + " av " + esc(c.n) + " varslede treff kom" : "Ingen anslag er gjort opp ennå") +
+      ". Sjansen for at neste varsel treffer settes til <b>" + pct(c.p_hit) + "</b>, og Kp justeres med <b>" + sign(c.kp_bias, 1) +
+      "</b>" + (c.timing_mae_h == null ? "" : ". Ankomsten har i snitt bommet med " + num(c.timing_mae_h, 1) + " timer (" + sign(c.timing_mean_h, 1) + " i retning sent)") + ".</p>";
+    var rows = (c.events || []).map(function (e) {
+      return "<tr><td>" + esc(localTime(e.eta)) + "</td><td>" + (e.observed ? esc(localTime(e.observed)) : "uteble") + '</td><td class="n">' +
+        sign(e.error_h, 1) + '</td><td class="n">' + num(e.kp, 1) + '</td><td class="n">' + num(e.kp_measured, 1) + "</td></tr>";
+    }).join("");
+    $("cmeBody").innerHTML = head + (rows ? '<div class="scroll"><table><thead><tr><th>Ventet</th><th>Målt ankomst</th><th>Feil (t)</th><th>Kp anslått</th><th>Kp målt</th></tr></thead><tbody>' + rows + "</tbody></table></div>" : "");
+  }
   function renderTune(t) {
     if (!t) { $("tuneBody").innerHTML = '<p class="muted">Ikke kjørt ennå. Den går med neste døgnkalibrering.</p>'; return; }
     var p = t.params || {}, d = t.defaults || {};
@@ -558,7 +576,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
   fetch("data/calib/accuracy.json", { cache: "no-cache" }).then(function (r) {
     if (!r.ok) throw new Error("HTTP " + r.status);
     return r.json();
-  }).then(function (a) { renderGw(a.calibration && a.calibration.gw); renderTune(a.tune); render(a); setupReliability(a.reliability); renderRqso(a.rqso); }).catch(function () {
+  }).then(function (a) { renderGw(a.calibration && a.calibration.gw); renderTune(a.tune); renderCme(a.cme); render(a); setupReliability(a.reliability); renderRqso(a.rqso); }).catch(function () {
     $("status").textContent = "Ingen data ennå. Loggingen starter når timesjobben på serveren er satt opp.";
   });
 })();

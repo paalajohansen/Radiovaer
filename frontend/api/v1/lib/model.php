@@ -1028,10 +1028,11 @@ function cme_weight(array $a, float $t, float $now): float
     if (!$seen && $now - $at > CME_MISS_H * 3600) return 0.0;
     $h = ($t - $at) / 3600;
     $lo = $seen ? 0.0 : -CME_ERR_H;
+    $p = $seen ? 1.0 : (float)($a['p'] ?? 1.0);
     if ($h <= $lo) return 0.0;
-    if ($h < CME_RESPONSE_H) return ($h - $lo) / (CME_RESPONSE_H - $lo);
-    if ($h < CME_RESPONSE_H + CME_HOLD_H) return 1.0;
-    return exp(-($h - CME_RESPONSE_H - CME_HOLD_H) / CME_TAU_H);
+    if ($h < CME_RESPONSE_H) return $p * ($h - $lo) / (CME_RESPONSE_H - $lo);
+    if ($h < CME_RESPONSE_H + CME_HOLD_H) return $p;
+    return $p * exp(-($h - CME_RESPONSE_H - CME_HOLD_H) / CME_TAU_H);
 }
 
 function kp_with_cme(callable $kpAt, ?array $cme, float $now): callable

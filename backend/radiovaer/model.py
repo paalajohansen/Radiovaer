@@ -1314,13 +1314,15 @@ def cme_weight(a: dict, t: datetime, now: datetime) -> float:
         return 0.0
     h = (t - at).total_seconds() / 3600
     lo = 0.0 if seen else -CME_ERR_H
+    # Før sjokket er målt: sjansen for at ENLIL-treffet faktisk kommer (lært i calib_cme.php).
+    p = 1.0 if seen else float(a.get("p", 1.0))
     if h <= lo:
         return 0.0
     if h < CME_RESPONSE_H:
-        return (h - lo) / (CME_RESPONSE_H - lo)
+        return p * (h - lo) / (CME_RESPONSE_H - lo)
     if h < CME_RESPONSE_H + CME_HOLD_H:
-        return 1.0
-    return math.exp(-(h - CME_RESPONSE_H - CME_HOLD_H) / CME_TAU_H)
+        return p
+    return p * math.exp(-(h - CME_RESPONSE_H - CME_HOLD_H) / CME_TAU_H)
 
 
 def kp_with_cme(kp_at: Callable[[datetime], float], cme: dict | None,

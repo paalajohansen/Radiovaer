@@ -149,3 +149,19 @@ def fetch_cme(client: httpx.Client | None = None, now: datetime | None = None) -
     except Exception:  # noqa: BLE001
         pass
     return summarize(sims, ips, now)
+
+
+def apply_calib(cme: dict | None, cal: dict | None) -> dict | None:
+    """Legger det calib_cme.php har lært (calibration.json "cme") inn i ankomstene: "kp" blir
+    ENLILs anslag + kp_bias, og "p" (sjansen for at treffet kommer) demper Kp-hevingen til
+    sjokket er målt. Uten læring er ankomstene uendret."""
+    if not cme or not cal or cal.get("p_hit") is None:
+        return cme
+    bias = float(cal.get("kp_bias") or 0.0)
+    for a in cme.get("arrivals", []):
+        raw = a.get("kp_raw", a["kp"])
+        a["kp_raw"] = raw
+        a["kp"] = round(max(0.0, min(9.0, raw + bias)), 2)
+        a["p"] = round(float(cal["p_hit"]), 3)
+    cme["calib"] = {k: cal.get(k) for k in ("generated_at", "n", "n_hit", "p_hit", "kp_bias", "timing_mean_h", "timing_mae_h")}
+    return cme

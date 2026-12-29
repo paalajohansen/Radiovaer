@@ -373,6 +373,8 @@ for step in d["forecast"][:12]:
         <tr><th>glancing, speed, duration_h</th><td>Bare et streifslag, CME-ens fart fra sola i km/s, og hvor lenge forstyrrelsen ventes å vare (timer).</td></tr>
         <tr><th>cmes, start, simulation, model_time, link</th><td>DONKI-ID-ene til CME-ene, når de forlot sola, ENLIL-kjøringen, når den ble ferdig, og lenke til den hos CCMC.</td></tr>
         <tr><th>shocks</th><td>Sjokk målt ved jorda siste uke (<code>time</code>, <code>id</code>).</td></tr>
+        <tr><th>kp_raw, p</th><td>Når det finnes læring: ENLILs anslag før justering, og sjansen for at treffet kommer (demper hevingen til sjokket er målt). <code>kp</code> er da <code>kp_raw</code> + lært avvik.</td></tr>
+        <tr><th>calib</th><td>Det som er lært: <code>n</code> anslag gjort opp, <code>n_hit</code> som traff, <code>p_hit</code>, <code>kp_bias</code>, <code>timing_mean_h</code> og <code>timing_mae_h</code>. Alle oppgjorte hendelser ligger i <code>cme</code> i <code>data/calib/accuracy.json</code> (<a href="treffsikkerhet.html#cme">vist her</a>).</td></tr>
       </tbody>
     </table></div>
   </section>
