@@ -142,7 +142,8 @@ def test_run_logs_hours_writes_calibration_and_accuracy(tmp_path):
     r = next(r for r in rows if r["ts"] == int(last.timestamp()) and r["band"] == "20m" and r["src"] == "wspr")
     assert r["r_model"] == fc["paths"]["eu"]["bands"]["20m"]["rating"] == r["r_cal"]
     assert abs(r["snr_model"] - fc["paths"]["eu"]["snr"]["20m"]) < 0.11 and r["r_meas"] == 2
-    assert next(r for r in rows if r["band"] == "160m")["snr_model"] is None
+    # 160 m har SNR forlenget fra 80 og 60 m (voacap_path), så den kalibreres også.
+    assert next(r for r in rows if r["band"] == "160m")["snr_model"] is not None
     assert next(r for r in rows if r["src"] == "psk")["pwr"] is None
 
     cal = json.loads((data / "calib" / "calibration.json").read_text())

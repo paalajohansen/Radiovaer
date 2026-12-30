@@ -142,8 +142,10 @@ function calib_dist_compare(array $groups, int $hour, array &$in): array
         $c = $cache[$key];
         if (!$c) continue;
         $model = $c['raw']['paths'][$g['path']]['snr'][$g['band']] ?? null;
-        if ($model === null) continue; // 160 m og 6 m er ikke i VOACAP-tabellene
+        if ($model === null) continue;
         $tab = calib_dist_table($c['corners'], $g['lat'], $g['lon'], $g['km'], (float)$t);
+        // 160 m og 6 m er ikke i retningstabellene (160 m har bare SNR forlenget fra 80 og 60 m for klassen).
+        if (!isset($tab[$g['band']])) continue;
         $out[] = $g + ['ts' => $hour, 'kp' => $kp, 'blk' => $c['cell'][0], 'zone' => $c['cell'][1], 'kpc' => $c['cell'][2],
             'snr_model' => (float)$model,
             'snr_km' => round($model + $tab[$g['band']] - $c['ref'][$g['path']][$g['band']], 1)];

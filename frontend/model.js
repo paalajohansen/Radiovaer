@@ -599,20 +599,30 @@
     var muf = vp.muf[hour] * ratio, good = levels[0], luf, bands = {};
     Object.keys(simple.bands).forEach(function (n) { bands[n] = simple.bands[n]; });
     var cal = order.map(function (k) { var v = offsets && offsets[VOACAP_BANDS[k].name]; return (v == null ? 0 : v) + stationBandDb(station, VOACAP_BANDS[k].name); });
-    var raw = {}, snrCal = {};
+    var raw = {}, snrCal = {}, sv = [];
     freqs.forEach(function (f, k) {
       var name = VOACAP_BANDS[order[k]].name;
       var s = k > peak ? snrAt(freqs, snr, Math.max(freqs[peak], f / ratio)) : snr[k];
+      sv.push(s);
       raw[name] = Math.round(s * 10) / 10;
       var r = snrRate(s + cal[k], levels);
       snrCal[name] = s + cal[k];
       if (f > muf + (nvis ? nvisExtra(name, mx)[0] : 0)) r = Math.min(r, 1);
       bands[name] = { rating: r, es: false };
     });
-    var lo = VOACAP_BANDS[order[0]].name, hi = VOACAP_BANDS[order[order.length - 1]].name;
+    var hi = VOACAP_BANDS[order[order.length - 1]].name;
+    // Under VOACAP-båndene (160 m): SNR forlenget fra 80 og 60 m (se voacap_path i model.py).
+    var slope = Math.max(0, (sv[1] - sv[0]) / Math.log(freqs[1] / freqs[0]));
     BANDS.forEach(function (b) {
-      if (b.mhz < freqs[0]) bands[b.name] = { rating: Math.min(bands[b.name].rating, bands[lo].rating), es: false };
-      else if (b.mhz > freqs[freqs.length - 1]) bands[b.name] = { rating: b.mhz <= muf ? bands[hi].rating : 0, es: false };
+      if (b.mhz < freqs[0]) {
+        var s = sv[0] + slope * Math.log(b.mhz / freqs[0]);
+        raw[b.name] = Math.round(s * 10) / 10;
+        var ov = offsets && offsets[b.name], sc = s + (ov == null ? 0 : ov) + stationBandDb(station, b.name);
+        snrCal[b.name] = sc;
+        var r = snrRate(sc, levels);
+        if (b.mhz > muf + (nvis ? nvisExtra(b.name, mx)[0] : 0)) r = Math.min(r, 1);
+        bands[b.name] = { rating: Math.min(bands[b.name].rating, r), es: false };
+      } else if (b.mhz > freqs[freqs.length - 1]) bands[b.name] = { rating: b.mhz <= muf ? bands[hi].rating : 0, es: false };
     });
     if (cal.some(function (c) { return c !== 0; })) {
       snr = snr.map(function (x, k) { return x + cal[k]; });
@@ -620,7 +630,10 @@
       snr.forEach(function (s, k) { if (s > snr[peak]) peak = k; });
     }
     if (snr[peak] < good) luf = muf;
-    else if (snr[0] >= good) luf = Math.min(simple.luf, freqs[0]);
+    else if (snr[0] >= good) {
+      luf = Math.min(simple.luf, freqs[0]);
+      if (snr[1] > snr[0]) luf = Math.max(luf, freqs[0] * Math.exp((good - snr[0]) * Math.log(freqs[1] / freqs[0]) / (snr[1] - snr[0])));
+    }
     else {
       var k = 1;
       while (snr[k] < good) k++;

@@ -457,7 +457,9 @@ function sanity_merge(array $lists): array
 function sanity_write(string $dataDir, array $doc): void
 {
     $file = "$dataDir/sanity.json";
-    $prev = read_json_file($file);
+    // Ikke read_json_file: den husker filene i rimelighetssjekken (forecast_run_memo), og denne skrives hver gang.
+    $prev = json_decode((string)@file_get_contents($file), true);
+    if (!is_array($prev)) $prev = null;
     $now = parse_time($doc['time']);
     $places = $doc['checked']['places'];
     $azs = $doc['checked']['azimuths'];
@@ -537,6 +539,8 @@ function sanity_forecast_runner(string $dataDir, int $now): callable
 {
     $stations = [];
     foreach (SANITY_MODES as $m) $stations[$m] = station_query(['mode' => $m])[0];
+    // Samme levende data for alle prognosene i kjøringen: hentes én gang (forecast_run_memo).
+    forecast_run_memo(true);
     return fn(float $lat, float $lon, array $to, string $mode) =>
         forecast_run($dataDir, $lat, $lon, $now, SANITY_HOURS * 60 / SANITY_STEP_MIN, SANITY_STEP_MIN, $to, $stations[$mode]);
 }

@@ -852,20 +852,29 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple,
     $muf = $vp['muf'][$hour] * $ratio;
     $bands = $simple['bands'];
     $cal = array_map(fn($k) => (float)($offsets[$vb[$k]['name']] ?? 0.0) + station_band_db($station, $vb[$k]['name']), $order);
-    $raw = []; $snrCal = [];
+    $raw = []; $snrCal = []; $sv = [];
     foreach ($freqs as $k => $f) {
         $name = $vb[$order[$k]]['name'];
         $s = $k > $peak ? snr_at($freqs, $snr, max($freqs[$peak], $f / $ratio)) : $snr[$k];
+        $sv[] = $s;
         $raw[$name] = round($s, 1);
         $r = snr_rate($s + $cal[$k], $levels);
         $snrCal[$name] = $s + $cal[$k];
         if ($f > $muf + ($nvis ? nvis_extra($name, $mx)[0] : 0.0)) $r = min($r, 1);
         $bands[$name] = ['rating' => $r, 'es' => false];
     }
-    $lo = $vb[$order[0]]['name']; $hi = $vb[$order[count($order) - 1]]['name'];
+    $hi = $vb[$order[count($order) - 1]]['name'];
+    // Under VOACAP-båndene (160 m): SNR forlenget fra 80 og 60 m (se voacap_path i model.py).
+    $slope = max(0.0, ($sv[1] - $sv[0]) / log($freqs[1] / $freqs[0]));
     foreach (BANDS as $b) {
         if ($b['mhz'] < $freqs[0]) {
-            $bands[$b['name']] = ['rating' => min($bands[$b['name']]['rating'], $bands[$lo]['rating']), 'es' => false];
+            $s = $sv[0] + $slope * log($b['mhz'] / $freqs[0]);
+            $raw[$b['name']] = round($s, 1);
+            $sc = $s + (float)($offsets[$b['name']] ?? 0.0) + station_band_db($station, $b['name']);
+            $snrCal[$b['name']] = $sc;
+            $r = snr_rate($sc, $levels);
+            if ($b['mhz'] > $muf + ($nvis ? nvis_extra($b['name'], $mx)[0] : 0.0)) $r = min($r, 1);
+            $bands[$b['name']] = ['rating' => min($bands[$b['name']]['rating'], $r), 'es' => false];
         } elseif ($b['mhz'] > $freqs[count($freqs) - 1]) {
             $bands[$b['name']] = ['rating' => $b['mhz'] <= $muf ? $bands[$hi]['rating'] : 0, 'es' => false];
         }
@@ -880,6 +889,7 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple,
         $luf = $muf;
     } elseif ($snr[0] >= $good) {
         $luf = min($simple['luf'], $freqs[0]);
+        if ($snr[1] > $snr[0]) $luf = max($luf, $freqs[0] * exp(($good - $snr[0]) * log($freqs[1] / $freqs[0]) / ($snr[1] - $snr[0])));
     } else {
         $k = 1;
         while ($snr[$k] < $good) $k++;
