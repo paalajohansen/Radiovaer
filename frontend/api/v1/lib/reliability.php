@@ -372,8 +372,9 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
             // ionosfæren: ellers fikk 40 m på 30 km 99 % via ionosfæren med MUF 3,5 MHz.
             // 160 m har SNR forlenget fra 80 og 60 m (voacap_path), men LUF fra dagslyset (før den ekstra dempningen,
             // som alt er trukket fra SNR) gjelder også: ellers fikk 160 m 92 % i dagslys der ratingen er «Stengt».
-            $lufSky = ($snr !== null && $b['mhz'] < REL_VOACAP_MIN_MHZ && isset($pd['luf']))
-                ? rel_luf((float)($tr['luf0'] ?? $pd['luf']), $b['mhz']) : null;
+            $lufDay = $tr['luf_day'] ?? null;
+            $lufSky = ($snr !== null && $b['mhz'] < REL_VOACAP_MIN_MHZ && $lufDay !== null)
+                ? rel_luf((float)$lufDay, $b['mhz']) : null;
             $mfEff = $lufSky === null ? $mf : $mf * $lufSky;
             if ($spotObs !== null) {
                 $q = $spotTime === null ? 0.0 : rel_spot_q($spotObs[$name] ?? null, $km, (parse_time($h['time']) - $spotTime) / 3600);
@@ -416,7 +417,7 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
                 $c['rel_basis']['luf'] = rel_pct($lufSky);
                 if ($lufSky < 0.5 && in_array($c['rel_basis']['main'], ['model', 'history'], true)) {
                     $c['rel_basis']['main'] = 'luf';
-                    $c['rel_basis']['text'] = rel_num((float)$b['mhz']) . ' MHz er trolig under LUF ' . rel_num((float)($tr['luf0'] ?? $pd['luf']))
+                    $c['rel_basis']['text'] = rel_num((float)$b['mhz']) . ' MHz er trolig under LUF ' . rel_num((float)$lufDay)
                         . ' MHz, så dempningen i D-laget tar signalet (' . rel_pct($lufSky) . ' % sjanse for at den er over).';
                 }
             }

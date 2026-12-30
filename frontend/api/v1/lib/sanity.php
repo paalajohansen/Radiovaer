@@ -403,6 +403,8 @@ function sanity_check(callable $run, int $now, ?array $homes = null, ?array $kms
 
     return [
         'time' => iso((float)$now), 'seconds' => round(microtime(true) - $t0, 1), 'complete' => $complete,
+        // Sekunder per del av prognosen, summert over kjøringen (run_prof i forecast_run.php), så det synes hva som tar tiden.
+        'profile' => array_map(fn($x) => round($x, 1), run_prof()),
         'checked' => ['places' => array_map(fn($h) => $h[0], $homes), 'azimuths' => $azs, 'km' => $kms, 'modes' => $modes,
             'hours' => SANITY_HOURS, 'forecasts' => $runs],
         'rules' => SANITY_RULES,
@@ -499,6 +501,7 @@ function sanity_write(string $dataDir, array $doc): void
         'by_rule' => $counts, 'by_cause' => $causes ?: new \stdClass(),
         'findings' => array_slice($all, 0, SANITY_MAX_FINDINGS),
         'run' => ['time' => $doc['time'], 'places' => $places, 'azimuths' => $azs, 'complete' => $doc['complete'], 'seconds' => $doc['seconds'],
+            'profile' => $doc['profile'] ?? null,
             'forecasts' => $doc['checked']['forecasts'], 'total' => $doc['total']],
         'parts' => $parts,
     ];
