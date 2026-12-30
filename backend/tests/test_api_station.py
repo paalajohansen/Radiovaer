@@ -168,7 +168,7 @@ def test_reliability_on_target_bands(base):
         assert "trace" not in pd and pd["snr_required"] == 15.0
         for b in pd["bands"].values():
             assert 1 <= b["rel"] <= 99
-        assert set(pd["snr"]) <= {"80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m"}
+        assert set(pd["snr"]) <= {"160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m"}
     # Uten mål: ingen rel på avstandsklassene.
     assert "rel" not in fc["hours"][0]["paths"]["eu"]["bands"]["40m"]
 

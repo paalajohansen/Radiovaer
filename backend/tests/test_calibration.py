@@ -53,7 +53,7 @@ def test_trace_gives_raw_snr_without_calibration():
     a = model.forecast(59.91, 10.75, t, 1, 130, lambda _t: 2, voacap=vc, trace=True)
     b = model.forecast(59.91, 10.75, t, 1, 130, lambda _t: 2, voacap=vc, trace=True, calibration=make_cal())
     assert a[0]["paths"]["eu"]["snr"] == b[0]["paths"]["eu"]["snr"]
-    assert set(a[0]["paths"]["eu"]["snr"]) == {x.name for x in model.VOACAP_BANDS}
+    assert set(a[0]["paths"]["eu"]["snr"]) == {x.name for x in model.VOACAP_BANDS} | {"160m"}
     assert "snr" not in model.forecast(59.91, 10.75, t, 1, 130, lambda _t: 2, voacap=vc)[0]["paths"]["eu"]
 
 

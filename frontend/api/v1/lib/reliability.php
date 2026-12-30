@@ -41,6 +41,7 @@ const REL_MUF_SMOOTH_MIN = 30.0;  // når båndet lukker ved solnedgang, er usik
 // Ekstra dempning (nordlys, PCA, flare; apply_absorption i model.php): tapet i dB trekkes fra SNR. For bånd uten
 // SNR fra VOACAP (160 m, 6 m) stenger tapet båndet rundt der ratingen faller til «Stengt» (absorption_rating:
 // 3, 6 og 10 dB for ett, to og tre trinn), med usikkerheten REL_ABS_SIGMA_DB.
+const REL_VOACAP_MIN_MHZ = 2.0;   // under dette (160 m) er SNR forlenget fra 80 og 60 m, ikke regnet av VOACAP
 const REL_ABS_STEPS_DB = [3.0, 6.0, 10.0], REL_ABS_SIGMA_DB = 2.0;
 
 /** Tap ($loss dB) og trinn ($drop) fra dempningen for båndet i sporingen, eller [0, 0]. */
@@ -369,14 +370,18 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
             // Spotter mot målet løfter MUF-leddet gradvis (rel_spot_q), i stedet for å slå det av. På kort
             // hold, der bakkebølgen alene kan forklare spottene (P_gw), sier de tilsvarende mindre om
             // ionosfæren: ellers fikk 40 m på 30 km 99 % via ionosfæren med MUF 3,5 MHz.
-            $mfEff = $mf;
+            // 160 m har SNR forlenget fra 80 og 60 m (voacap_path), men LUF fra dagslyset (før den ekstra dempningen,
+            // som alt er trukket fra SNR) gjelder også: ellers fikk 160 m 92 % i dagslys der ratingen er «Stengt».
+            $lufSky = ($snr !== null && $b['mhz'] < REL_VOACAP_MIN_MHZ && isset($pd['luf']))
+                ? rel_luf((float)($tr['luf0'] ?? $pd['luf']), $b['mhz']) : null;
+            $mfEff = $lufSky === null ? $mf : $mf * $lufSky;
             if ($spotObs !== null) {
                 $q = $spotTime === null ? 0.0 : rel_spot_q($spotObs[$name] ?? null, $km, (parse_time($h['time']) - $spotTime) / 3600);
                 $q *= 1 - $pgw;
                 $c['spot_q'] = $q;
                 $sso = $spotObs[$name]['snr'] ?? null;
                 if ($sso !== null && $snr !== null) $c['spot_snr'] = (float)$sso + (float)($tr['db'][$name] ?? $db);
-                $mfEff = $mf + (1 - $mf) * $q;
+                $mfEff = $mfEff + (1 - $mfEff) * $q;
             }
             // Bakkebølgen (apply_groundwave i model.php) er en egen vei, uavhengig av ionosfæren: sjansen via
             // ionosfæren regnes med ratingen før bakkebølgen hevet den, og så er QSO mulig om én av dem bærer.
@@ -407,6 +412,14 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
             $c['rel'] = $withGw($relSky);
             $rel = $withGw($rel);
             $c['rel_basis'] = rel_basis($cs, $parts, $snr, $r0, $mf, $levels, $w, (float)$pd['muf'], (float)$b['mhz'], $lufF, isset($pd['luf']) ? (float)$pd['luf'] : null);
+            if ($lufSky !== null) {
+                $c['rel_basis']['luf'] = rel_pct($lufSky);
+                if ($lufSky < 0.5 && in_array($c['rel_basis']['main'], ['model', 'history'], true)) {
+                    $c['rel_basis']['main'] = 'luf';
+                    $c['rel_basis']['text'] = rel_num((float)$b['mhz']) . ' MHz er trolig under LUF ' . rel_num((float)($tr['luf0'] ?? $pd['luf']))
+                        . ' MHz, så dempningen i D-laget tar signalet (' . rel_pct($lufSky) . ' % sjanse for at den er over).';
+                }
+            }
             if ($gwSnr !== null) $c['rel_basis'] = rel_groundwave($c['rel_basis'], (float)$gwSnr, $pgw, $relSky, $levels, $pd['groundwave']['ground'] ?? GW_GROUND_DEFAULT);
             if ($pes > 0) {
                 // Sjansen via F2 alene står i "sky" (rimelighetssjekken bruker den over MUF), Es-sjansen i "es".

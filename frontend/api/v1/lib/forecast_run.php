@@ -26,6 +26,16 @@ const ANTENNA_PRESETS = [
 
 function read_json_file(string $path): ?array
 {
+    // I rimelighetssjekken (forecast_run_memo) leses hver fil bare én gang, selv om den gjør hundrevis av prognoser.
+    if (forecast_run_memo()) {
+        static $files = [];
+        if (!array_key_exists($path, $files)) {
+            $s = @file_get_contents($path);
+            $d = $s === false ? null : json_decode($s, true);
+            $files[$path] = is_array($d) ? $d : null;
+        }
+        return $files[$path];
+    }
     $s = @file_get_contents($path);
     if ($s === false) return null;
     $d = json_decode($s, true);
@@ -272,6 +282,27 @@ function blend_rel_basis(array $hours, array $blend): array
 }
 
 /**
+ * Mange prognoser i samme kjøring (rimelighetssjekken, lib/sanity.php): de levende kildene (solvind, TEC,
+ * ionosonder, spotter, Es, ringqso) hentes og leses bare én gang per sted i stedet for i hver prognose.
+ * Av som standard: forecast.php gjør én prognose per kall. forecast_run_memo(true) slår det på.
+ */
+function forecast_run_memo(?bool $on = null): bool
+{
+    static $enabled = false;
+    if ($on !== null) $enabled = $on;
+    return $enabled;
+}
+
+/** $f() én gang per $key når forecast_run_memo er på, ellers hver gang. */
+function run_memo(string $key, callable $f)
+{
+    static $cache = [];
+    if (!forecast_run_memo()) return $f();
+    if (!array_key_exists($key, $cache)) $cache[$key] = $f();
+    return $cache[$key];
+}
+
+/**
  * Hele prognosen for ett sted, eventuelt med mål og egen stasjon, slik forecast.php svarer
  * (uten api-innpakningen). Kaster RuntimeException når romværdata mangler.
  */
@@ -287,7 +318,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
         $live['kp_estimate'] ?? null);
     // Solvinden ved L1 (hentet direkte, høyst 5 minutter gammel) hever Kp de nærmeste timene
     // når en storm er på vei, 30–60 minutter før den når jorda (lib/solarwind.php).
-    [$sw, $swsrc] = solarwind_latest($live['solar_wind'] ?? null, (float)$now);
+    [$sw, $swsrc] = run_memo("sw:$now", fn() => solarwind_latest($live['solar_wind'] ?? null, (float)$now));
     $kpAt = kp_with_solarwind($kpAt, $sw, (float)$now);
     $sfi = (float)$live['sfi'];
     $events = ['xray' => $live['xray']['flux'] ?? null, 'protons' => $live['protons']['flux'] ?? null];
@@ -301,18 +332,18 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     // Ionosonder: én justering per avstand, regnet der signalet reflekteres, med
     // døgnprofil for timene framover (se nowcast() og correction_at() i model.py).
     // TEC-kartet fra GNSS fyller inn mellom ionosondene (kalibrert mot dem, se tec_field()).
-    [$stations, $isrc, $itime] = ionosonde_stations($dataDir, $now,
-        fn(float $la, float $lo, float $t): float => iono($la, $lo, $t, $sfi, $kpAt($t))['fof2']);
-    [$tecGrid, $tecSrc] = tec_latest($dataDir, $now);
+    [$stations, $isrc, $itime] = run_memo("iono:$now", fn() => ionosonde_stations($dataDir, $now,
+        fn(float $la, float $lo, float $t): float => iono($la, $lo, $t, $sfi, $kpAt($t))['fof2']));
+    [$tecGrid, $tecSrc] = run_memo("tec:$now", fn() => tec_latest($dataDir, $now));
     $tec = tec_field($tecGrid, $stations);
     $nc = nowcast_paths($lat, $lon, $now, $stations, $sfi, $kpAt, $tec);
 
     // Spottene rundt stedet nå (brukes til slutt, men spotparene trengs også for sporadisk E).
-    [$wspr, $wsrc] = wspr_latest($dataDir, $now);
-    [$sets, $sources] = spots_latest($dataDir, $lat, $lon, $now);
+    [$wspr, $wsrc] = run_memo("wspr:$now", fn() => wspr_latest($dataDir, $now));
+    [$sets, $sources] = run_memo("spots:$lat,$lon,$now", fn() => spots_latest($dataDir, $lat, $lon, $now));
     // Sporadisk E: Es-celler fra timesjobben, ferske WSPR-spotter og spotparene over, og foEs
     // fra ionosondene (lib/es.php); de gir sjansen for Es på 17–6 m ("es_p") i model.php.
-    [$esCells, $esSondes, $esInfo] = es_latest($live, $sets, $stations, $lat, $lon, $now);
+    [$esCells, $esSondes, $esInfo] = run_memo("es:$lat,$lon,$now", fn() => es_latest($live, $sets, $stations, $lat, $lon, $now));
     if ($esCells) $events['es'] = $esCells;
     if ($esSondes) $events['es_sondes'] = $esSondes;
     $corr = $nc;
@@ -367,7 +398,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     // Mot et mål: også WSPR-spotparene med én ende nær stedet (PSKReporter, RBN og
     // DX-cluster har sine par med i settene over).
     if ($path && $farClass) {
-        $wl = wspr_links_latest($lat, $lon, $now);
+        $wl = run_memo("links:$lat,$lon,$now", fn() => wspr_links_latest($lat, $lon, $now));
         if ($wl) {
             $sets[] = ['time' => $wl['time'], 'cells' => [], 'links' => $wl['links'], 'link_srcs' => ['wspr']];
             if (isset($sources['wspr'])) $sources['wspr']['links'] = count($wl['links']);
@@ -375,7 +406,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     }
     $spots = merge_spots($sets);
     $wn = $spots ? wspr_nowcast($lat, $lon, $spots['cells'], $station) : null;
-    $rqRep = rqso_recent($now);
+    $rqRep = run_memo("rqso:$now", fn() => rqso_recent($now));
 
     // Resten av prognosen for én avstandsklasse mot målet (eller uten mål).
     $finish = function (array $fc, ?array $path) use ($lat, $lon, $now, $stations, $sfi, $kpAt, $tec, $vt, $vsfi,

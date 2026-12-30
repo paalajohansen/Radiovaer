@@ -1106,18 +1106,31 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
     cal = [offsets.get(VOACAP_BANDS[k].name, 0.0) + station_band_db(station, VOACAP_BANDS[k].name) for k in order]
     raw = {}
     snr_cal = {}
+    sv = []
     for k, f in enumerate(freqs):
         s = _snr_at(freqs, snr, max(freqs[peak], f / ratio)) if k > peak else snr[k]
+        sv.append(s)
         raw[VOACAP_BANDS[order[k]].name] = round(s, 1)
         r = snr_rate(s + cal[k], levels)
         snr_cal[VOACAP_BANDS[order[k]].name] = s + cal[k]
         if f > muf + (nvis_extra(VOACAP_BANDS[order[k]].name, mx)[0] if nvis else 0.0):
             r = min(r, 1)
         bands[VOACAP_BANDS[order[k]].name] = {"rating": r, "es": False}
-    lo, hi = VOACAP_BANDS[order[0]].name, VOACAP_BANDS[order[-1]].name
+    hi = VOACAP_BANDS[order[-1]].name
+    # Under VOACAP-båndene (160 m): SNR forlenget fra 80 og 60 m, lineært i ln(f) når SNR stiger med
+    # frekvensen (dempningen i D-laget om dagen), ellers som på 80 m. Da får 160 m en SNR som ratingen,
+    # dempningen og sjansen for QSO bruker, i stedet for å hoppe når 80 m krysser grensen for modusen.
+    slope = max(0.0, (sv[1] - sv[0]) / math.log(freqs[1] / freqs[0]))
     for b in BANDS:
         if b.mhz < freqs[0]:
-            bands[b.name] = {"rating": min(bands[b.name]["rating"], bands[lo]["rating"]), "es": False}
+            s = sv[0] + slope * math.log(b.mhz / freqs[0])
+            raw[b.name] = round(s, 1)
+            sc = s + offsets.get(b.name, 0.0) + station_band_db(station, b.name)
+            snr_cal[b.name] = sc
+            r = snr_rate(sc, levels)
+            if b.mhz > muf + (nvis_extra(b.name, mx)[0] if nvis else 0.0):
+                r = min(r, 1)
+            bands[b.name] = {"rating": min(bands[b.name]["rating"], r), "es": False}
         elif b.mhz > freqs[-1]:
             bands[b.name] = {"rating": bands[hi]["rating"] if b.mhz <= muf else 0, "es": False}
     good = levels[0]  # LUF: laveste frekvens med brukbar SNR (svakt eller bedre)
@@ -1127,7 +1140,10 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
     if snr[peak] < good:
         luf = muf
     elif snr[0] >= good:
+        # Forlenget under 80 m som SNR-en over, så LUF ikke hopper når 80 m krysser grensen.
         luf = min(simple["luf"], freqs[0])
+        if snr[1] > snr[0]:
+            luf = max(luf, freqs[0] * math.exp((good - snr[0]) * math.log(freqs[1] / freqs[0]) / (snr[1] - snr[0])))
     else:
         k = next(k for k in range(1, peak + 1) if snr[k] >= good)
         w = (good - snr[k - 1]) / (snr[k] - snr[k - 1])

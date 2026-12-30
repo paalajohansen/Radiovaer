@@ -94,3 +94,26 @@ def test_es_lift_uses_es_chance():
     # Uten løftet (Es under grensen, es_p 15 %) blir det omtrent halvparten: ingen hopp fra 77 til 5 %.
     c2 = rel({"15m": {"rating": 0, "es": False, "es_p": 15, "p_open": 10}}, {"snr": {"15m": 5.0}, "r0": {"15m": 0}}, "15m", muf=12.0)
     assert c["rel"] - c2["rel"] < 25
+
+
+def _vp(s80: float, s60: float):
+    # SNR per VOACAP-bånd (i VOACAP_BANDS-rekkefølgen): 80 og 60 m som gitt, resten godt over kravet.
+    snr = [{"80m": s80, "60m": s60}.get(b.name, 40.0) for b in model.VOACAP_BANDS]
+    return {"muf": [20.0], "snr": [snr]}
+
+
+SIMPLE = {"luf": 1.5, "bands": {b.name: {"rating": 3, "es": False} for b in model.BANDS}}
+
+
+def test_160m_gets_snr_and_luf_has_no_step():
+    # Live 30. des.: LUF hoppet fra 1,6 til 3,8 MHz (og 160 m fra 92 til 1 %) da 80 m krysset kravet på 15 dB-Hz.
+    good = model.SNR_LEVELS[0]
+    above = model.voacap_path(_vp(good + 0.2, good + 12), 0, 1.0, SIMPLE, trace=True)
+    below = model.voacap_path(_vp(good - 0.2, good + 12), 0, 1.0, SIMPLE, trace=True)
+    assert abs(above["luf"] - below["luf"]) < 0.1
+    # 160 m får SNR forlenget i ln(f) fra 80 og 60 m: lavere enn 80 m om dagen, og ratingen følger den.
+    assert above["snr"]["160m"] < above["snr"]["80m"] - 5
+    assert above["bands"]["160m"]["rating"] == model.snr_rate(above["snr"]["160m"])
+    # Om natta (60 m ikke bedre enn 80 m): som 80 m.
+    night = model.voacap_path(_vp(35.0, 30.0), 0, 1.0, SIMPLE, trace=True)
+    assert night["snr"]["160m"] == night["snr"]["80m"]
