@@ -115,7 +115,7 @@ function verify_probs(array $fc, float $lat, float $lon, ?array $cal, ?array $ob
                 }
                 $mfv = rel_muf((float)$pd['muf'], $b['mhz'], $pid === 'nvis' ? $name : null, $pd['muf_extra'] ?? null);
                 // 160 m: også LUF fra dagslyset, som på nettsiden (apply_reliability).
-                if ($snr !== null && $b['mhz'] < REL_VOACAP_MIN_MHZ && isset($pd['luf'])) $mfv *= rel_luf((float)($pd['trace']['luf0'] ?? $pd['luf']), $b['mhz']);
+                if ($snr !== null && $b['mhz'] < REL_VOACAP_MIN_MHZ && isset($pd['trace']['luf_day'])) $mfv *= rel_luf((float)$pd['trace']['luf_day'], $b['mhz']);
                 $parts = rel_parts($c, $snr, (int)$r0, $mfv, SNR_LEVELS,
                     $snr === null && isset($pd['luf'])
                         ? rel_luf((float)($pd['trace']['luf0'] ?? $pd['luf']), $b['mhz']) * rel_abs_open($loss, (int)$c['rating'] + $drop) : null);

@@ -117,3 +117,15 @@ def test_160m_gets_snr_and_luf_has_no_step():
     # Om natta (60 m ikke bedre enn 80 m): som 80 m.
     night = model.voacap_path(_vp(35.0, 30.0), 0, 1.0, SIMPLE, trace=True)
     assert night["snr"]["160m"] == night["snr"]["80m"]
+
+
+@pytest.mark.skipif(shutil.which("php") is None, reason="trenger php")
+def test_160m_uses_daylight_luf_not_mode_luf():
+    # Live 30. des. 20:00: LUF 3,2 MHz fordi 80 m var under SSB-kravet; 160 m med god SNR fikk likevel 0 % LUF-ledd.
+    # LUF fra dagslyset (den enkle modellen) er det som teller; SNR-kravet er alt med i SNR-leddet.
+    tr = {"snr": {"160m": 40.0}, "r0": {"160m": 3}, "luf_day": 1.2}
+    c = rel({"160m": {"rating": 3, "es": False, "p_open": 90}}, tr, "160m", muf=4.0, luf=3.2)
+    assert c["rel"] > 80
+    tr["luf_day"] = 2.6   # i dagslys: under LUF
+    c = rel({"160m": {"rating": 3, "es": False, "p_open": 90}}, tr, "160m", muf=4.0, luf=3.2)
+    assert c["rel"] < 20 and c["rel_basis"]["main"] == "luf"

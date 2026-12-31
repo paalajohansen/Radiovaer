@@ -293,6 +293,28 @@ function forecast_run_memo(?bool $on = null): bool
     return $enabled;
 }
 
+/** $spots med bare spotparene som har én ende innenfor WSPR_RADIUS_KM av stedet (se target_spots). */
+function spots_near_links(array $spots, float $lat, float $lon): array
+{
+    $dLat = WSPR_RADIUS_KM / 111.0;
+    $spots['links'] = array_values(array_filter($spots['links'] ?? [], function ($x) use ($lat, $lon, $dLat) {
+        foreach ([$x['a'], $x['b']] as $e) {
+            if (abs((float)$e[0] - $lat) > $dLat) continue;   // raskt: for langt nord eller sør
+            if (distance_km($lat, $lon, (float)$e[0], (float)$e[1]) <= WSPR_RADIUS_KM) return true;
+        }
+        return false;
+    }));
+    return $spots;
+}
+
+/** Tid i sekunder per del av forecast_run, summert over kjøringen når forecast_run_memo er på (til sanity.json "profile"). */
+function run_prof(?string $key = null, ?float $since = null): array
+{
+    static $sum = [];
+    if ($key !== null && forecast_run_memo()) $sum[$key] = ($sum[$key] ?? 0.0) + microtime(true) - $since;
+    return $sum;
+}
+
 /** $f() én gang per $key når forecast_run_memo er på, ellers hver gang. */
 function run_memo(string $key, callable $f)
 {
@@ -309,6 +331,7 @@ function run_memo(string $key, callable $f)
 function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $steps, int $stepMin,
                       ?array $target = null, ?array $station = null): array
 {
+    $tp = microtime(true);
     $live = read_json_file("$dataDir/indices.json");
     if (!$live) throw new \RuntimeException('Romværdata mangler.');
     $station = station_resolve_noise($station, $lat, $lon, (float)$now, $target);
@@ -369,7 +392,9 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     $cal = read_json_file("$dataDir/calib/calibration.json");
     // Parametrene i sjansen for QSO som er lært mot ringqso-rapportene (lib/tune.php), ellers standardverdiene.
     rel_tune($cal['tune']['params'] ?? []);
+    run_prof('inputs', $tp); $tp = microtime(true);
     $fc = forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin, $cal, $target !== null, $station);
+    run_prof('forecast', $tp); $tp = microtime(true);
 
     // Mål: prognose langs storsirkelen mot målet, med ionosonder der stien reflekteres og
     // VOACAP-tabellene for den retningen og avstanden. Nær grensene mellom avstandsklassene
@@ -404,14 +429,20 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
             if (isset($sources['wspr'])) $sources['wspr']['links'] = count($wl['links']);
         }
     }
-    $spots = merge_spots($sets);
-    $wn = $spots ? wspr_nowcast($lat, $lon, $spots['cells'], $station) : null;
+    run_prof('voacap_target', $tp); $tp = microtime(true);
+    $spots = run_memo('merge:' . md5(serialize([$lat, $lon, $now, count($sets)])), fn() => merge_spots($sets));
+    // Spotparene der én ende er nær stedet: bare de kan telle i target_spots. Det er de samme parene for alle
+    // mål fra stedet, og alle parene i Europa er mange, så de plukkes ut én gang (target_spots gir det samme svaret).
+    $spotsNear = $spots ? run_memo('near:' . md5(serialize([$lat, $lon, $now, count($sets)])), fn() => spots_near_links($spots, $lat, $lon)) : null;
+    $wn = $spots ? run_memo('wn:' . md5(serialize([$lat, $lon, $now, $station])), fn() => wspr_nowcast($lat, $lon, $spots['cells'], $station)) : null;
+    run_prof('spots', $tp);
     $rqRep = run_memo("rqso:$now", fn() => rqso_recent($now));
 
     // Resten av prognosen for én avstandsklasse mot målet (eller uten mål).
     $finish = function (array $fc, ?array $path) use ($lat, $lon, $now, $stations, $sfi, $kpAt, $tec, $vt, $vsfi,
-                                                      $events, $cal, $station, $spots, $wn, $rqRep): array {
+                                                      $events, $cal, $station, $spots, $spotsNear, $wn, $rqRep): array {
         $tinfo = null;
+        $tp = microtime(true);
         if ($path) {
             $tnc = nowcast_target($lat, $lon, $now, $stations, $sfi, $kpAt, $path, $tec);
             $pvt = $path['class'] !== 'nvis' ? $vt : null;
@@ -423,6 +454,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
                 'class' => $path['class'], 'points' => $path['points'], 'voacap' => $pvt !== null, 'nowcast' => $tnc,
                 'ground' => $path['ground'], 'groundwave' => (float)$path['km'] <= GW_MAX_KM];
         }
+        run_prof('add_target', $tp); $tp = microtime(true);
         // Flytt de nærmeste timene mot det spottene rundt stedet viser nå.
         $cobs = null;
         if ($spots) {
@@ -430,7 +462,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
             $cobs = $wn;
             // Og stien mot målet mot det spotparene mellom stedet og målet viser.
             if ($path) {
-                $tobs = target_spots($lat, $lon, $path, $spots, $station);
+                $tobs = target_spots($lat, $lon, $path, $spotsNear, $station);
                 $fc = apply_wspr($fc, $tobs, parse_time($spots['time']));
                 $tinfo['spots'] = ['time' => $spots['time'], 'radius_km' => round(target_spot_radius((float)$path['km'])),
                     'obs' => (object)($tobs['target'] ?? [])];
@@ -439,6 +471,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
         }
         // Rapporter fra ringqso.no siste halvtime (lib/ringqso.php): det deltakerne faktisk hørte. De kan
         // heve bare steget som gjelder nå, og vekten faller med en tidskonstant på 10 minutter.
+        run_prof('target_spots', $tp); $tp = microtime(true);
         $rq = null;
         if ($rqRep) {
             $rqObs = rqso_nowcast($lat, $lon, $rqRep, $now, $station, $path);
@@ -449,7 +482,9 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
         }
         // Hvor sikker hver rating er ("p" og "p_open" i %), fra historikken i kalibreringen (lib/confidence.php)
         // og spottene nå. Uten historikk brukes modellens startverdier.
+        run_prof('rqso', $tp); $tp = microtime(true);
         $fc = apply_confidence($fc, $cal, $cobs, $spots ? parse_time($spots['time']) : null, $path ? $path['class'] : null, $path !== null);
+        run_prof('confidence', $tp); $tp = microtime(true);
         // Mot et mål: sjansen for QSO i prosent ("rel") for stasjonene og modusen (lib/reliability.php).
         if ($path) {
             $fc = apply_reliability($fc, $station, $cal, $path['class'], (array)($tinfo['spots']['obs'] ?? []),
@@ -464,6 +499,7 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
                 $fc[0]['paths']['target']['bands'][$band]['rel_basis'] = $rb;
             }
         }
+        run_prof('reliability', $tp);
         return [$fc, $tinfo, $rq];
     };
 

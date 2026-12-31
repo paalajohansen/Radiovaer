@@ -897,7 +897,7 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple,
         $luf = $freqs[$k - 1] * ($freqs[$k] / $freqs[$k - 1]) ** $w;
     }
     $out = ['muf' => round2($muf), 'luf' => round2(min($luf, $muf)), 'bands' => $bands,
-        'snr_cal' => ['levels' => array_values($levels), 'snr' => $snrCal]];   // til apply_absorption, fjernes der
+        'snr_cal' => ['levels' => array_values($levels), 'snr' => $snrCal, 'luf_day' => (float)$simple['luf']]];   // til apply_absorption, fjernes der
     if ($trace) $out['snr'] = $raw;
     return $out;
 }
@@ -1105,6 +1105,9 @@ function apply_absorption(array $pd, float $k, float $passes): array
 {
     $sc = $pd['snr_cal'] ?? null;
     unset($pd['snr_cal']);
+    // LUF fra dagslyset (den enkle modellen) til sjansen for QSO på 160 m: LUF-en fra VOACAP følger SNR-kravet
+    // for modusen, som SNR-leddet alt har med (bare PHP, med sporing).
+    if ($sc !== null && isset($pd['trace'])) $pd['trace']['luf_day'] = $sc['luf_day'] ?? null;
     if ($k <= 0) return $pd;
     // Med sporing (bare PHP-API-et): tapet i dB og hvor mange trinn det tok per bånd, og LUF før
     // dempningen, så lib/reliability.php trekker det samme tapet fra SNR i sjansen for QSO.
@@ -2071,7 +2074,7 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
                     'offs' => calibration_offsets($calibration, $lat, $lon, $t, $kpAt($t))['nvis'] ?? [],
                     'r0' => array_combine(array_keys($nv['bands']),
                         array_map(fn($x, $n) => $x['rating'] + ($abs[$n][1] ?? 0), $nv['bands'], array_keys($nv['bands']))),
-                    'abs' => $abs] + (isset($nv['trace']['luf0']) ? ['luf0' => $nv['trace']['luf0']] : []);
+                    'abs' => $abs] + array_intersect_key($nv['trace'] ?? [], ['luf0' => 1, 'luf_day' => 1]);
             }
             if (!empty($nv['absorb'])) {
                 $h['paths']['target']['absorb'] = ['k' => $nv['absorb']['k'][0], 'cause' => $nv['absorb']['cause']];
