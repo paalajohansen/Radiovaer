@@ -488,6 +488,36 @@ def short_hop(pd: dict, km: float, gm: float) -> dict:
     return {"muf": round(muf_x, 2), "muf_o": round(fo * sec, 2), "muf_extra": extra}
 
 
+# Mot et mål på Europa-avstanden skal MUF ikke bli lavere enn for et kort hopp på samme lengde, regnet fra
+# nær-avstanden (short_hop: foF2 målt og ankret mot ionosondene, sekantloven og den ekstraordinære bølgen).
+# VOACAP-tabellen for målet er regnet for 1300 km og skaleres ned med TARGET_M; om natta ga det MUF 2,8 MHz på
+# 500 km fra Oslo mens kort hold på 400 km ga 3,2 MHz, og WSPR hørte 80 m på 400–650 km med 43–48 dB-Hz hver
+# natt. Til TARGET_SHORT_FLOOR_KM[0] er gulvet det korte hoppet; derfra går det (i log) mot Europa-MUF-en ved
+# [1], så MUF vokser jevnt med avstanden og er den samme som før fra 1300 km.
+TARGET_SHORT_FLOOR_KM = (500.0, 1300.0)
+
+
+def target_short_floor(path: dict, nv: dict | None) -> tuple[float, float] | None:
+    """(MUF for et kort hopp på stiens lengde, høyst TARGET_SHORT_FLOOR_KM[0], km) fra nær-avstanden `nv`."""
+    if not nv or path["class"] != "eu" or path["hops"] != 1 or nv.get("muf") is None:
+        return None
+    if path["km"] >= TARGET_SHORT_FLOOR_KM[1]:
+        return None
+    mid = path["hop_points"][0]
+    return short_hop(nv, min(path["km"], TARGET_SHORT_FLOOR_KM[0]), geomag_lat(mid[0], mid[1]))["muf"], path["km"]
+
+
+def short_floor_muf(muf: float, floor: tuple[float, float] | None) -> float:
+    """Europa-MUF `muf` løftet til gulvet fra `target_short_floor` (aldri senket)."""
+    if floor is None or muf <= 0:
+        return muf
+    sh, km = floor
+    a, b = TARGET_SHORT_FLOOR_KM
+    u = _clamp((km - a) / (b - a), 0.0, 1.0)
+    m_end = muf * _interp(TARGET_M, b) / _interp(TARGET_M, km)  # Europa-MUF ved b, skalert som tabellen
+    return max(muf, math.exp((1 - u) * math.log(sh) + u * math.log(m_end)))
+
+
 def control_points(lat: float, lon: float, pid: str) -> list[tuple[float, float]]:
     pts = []
     for km, azs in CONTROL_POINTS[pid]:
@@ -1079,7 +1109,7 @@ def voacap_hour(vp: dict, t: datetime) -> dict:
 
 def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
                 offsets: dict | None = None, trace: bool = False, station: dict | None = None,
-                nvis: bool = False, mx: dict | None = None) -> dict:
+                nvis: bool = False, mx: dict | None = None, floor: tuple[float, float] | None = None) -> dict:
     """Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene.
 
     `ratio` er foF2 justert for Kp og ionosonder delt på foF2 en rolig dag; den
@@ -1094,12 +1124,13 @@ def voacap_path(vp: dict, hour: int, ratio: float, simple: dict,
     `station` er fra `station_profile`: SNR-en flyttes med "db", og ratingen og
     LUF følger grensene for modusen. Med `nvis` (kort hold) gjelder MUF-grensen
     MUF + ekstra for båndet (`nvis_extra`); `mx` er de lærte tallene (`nvis_muf_extra`).
+    `floor` er fra `target_short_floor`: MUF løftes mot den (mål på Europa-avstanden under 1300 km).
     """
     order = sorted(range(len(VOACAP_BANDS)), key=lambda k: VOACAP_BANDS[k].mhz)
     freqs = [VOACAP_BANDS[k].mhz for k in order]
     snr = [vp["snr"][hour][k] for k in order]
     peak = max(range(len(snr)), key=lambda k: snr[k])
-    muf = vp["muf"][hour] * ratio
+    muf = short_floor_muf(vp["muf"][hour] * ratio, floor)
     bands = dict(simple["bands"])
     offsets = offsets or {}
     levels = station["levels"] if station else SNR_LEVELS
@@ -2312,7 +2343,8 @@ def add_target(
             fo = iono(q[0], q[1], t, sfi, kp).fof2 * c
             if best is None or fo < best[1]:
                 best = (q, fo)
-        muf = best[1] * path["m"]
+        floor = target_short_floor(path, h["paths"].get("nvis"))
+        muf = short_floor_muf(best[1] * path["m"], floor)
         # Dempningen i D-laget skjer der strålen krysser det, to steder per hopp (ikke midt på
         # hoppet), så LUF ikke hopper når ett hopp blir to og midtpunktet flytter seg.
         absorption = max(iono(q[0], q[1], t, sfi, kp).absorption for q in dpts[0])
@@ -2327,7 +2359,7 @@ def add_target(
             q = best[0]
             base = iono(q[0], q[1], t, sfi if voacap_sfi is None else voacap_sfi, 0).fof2
             offs = calibration_target_offsets(calibration, lat, lon, t, kp, p.id, path["km"])
-            pd = voacap_path(voacap_hour(vtarget, t), 0, best[1] / base, pd, offs, station=st)
+            pd = voacap_path(voacap_hour(vtarget, t), 0, best[1] / base, pd, offs, station=st, floor=floor)
         else:
             pd = apply_station_simple(pd, st)
         ends = target_grayline(lat, lon, path["lat"], path["lon"], t)

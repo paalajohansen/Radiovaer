@@ -142,6 +142,19 @@
     });
     return { muf: round2(mufX), muf_o: round2(fo * sec), muf_extra: extra };
   }
+  // Gulv for MUF mot et mål på Europa-avstanden: et kort hopp på samme lengde (som target_short_floor i model.py).
+  var TARGET_SHORT_FLOOR_KM = [500, 1300];
+  function targetShortFloor(path, nv) {
+    if (!nv || path["class"] !== "eu" || path.hops !== 1 || nv.muf == null || path.km >= TARGET_SHORT_FLOOR_KM[1]) return null;
+    var mid = path.hop_points[0];
+    return [shortHop(nv, Math.min(path.km, TARGET_SHORT_FLOOR_KM[0]), geomagLat(mid[0], mid[1])).muf, path.km];
+  }
+  function shortFloorMuf(muf, floor) {
+    if (floor == null || muf <= 0) return muf;
+    var a = TARGET_SHORT_FLOOR_KM[0], b = TARGET_SHORT_FLOOR_KM[1], u = clamp((floor[1] - a) / (b - a), 0, 1);
+    var mEnd = muf * interpTable(TARGET_M, b) / interpTable(TARGET_M, floor[1]);
+    return Math.max(muf, Math.exp((1 - u) * Math.log(floor[0]) + u * Math.log(mEnd)));
+  }
   /* {bånd: [ekstra, σ]} for kort hold, interpolert i soltid mellom blokkene (se nvis_muf_extra i model.py). */
   function nvisMufExtra(cal, lon, t) {
     var learned = (cal && cal.muf && cal.muf.bands) || {}, nb = 24 / CALIB_BLOCK_H, d = new Date(t);
@@ -588,7 +601,7 @@
   }
 
   /* Rating per bånd for én avstandsklasse og time fra VOACAP-tabellene (se model.py). */
-  function voacapPath(vp, hour, ratio, simple, offsets, trace, station, nvis, mx) {
+  function voacapPath(vp, hour, ratio, simple, offsets, trace, station, nvis, mx, floor) {
     var order = VOACAP_BANDS.map(function (b, k) { return k; })
       .sort(function (a, b) { return VOACAP_BANDS[a].mhz - VOACAP_BANDS[b].mhz; });
     var freqs = order.map(function (k) { return VOACAP_BANDS[k].mhz; });
@@ -596,7 +609,7 @@
     var peak = 0;
     snr.forEach(function (s, k) { if (s > snr[peak]) peak = k; });
     var levels = station ? station.levels : SNR_LEVELS;
-    var muf = vp.muf[hour] * ratio, good = levels[0], luf, bands = {};
+    var muf = shortFloorMuf(vp.muf[hour] * ratio, floor), good = levels[0], luf, bands = {};
     Object.keys(simple.bands).forEach(function (n) { bands[n] = simple.bands[n]; });
     var cal = order.map(function (k) { var v = offsets && offsets[VOACAP_BANDS[k].name]; return (v == null ? 0 : v) + stationBandDb(station, VOACAP_BANDS[k].name); });
     var raw = {}, snrCal = {}, sv = [];
@@ -1469,7 +1482,7 @@
         var fo = iono(q[0], q[1], t, sfi, kp).fof2 * c;
         if (!best || fo < best[1]) best = [q, fo];
       });
-      var muf = best[1] * path.m;
+      var floor = targetShortFloor(path, h.paths.nvis), muf = shortFloorMuf(best[1] * path.m, floor);
       // Dempningen i D-laget skjer der strålen krysser det, to steder per hopp (se add_target i model.py).
       var absorption = Math.max.apply(null, dpts[0].map(function (q) { return iono(q[0], q[1], t, sfi, kp).absorption; }));
       var luf = p.lufBase + p.lufDay * absorption, bands = {};
@@ -1480,7 +1493,7 @@
       var pd = { muf: round2(muf), luf: round2(luf), bands: bands };
       if (vtarget) {
         var q = best[0], base = iono(q[0], q[1], t, voacapSfi == null ? sfi : voacapSfi, 0).fof2;
-        pd = voacapPath(voacapHour(vtarget, t), 0, best[1] / base, pd, calibrationTargetOffsets(calibration, lat, lon, t, kp, p.id, path.km), false, st);
+        pd = voacapPath(voacapHour(vtarget, t), 0, best[1] / base, pd, calibrationTargetOffsets(calibration, lat, lon, t, kp, p.id, path.km), false, st, false, null, floor);
       } else pd = applyStationSimple(pd, st);
       var ends = targetGrayline(lat, lon, path.lat, path.lon, t);
       if (ends.length) { pd = applyGrayline(pd, k >= ABSORB_REPORT_K); pd.grayline_at = ends; }
@@ -1582,7 +1595,7 @@
     BANDS: BANDS, PATHS: PATHS, sunCos: sunCos, geomagLat: geomagLat, ssnFromSfi: ssnFromSfi, sfiFromSsn: sfiFromSsn,
     iono: iono, rate: rate, forecast: forecast, kpFromSeries: kpFromSeries,
     nowcast: nowcast, nowcastPaths: nowcastPaths, tecField: tecField, tecAt: tecAt, tecFof2: tecFof2, correctionAt: correctionAt, profileSlot: profileSlot, M3000_REF: M3000_REF, distanceKm: distanceKm, destination: destination,
-    VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath, nvisExtra: nvisExtra, nvisMufExtra: nvisMufExtra, shortHop: shortHop, gyroMhz: gyroMhz,
+    VOACAP_BANDS: VOACAP_BANDS, SNR_LEVELS: SNR_LEVELS, voacapAt: voacapAt, voacapHour: voacapHour, voacapPath: voacapPath, nvisExtra: nvisExtra, nvisMufExtra: nvisMufExtra, shortHop: shortHop, gyroMhz: gyroMhz, targetShortFloor: targetShortFloor, TARGET_SHORT_FLOOR_KM: TARGET_SHORT_FLOOR_KM,
     kpWithEstimate: kpWithEstimate, kpWithSolarwind: kpWithSolarwind, kpWithCme: kpWithCme, cmeWeight: cmeWeight, CME_ERR_H: CME_ERR_H, CME_MISS_H: CME_MISS_H, solarwindWeight: solarwindWeight, newellCoupling: newellCoupling,
     kpFromSolarwind: kpFromSolarwind, stormLevel: stormLevel, SW_L1_KM: SW_L1_KM, SW_RESPONSE_H: SW_RESPONSE_H, SW_MAX_AGE_H: SW_MAX_AGE_H, dlayerK: dlayerK, DLAYER_PASSES: DLAYER_PASSES, flareHaf: flareHaf, pcaCutoff: pcaCutoff, esClimate: esClimate, esProb: esProb, groundwaveField: groundwaveField, groundwaveSnr: groundwaveSnr, applyGroundwave: applyGroundwave, GW_GROUNDS: GW_GROUNDS, GW_MAX_KM: GW_MAX_KM, esObliquity: esObliquity, ES_RADIUS_KM: ES_RADIUS_KM, controlPoints: controlPoints, XRAY_MIN: XRAY_MIN, PROTON_MIN: PROTON_MIN,
     geomagLon: geomagLon, subsolarMlon: subsolarMlon, mlt: mlt, ovalA30: ovalA30, ovationAt: ovationAt, riometerFix: riometerFix, riometerApply: riometerApply,
