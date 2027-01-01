@@ -19,7 +19,8 @@
  *  - rating:    ratingen og sjansen spriker («Godt» med nesten 0 %, «Stengt» med høy sjanse).
  *  - range:     prosenter utenfor 0–100, eller p (riktig rating) større enn p_open (åpent) for et åpent bånd.
  *  - muf_low:   som over_muf, men spotter på omtrent samme strekning viser at båndet går (spot_q minst
- *               SANITY_SPOT_PROOF): da er det MUF i modellen som er for lav, ikke sjansen (bare advarsel).
+ *               SANITY_SPOT_PROOF, og spottene bærer minst SANITY_SPOT_SHARE av sjansen via ionosfæren):
+ *               da er det MUF i modellen som er for lav, ikke sjansen (bare advarsel).
  *  - muf_split: nær en klassegrense gir de to klassene MUF som skiller seg med mer enn en faktor 1,5
  *               (bånd "-"): da blir blandingen et kompromiss mellom to modeller som er uenige.
  *
@@ -65,7 +66,8 @@ const SANITY_MODE_PP = 10;         // FT8 lavere enn CW/SSB med mer enn dette
 const SANITY_RATING_LOW = 10;      // «Godt» eller bedre med under 10 %
 const SANITY_RATING_HIGH = 60;     // «Stengt» med minst 60 %
 const SANITY_ERROR_PP = 60;        // fra 60 (prosent eller prosentpoeng) er funnet en feil, ellers en advarsel
-const SANITY_SPOT_PROOF = 0.8;     // spot_q: spottene viser at båndet går, så MUF i modellen er for lav
+const SANITY_SPOT_PROOF = 0.5;     // spot_q: spottene viser at båndet går, så MUF i modellen er for lav …
+const SANITY_SPOT_SHARE = 0.75;    // … når spot_q også er minst tre firedeler av sjansen via ionosfæren (sky)
 const SANITY_WARN_ONLY = ['jump_time', 'rating', 'muf_split', 'muf_low'];   // kan ha en forklaring (solnedgang, grålinje): alltid bare advarsel
 const SANITY_MAX_FINDINGS = 40;    // i fila; tellingene per regel tar med alle
 const SANITY_HISTORY = 48;
@@ -204,7 +206,11 @@ function sanity_single(array $hours, string $cls, ?array $blend = null): array
                         : rel_muf_smooth($hours, $i, $mhz[$band], $k === 'nvis' ? $band : null));
                 }
                 if ($mf < SANITY_MUF_FACTOR && ($relSky >= SANITY_MUF_REL || ($r >= 2 && empty($c['gw'])))) {
-                    $proof = (float)($c['rel_basis']['spot_q'] ?? 0) >= SANITY_SPOT_PROOF;
+                    // Over MUF kan sjansen via ionosfæren bare komme fra spottene (MUF-leddet løftes med spot_q), og
+                    // ratingen «Godt» fra at spottene hevet den. Da er det tallene fra spottene som gjelder: med
+                    // 0,8 som grense ble 0,6–0,8 (75 % sjanse) feil og 0,8 (80 %) en advarsel for det samme.
+                    $q = (float)($c['rel_basis']['spot_q'] ?? 0);
+                    $proof = $q >= SANITY_SPOT_PROOF && 100 * $q >= SANITY_SPOT_SHARE * $relSky;
                     $out[] = ['cause' => sanity_cause($c), 'rule' => $proof ? 'muf_low' : 'over_muf', 'band' => $band, 'i' => $i, 'value' => max($rel, $r >= 2 ? (float)SANITY_ERROR_PP : 0.0),
                         'basis' => $basis, 'values' => ['rel' => $rel, 'rating' => $r, 'muf' => $muf, 'mhz' => $mhz[$band]],
                         'text' => sanity_num($mhz[$band], 2) . ' MHz med MUF ' . sanity_num($muf, 1) . ' MHz gir ' . round($rel) . ' % sjanse'

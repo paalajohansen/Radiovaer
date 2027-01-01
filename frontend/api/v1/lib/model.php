@@ -1615,6 +1615,16 @@ function target_spot_radius(float $km): float
     return clamp(TARGET_SPOT_FAR[0] * $km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2]);
 }
 
+// Vekten går mykt til null mot kanten av radiusen rundt målet (som target_spot_end_w i model.py).
+const TARGET_SPOT_EDGE = 0.3;
+
+function target_spot_end_w(float $d, float $r): float
+{
+    if ($d >= $r) return 0.0;
+    $x = clamp(($r - $d) / (TARGET_SPOT_EDGE * $r), 0.0, 1.0);
+    return $x * $x * (3 - 2 * $x) / (1 + (2 * $d / $r) ** 2);
+}
+
 /** Spotpar mellom stedet og målet → ['target' => [bånd => st, act, snr, obs, open, src]] for apply_wspr. */
 function target_spots(float $lat, float $lon, array $path, ?array $spots, ?array $station = null): array
 {
@@ -1633,7 +1643,7 @@ function target_spots(float $lat, float $lon, array $path, ?array $spots, ?array
             $d2 = distance_km($tlat, $tlon, (float)$b[0], (float)$b[1]);
             if ($d1 > WSPR_RADIUS_KM || $d2 > $rt) continue;
             $src = $x['src'] ?? 'wspr';
-            $w = (SPOT_WEIGHT[$src] ?? 1.0) / (1 + ($d1 / WSPR_SCALE_KM) ** 2) / (1 + (2 * $d2 / $rt) ** 2);
+            $w = (SPOT_WEIGHT[$src] ?? 1.0) / (1 + ($d1 / WSPR_SCALE_KM) ** 2) * target_spot_end_w($d2, $rt);
             $w *= target_spot_len_w(distance_km((float)$a[0], (float)$a[1], (float)$b[0], (float)$b[1]), (float)$path['km']);
             $s = $acc[$x['band']] ?? $empty;
             $s['st'] += $w * $x['n'];
@@ -1661,7 +1671,7 @@ function target_spots(float $lat, float $lon, array $path, ?array $spots, ?array
         }
         if ($d2 <= $rt) {
             $s = $acc[$c['band']] ?? $empty;
-            $s['there'] += $act / (1 + (2 * $d2 / $rt) ** 2);
+            $s['there'] += $act * target_spot_end_w($d2, $rt);
             $acc[$c['band']] = $s;
         }
     }

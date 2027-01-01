@@ -196,3 +196,9 @@ def test_spots_on_the_same_path_make_it_a_low_muf_warning():
     assert "MUF i modellen er trolig for lav" in f[0]["text"] and d["errors"] == 0
     weak = check(spec % "0.3", muf=2.9)
     assert [x["rule"] for x in weak["findings"] if x["band"] == "40m"] == ["over_muf"] and weak["errors"] == 1
+    # 2027-01-01: 60 m på 650 km med 78 % og spot_q 0,78 var en feil, 80 % med 0,8 en advarsel. Spottene bærer sjansen.
+    mid = check(spec.replace("'rel' => 99", "'rel' => 78") % "0.78", muf=2.9)
+    assert [x["rule"] for x in mid["findings"] if x["band"] == "40m"] == ["muf_low"] and mid["errors"] == 0
+    # Men ikke når spottene bare er en liten del av en høy sjanse.
+    part = check(spec % "0.55", muf=2.9)
+    assert [x["rule"] for x in part["findings"] if x["band"] == "40m"] == ["over_muf"]
