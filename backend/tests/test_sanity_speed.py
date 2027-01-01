@@ -36,3 +36,25 @@ echo json_encode(['n' => count($near['links']), 'pairs' => $out]);'''
     for full, near in r["pairs"]:
         assert full == near
     assert any(full for full, _ in r["pairs"])
+
+
+def test_es_cells_near_give_the_same_es_prob():
+    # apply_es bruker bare cellene nær punktene (es_cells_near); es_prob skal gi det samme som med alle.
+    code = f'''require "{LIB}/model.php"; use Radiovaer as M;
+mt_srand(3); $cells = [];
+for ($i = 0; $i < 800; $i++) {{
+    $cells[] = ['lat' => 40 + mt_rand(0, 3000) / 100, 'lon' => -20 + mt_rand(0, 6000) / 100, 'mhz' => [21.1, 24.9, 28.1, 50.3][$i % 4],
+        'n' => 1 + $i % 6, 'time' => sprintf('2026-12-29T08:%02d:00Z', $i % 60), 'src' => 'psk'];
+}}
+$t = M\\parse_time('2026-12-29T09:00:00Z'); $out = [];
+foreach ([[[59.9, 10.7]], [[60.2, 12.0], [61.0, 20.0]], [[45.0, 5.0]]] as $pts) {{
+    $near = M\\es_cells_near($pts, $cells);
+    foreach ([7.1, 14.2, 21.2, 28.5, 50.3] as $f) {{
+        $out[] = [M\\es_prob($pts, $t, $f, 1300.0, 0.05, $cells, null), M\\es_prob($pts, $t, $f, 1300.0, 0.05, $near, null), count($near)];
+    }}
+}}
+echo json_encode($out);'''
+    out = json.loads(subprocess.run(["php", "-r", code], capture_output=True, text=True, check=True).stdout)
+    for full, near, n in out:
+        assert full == pytest.approx(near, abs=1e-12) and n < 800
+    assert any(full > 0.05 for full, _, _ in out)

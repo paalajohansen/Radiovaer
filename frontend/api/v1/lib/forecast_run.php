@@ -358,8 +358,8 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     [$stations, $isrc, $itime] = run_memo("iono:$now", fn() => ionosonde_stations($dataDir, $now,
         fn(float $la, float $lo, float $t): float => iono($la, $lo, $t, $sfi, $kpAt($t))['fof2']));
     [$tecGrid, $tecSrc] = run_memo("tec:$now", fn() => tec_latest($dataDir, $now));
-    $tec = tec_field($tecGrid, $stations);
-    $nc = nowcast_paths($lat, $lon, $now, $stations, $sfi, $kpAt, $tec);
+    $tec = run_memo("tecf:$now", fn() => tec_field($tecGrid, $stations));
+    $nc = run_memo("nc:$lat,$lon,$now", fn() => nowcast_paths($lat, $lon, $now, $stations, $sfi, $kpAt, $tec));
 
     // Spottene rundt stedet nå (brukes til slutt, men spotparene trengs også for sporadisk E).
     [$wspr, $wsrc] = run_memo("wspr:$now", fn() => wspr_latest($dataDir, $now));
@@ -393,7 +393,9 @@ function forecast_run(string $dataDir, float $lat, float $lon, int $now, int $st
     // Parametrene i sjansen for QSO som er lært mot ringqso-rapportene (lib/tune.php), ellers standardverdiene.
     rel_tune($cal['tune']['params'] ?? []);
     run_prof('inputs', $tp); $tp = microtime(true);
-    $fc = forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin, $cal, $target !== null, $station);
+    // I rimelighetssjekken er prognosen for stedet den samme for alle mål med samme stasjon: regnes én gang.
+    $fc = run_memo('fc:' . md5(serialize([$lat, $lon, $now, $steps, $stepMin, $target !== null, $station])),
+        fn() => forecast($lat, $lon, $now, $steps, $sfi, $kpAt, $corr, $vc, $vsfi, $events, $measured, $stepMin, $cal, $target !== null, $station));
     run_prof('forecast', $tp); $tp = microtime(true);
 
     // Mål: prognose langs storsirkelen mot målet, med ionosonder der stien reflekteres og
