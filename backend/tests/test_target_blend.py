@@ -173,3 +173,39 @@ def test_reliability_changes_gradually_across_the_zone(base):  # noqa: F811
                 for band in ha:
                     assert abs(ha[band] - hb[band]) <= 15, (km, band, ha[band], hb[band])
         prev = rel
+
+
+def test_europe_target_muf_is_not_below_a_short_hop():
+    """2027-01-01: om natta ga et mål 500 km sør for Oslo MUF 2,8 MHz, mens kort hold på 400 km ga 3,2 MHz,
+    og WSPR hørte 80 m på 400–650 km med 43–48 dB-Hz hver natt. Under 1300 km er MUF mot et mål i
+    Europa-klassen minst det korte hoppet (short_hop fra nær-avstanden), tonet over til Europa-MUF-en."""
+    night = datetime(2027, 1, 1, 21, tzinfo=timezone.utc)
+    kp = lambda _t: 2  # noqa: E731
+    fc = model.forecast(*OSLO, night, 2, 110, kp, step_minutes=30)
+    gm_mid = lambda p: model.geomag_lat(*p["hop_points"][0])  # noqa: E731
+    mufs = {}
+    for km in (400, 500, 650, 900, 1250, 1300, 1400):
+        tlat, tlon = model.destination(*OSLO, 180.0, km)
+        path = model.target_path(*OSLO, tlat, tlon)
+        eu = model.target_as_class(path, "eu", None)
+        hours = model.add_target(copy.deepcopy(fc), *OSLO, eu, 110, kp)
+        mufs[km] = hours[0]["paths"]["target"]["muf"]
+        if km <= 500:
+            sh = model.short_hop(fc[0]["paths"]["nvis"], path["km"], gm_mid(path))["muf"]
+            assert mufs[km] >= sh - 0.01
+    # Fra 1300 km er det Europa-MUF-en som før.
+    assert model.target_short_floor(model.target_path(*OSLO, *model.destination(*OSLO, 180.0, 1400)),
+                                    fc[0]["paths"]["nvis"]) is None
+    assert model.short_floor_muf(3.0, None) == 3.0 and model.short_floor_muf(5.0, (4.0, 450.0)) == 5.0
+    assert model.short_floor_muf(3.0, (4.0, 450.0)) == 4.0
+
+
+def test_forecast_php_europe_target_keeps_the_short_hop_muf(base):  # noqa: F811
+    """Samme gulv i forecast.php, der MUF mot målet kommer fra VOACAP-tabellen for 1300 km."""
+    tlat, tlon = model.destination(*OSLO, 180.0, 500)
+    fc = get(base, f"forecast.php?lat={OSLO[0]}&lon={OSLO[1]}&steps=24&step=60&to={tlat:.4f},{tlon:.4f}")
+    path = model.target_path(*OSLO, tlat, tlon)
+    assert fc["target"]["class"] == "eu"
+    for h in fc["hours"]:
+        sh = model.short_hop(h["paths"]["nvis"], path["km"], model.geomag_lat(*path["hop_points"][0]))["muf"]
+        assert h["paths"]["target"]["muf"] >= sh - 0.02

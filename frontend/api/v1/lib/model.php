@@ -347,6 +347,31 @@ function short_hop(array $pd, float $km, float $gm): array
     return ['muf' => round2($mufX), 'muf_o' => round2($mufO), 'muf_extra' => $extra];
 }
 
+// Gulv for MUF mot et mål på Europa-avstanden: et kort hopp på samme lengde fra nær-avstanden
+// (som target_short_floor i model.py).
+const TARGET_SHORT_FLOOR_KM = [500.0, 1300.0];
+
+/** [MUF for et kort hopp på stiens lengde (høyst TARGET_SHORT_FLOOR_KM[0]), km] fra nær-avstanden $nv, eller null. */
+function target_short_floor(array $path, ?array $nv): ?array
+{
+    if (!$nv || $path['class'] !== 'eu' || $path['hops'] !== 1 || !isset($nv['muf'])) return null;
+    $km = (float)$path['km'];
+    if ($km >= TARGET_SHORT_FLOOR_KM[1]) return null;
+    $mid = $path['hop_points'][0];
+    return [(float)short_hop($nv, min($km, TARGET_SHORT_FLOOR_KM[0]), geomag_lat((float)$mid[0], (float)$mid[1]))['muf'], $km];
+}
+
+/** Europa-MUF $muf løftet til gulvet fra target_short_floor (aldri senket). */
+function short_floor_muf(float $muf, ?array $floor): float
+{
+    if ($floor === null || $muf <= 0) return $muf;
+    [$sh, $km] = $floor;
+    [$a, $b] = TARGET_SHORT_FLOOR_KM;
+    $u = clamp(($km - $a) / ($b - $a), 0.0, 1.0);
+    $mEnd = $muf * interp_table(TARGET_M, $b) / interp_table(TARGET_M, $km);
+    return max($muf, exp((1 - $u) * log($sh) + $u * log($mEnd)));
+}
+
 function distance_km(float $lat1, float $lon1, float $lat2, float $lon2): float
 {
     $p1 = $lat1 * RAD; $p2 = $lat2 * RAD;
@@ -860,7 +885,7 @@ function voacap_hour(array $vp, float $t): array
  * også 'snr' => [bånd => dB] før kalibreringen. */
 function voacap_path(array $vp, int $hour, float $ratio, array $simple,
                      ?array $offsets = null, bool $trace = false, ?array $station = null, bool $nvis = false,
-                     ?array $mx = null): array
+                     ?array $mx = null, ?array $floor = null): array
 {
     $levels = $station ? $station['levels'] : SNR_LEVELS;
     $vb = voacap_bands();
@@ -870,7 +895,7 @@ function voacap_path(array $vp, int $hour, float $ratio, array $simple,
     $snr = array_map(fn($k) => $vp['snr'][$hour][$k], $order);
     $peak = 0;
     foreach ($snr as $k => $s) if ($s > $snr[$peak]) $peak = $k;
-    $muf = $vp['muf'][$hour] * $ratio;
+    $muf = short_floor_muf($vp['muf'][$hour] * $ratio, $floor);
     $bands = $simple['bands'];
     $cal = array_map(fn($k) => (float)($offsets[$vb[$k]['name']] ?? 0.0) + station_band_db($station, $vb[$k]['name']), $order);
     $raw = []; $snrCal = []; $sv = [];
@@ -2135,7 +2160,8 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
             $fo = iono($q[0], $q[1], $t, $sfi, $kp)['fof2'] * $c;
             if ($best === null || $fo < $best[1]) $best = [$q, $fo];
         }
-        $muf = $best[1] * $path['m'];
+        $floor = target_short_floor($path, $h['paths']['nvis'] ?? null);
+        $muf = short_floor_muf($best[1] * $path['m'], $floor);
         // Dempningen i D-laget skjer der strålen krysser det, to steder per hopp (ikke midt på hoppet),
         // så LUF ikke hopper når ett hopp blir to og midtpunktet flytter seg.
         $absorption = max(array_map(fn($q) => iono($q[0], $q[1], $t, $sfi, $kp)['absorption'], $dpts[0]));
@@ -2151,7 +2177,7 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
             $q = $best[0];
             $base = iono($q[0], $q[1], $t, $voacapSfi ?? $sfi, 0)['fof2'];
             $offs = calibration_target_offsets($calibration, $lat, $lon, $t, $kp, $p['id'], (float)$path['km']);
-            $pd = voacap_path(voacap_hour($vtarget, $t), 0, $best[1] / $base, $pd, $offs, $trace, $st);
+            $pd = voacap_path(voacap_hour($vtarget, $t), 0, $best[1] / $base, $pd, $offs, $trace, $st, false, null, $floor);
             if ($trace) {
                 // Bare i PHP-API-et: SNR fra VOACAP før kalibrering og ratingen før justeringene under,
                 // så lib/reliability.php kan regne sannsynligheten for QSO (fjernes før svaret sendes).
