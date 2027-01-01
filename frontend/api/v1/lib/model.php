@@ -99,8 +99,13 @@ function rate(float $f, float $muf, float $luf): int
 
 function parse_time(string $s): float
 {
+    // Samme tidspunkter tolkes tusenvis av ganger per prognose (Es-celler, steg), så svaret huskes.
+    static $seen = [];
+    if (isset($seen[$s])) return $seen[$s];
+    $k = $s;
     if (!preg_match('/(Z|[+-]\d\d:\d\d)$/', $s)) $s .= 'Z';
-    return (float)(new \DateTimeImmutable($s))->getTimestamp();
+    if (count($seen) > 20000) $seen = [];
+    return $seen[$k] = (float)(new \DateTimeImmutable($s))->getTimestamp();
 }
 
 function iso(float $t): string { return gmdate('Y-m-d\TH:i:s\Z', (int)round($t)); }
@@ -182,7 +187,8 @@ function es_near_w(array $pts, float $lat, float $lon, float $r): float
 {
     $lo = ES_EDGE[0] * $r; $hi = ES_EDGE[1] * $r;
     $d = INF;
-    foreach ($pts as [$a, $b]) $d = min($d, distance_km($a, $b, $lat, $lon));
+    $dLat = $hi / 111.0;   // raskt: punkter mer enn $hi km nord eller sør teller ikke
+    foreach ($pts as [$a, $b]) if (abs($a - $lat) <= $dLat) $d = min($d, distance_km($a, $b, $lat, $lon));
     return clamp(($hi - $d) / ($hi - $lo), 0.0, 1.0);
 }
 
@@ -218,8 +224,23 @@ function es_prob(array $pts, float $t, float $f, float $km, float $clim, ?array 
 
 function es_rating(float $p): int { return $p >= ES_RATING_P[1] ? 2 : ($p >= ES_RATING_P[0] ? 1 : 0); }
 
+/** Es-cellene som kan telle for punktene $pts (es_near_w > 0); de andre endrer ikke es_prob. Huskes per punkter. */
+function es_cells_near(array $pts, ?array $cells): ?array
+{
+    static $memo = [];
+    if (!$cells) return $cells;
+    $key = md5(serialize($pts)) . ':' . count($cells) . ':' . md5(serialize([$cells[0], end($cells)]));
+    if (!isset($memo[$key])) {
+        if (count($memo) > 500) $memo = [];
+        $memo[$key] = array_values(array_filter($cells, fn($c) => es_near_w($pts, (float)$c['lat'], (float)$c['lon'], ES_RADIUS_KM) > 0));
+    }
+    return $memo[$key];
+}
+
 function apply_es(array $pd, array $pts, float $t, float $km, array $at, array $ev, float $scale = 1.0): array
 {
+    // Bare cellene nær punktene (samme svar, men langt raskere med tusenvis av celler fra spottene).
+    if (!empty($ev['es'])) $ev['es'] = es_cells_near($pts, $ev['es']);
     foreach (BANDS as $b) {
         if ($b['mhz'] < ES_MIN_MHZ) continue;
         $clim = es_climate($at[0], $at[1], $t, $b['mhz'], $km);
