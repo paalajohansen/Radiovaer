@@ -2396,6 +2396,20 @@ def target_spot_radius(km: float) -> float:
     return _clamp(TARGET_SPOT_FAR[0] * km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2])
 
 
+# Vekten går mykt til null over den ytterste delen av radiusen rundt målet, i stedet for å stoppe brått på
+# 0,2 ved kanten: ellers kom en klynge spotter med når målet flyttet seg 100 km, og sjansen hoppet fra
+# 7 til 78 % mellom 900 og 1000 km.
+TARGET_SPOT_EDGE = 0.3
+
+
+def target_spot_end_w(d: float, r: float) -> float:
+    """Vekten for enden av et spotpar (eller en aktiv rute) $d km fra målet, med radius r."""
+    if d >= r:
+        return 0.0
+    x = _clamp((r - d) / (TARGET_SPOT_EDGE * r), 0.0, 1.0)
+    return x * x * (3 - 2 * x) / (1 + (2 * d / r) ** 2)
+
+
 def target_spots(lat: float, lon: float, path: dict, spots: dict | None, station: dict | None = None) -> dict:
     """Hva spottene mellom stedet og målet sier om hvert bånd mot målet.
 
@@ -2427,7 +2441,7 @@ def target_spots(lat: float, lon: float, path: dict, spots: dict | None, station
             if d1 > WSPR_RADIUS_KM or d2 > rt:
                 continue
             src = x.get("src", "wspr")
-            w = SPOT_WEIGHT.get(src, 1.0) / (1 + (d1 / WSPR_SCALE_KM) ** 2) / (1 + (2 * d2 / rt) ** 2)
+            w = SPOT_WEIGHT.get(src, 1.0) / (1 + (d1 / WSPR_SCALE_KM) ** 2) * target_spot_end_w(d2, rt)
             w *= target_spot_len_w(distance_km(a[0], a[1], b[0], b[1]), path["km"])
             s = slot(x["band"])
             s["st"] += w * x["n"]
@@ -2448,7 +2462,7 @@ def target_spots(lat: float, lon: float, path: dict, spots: dict | None, station
         if d1 <= WSPR_RADIUS_KM:
             slot(c["band"])["here"] += sw / (1 + (d1 / WSPR_SCALE_KM) ** 2)
         if d2 <= rt:
-            slot(c["band"])["there"] += sw / (1 + (2 * d2 / rt) ** 2)
+            slot(c["band"])["there"] += sw * target_spot_end_w(d2, rt)
     out: dict[str, dict] = {}
     for band, a in acc.items():
         snr = a["snr"] / a["sw"] if a["sw"] > 0 else None

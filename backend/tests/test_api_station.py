@@ -362,10 +362,11 @@ def test_rel_basis_on_target_bands(base):
             assert rb["main"] in BASIS_MAIN and rb["text"].endswith(".")
             assert 0 <= rb["history"] <= 100 and 0 <= rb["w_history"] <= 1
             assert (rb["muf"] is None) == b["es"]
+            # Delene er avrundet til hele prosent, så 49,6 % vises som 50 (avhenger av klokkeslettet testen kjører).
             if rb["main"] == "muf":
-                assert rb["muf"] < 50 and "MUF" in rb["text"]
+                assert rb["muf"] <= 50 and "MUF" in rb["text"]
             if rb["main"] == "snr":
-                assert rb["snr"] < 50 and rb["muf"] >= 50
+                assert rb["snr"] <= 50 and rb["muf"] >= 50
             if rb["main"] == "model":
                 assert rb["snr"] >= 50 and rb["muf"] >= 50
             mains.add(rb["main"])

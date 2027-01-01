@@ -242,3 +242,23 @@ def test_longer_pairs_say_little_about_a_shorter_target():
     assert not long_["open"] and long_["st"] < 0.05 * same["st"]
     assert model.target_spot_len_w(550, 550) == 1.0 and model.target_spot_len_w(1000, 550) < 0.01
     assert model.target_spot_len_w(400, 550) == 1.0 and model.target_spot_len_w(150, 550) < 0.2
+
+
+def test_spots_fade_out_toward_the_edge_of_the_target_radius():
+    """2027-01-01: 160 m fra Trondheim mot øst ga 7 % på 900 km og 78 % på 1000 km, fordi en klynge spotter
+    kom innenfor radiusen rundt målet (vekten stoppet brått på 0,2 ved kanten)."""
+    r = 500.0
+    assert model.target_spot_end_w(0, r) == 1.0
+    assert model.target_spot_end_w(0.5 * r, r) == pytest.approx(0.5)
+    assert model.target_spot_end_w(r, r) == 0.0 and model.target_spot_end_w(1.2 * r, r) == 0.0
+    ws = [model.target_spot_end_w(d, r) for d in range(0, 501, 10)]
+    assert all(b <= a for a, b in zip(ws, ws[1:]))
+    assert max(a - b for a, b in zip(ws, ws[1:])) < 0.04
+    # Et par der den andre enden er like innenfor radiusen teller nesten ikke (før: 0,2 av full vekt).
+    home = (63.43, 10.39)
+    tlat, tlon = model.destination(*home, 90, 900)
+    path = model.target_path(*home, tlat, tlon)
+    edge = model.destination(tlat, tlon, 0, 0.98 * model.target_spot_radius(path["km"]))
+    pair = [{"src": "pskr", "band": "160m", "a": [63.4, 10.4], "b": list(edge), "n": 6, "snr": 30.0}]
+    o = model.target_spots(*home, path, _spots(pair))["target"]["160m"]
+    assert o["st"] < 0.05 and not o["open"]

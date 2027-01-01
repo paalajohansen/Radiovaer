@@ -1517,6 +1517,13 @@
     return WSPR_OPEN_MIN + (TARGET_SPOT_OPEN_MIN - WSPR_OPEN_MIN) * clamp((km - z[0]) / (z[1] - z[0]), 0, 1);
   }
   function targetSpotRadius(km) { return clamp(TARGET_SPOT_FAR[0] * km, TARGET_SPOT_FAR[1], TARGET_SPOT_FAR[2]); }
+  // Vekten går mykt til null mot kanten av radiusen rundt målet (som target_spot_end_w i model.py).
+  var TARGET_SPOT_EDGE = 0.3;
+  function targetSpotEndW(d, r) {
+    if (d >= r) return 0;
+    var x = clamp((r - d) / (TARGET_SPOT_EDGE * r), 0, 1);
+    return x * x * (3 - 2 * x) / (1 + Math.pow(2 * d / r, 2));
+  }
   // Lengden på spotparet mot avstanden til målet (som target_spot_len_w i model.py).
   var TARGET_SPOT_LEN = [0.6, 1.15, 0.25];
   function targetSpotLenW(length, km) {
@@ -1543,7 +1550,7 @@
         var a = ends[i][0], b = ends[i][1];
         var d1 = distanceKm(lat, lon, a[0], a[1]), d2 = distanceKm(tlat, tlon, b[0], b[1]);
         if (d1 > WSPR_RADIUS_KM || d2 > rt) continue;
-        var src = x.src || "wspr", w = sw(src) / (1 + Math.pow(d1 / WSPR_SCALE_KM, 2)) / (1 + Math.pow(2 * d2 / rt, 2))
+        var src = x.src || "wspr", w = sw(src) / (1 + Math.pow(d1 / WSPR_SCALE_KM, 2)) * targetSpotEndW(d2, rt)
           * targetSpotLenW(distanceKm(a[0], a[1], b[0], b[1]), path.km), s = slot(x.band);
         s.st += w * x.n; s.raw += x.n; s.src[src] = (s.src[src] || 0) + x.n;
         if (x.snr != null) { s.sw += w * x.n; s.snr += w * x.n * x.snr; }
@@ -1556,7 +1563,7 @@
       if (silent.indexOf(src) < 0) return;
       var act = sw(src) * (c.act || 0), d1 = distanceKm(lat, lon, c.lat, c.lon), d2 = distanceKm(tlat, tlon, c.lat, c.lon);
       if (d1 <= WSPR_RADIUS_KM) slot(c.band).here += act / (1 + Math.pow(d1 / WSPR_SCALE_KM, 2));
-      if (d2 <= rt) slot(c.band).there += act / (1 + Math.pow(2 * d2 / rt, 2));
+      if (d2 <= rt) slot(c.band).there += act * targetSpotEndW(d2, rt);
     });
     var out = {}, any = false;
     Object.keys(acc).forEach(function (band) {
@@ -1589,7 +1596,7 @@
     bearing: bearing, targetPath: targetPath, targetCorners: targetCorners, voacapTarget: voacapTarget,
     nowcastTarget: nowcastTarget, addTarget: addTarget, TARGET_NVIS_KM: TARGET_NVIS_KM,
     targetBlend: targetBlend, targetBlendMain: targetBlendMain, targetEsFade: targetEsFade, targetAsClass: targetAsClass, blendTarget: blendTarget, TARGET_BLEND_KM: TARGET_BLEND_KM,
-    targetSpots: targetSpots, targetSpotRadius: targetSpotRadius,
+    targetSpots: targetSpots, targetSpotRadius: targetSpotRadius, targetSpotEndW: targetSpotEndW,
     CONF_LEADS: CONF_LEADS, confidencePrior: confidencePrior, confidenceDist: confidenceDist, applyConfidence: applyConfidence, recalPct: recalPct
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
