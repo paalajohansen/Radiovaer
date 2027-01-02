@@ -2094,6 +2094,40 @@ function nowcast_target(float $lat, float $lon, float $now, array $stations, flo
     return nowcast($lat, $lon, $now, $stations, $sfi, $kpAt, $path['points'], NOWCAST_PRIOR, NOWCAST_KIND[$path['class']], $tec);
 }
 
+// Bare i PHP-API-et (sjansen for QSO, lib/reliability.php): hvor mye av grålinjeløftet som gjelder, 0–1. Selve
+// løftet i ratingen slår på og av ved grensene i GRAYLINE_ELEV og GRAYLINE_MIN_RATE, men sjansen skal ikke hoppe
+// med det: 2. januar 2027 ga 160 m fra Oslo mot øst 93 % på 2000 km og 16 % på 2200 km kl. 06 UTC, fordi
+// soloppgangen i målenden var forbi +3° på 2200 km (solhøyden endrer seg rundt 0,85° per 100 km). Vekten går derfor jevnt over ± GRAYLINE_SOFT grader rundt
+// hver grense (og 1 °/t rundt kravet til endringstakt), så den er 0,5 akkurat der ratingen skifter.
+const GRAYLINE_SOFT = 3.0;
+
+function gl_ramp(float $x, float $a, float $b): float { return clamp(($x - $a) / ($b - $a), 0.0, 1.0); }
+
+/** Hvor mye enden ved ($lat, $lon) er i gråsonen (0–1), jevnt over grensene i grayline(). */
+function grayline_weight(float $lat, float $lon, float $t): float
+{
+    $e = sun_elev($lat, $lon, $t);
+    [$lo, $hi] = GRAYLINE_ELEV;
+    $w = gl_ramp($e, $lo - GRAYLINE_SOFT, $lo + GRAYLINE_SOFT) * (1 - gl_ramp($e, $hi - GRAYLINE_SOFT, $hi + GRAYLINE_SOFT));
+    if ($w <= 0) return 0.0;
+    $rate = abs((sun_elev($lat, $lon, $t + 600) - sun_elev($lat, $lon, $t - 600)) * 3);
+    return $w * gl_ramp($rate, GRAYLINE_MIN_RATE - 0.5, GRAYLINE_MIN_RATE + 0.5);
+}
+
+/** Hvor mørk den andre enden er for grålinja (1 under GRAYLINE_ELEV[1], jevnt ned til 0). */
+function grayline_dark(float $lat, float $lon, float $t): float
+{
+    $hi = GRAYLINE_ELEV[1];
+    return 1 - gl_ramp(sun_elev($lat, $lon, $t), $hi - GRAYLINE_SOFT, $hi + GRAYLINE_SOFT);
+}
+
+/** Vekten 0–1 for grålinjeløftet på stien mot målet: den enden som er mest i gråsonen mens den andre er mørk. */
+function target_grayline_weight(float $lat, float $lon, float $tlat, float $tlon, float $t): float
+{
+    return max(grayline_weight($lat, $lon, $t) * grayline_dark($tlat, $tlon, $t),
+        grayline_weight($tlat, $tlon, $t) * grayline_dark($lat, $lon, $t));
+}
+
 /** Gråsone på stien mot målet (som target_grayline i model.py). */
 function target_grayline(float $lat, float $lon, float $tlat, float $tlon, float $t): array
 {
@@ -2194,6 +2228,15 @@ function add_target(array $hours, float $lat, float $lon, array $path, float $sf
             $pd['grayline_at'] = $ends;
             // Bånd som alt var på «Meget godt» får ikke trinnet, men SNR-tillegget skal med i sjansen for QSO.
             if (isset($pd['trace'])) $pd['trace']['gl'] = $pd['grayline'];
+        }
+        if (isset($pd['trace']) && $k < ABSORB_REPORT_K) {
+            // Sjansen for QSO bruker vekten i stedet for trinnet (reliability.php), også like utenfor gråsonen.
+            $glw = target_grayline_weight($lat, $lon, (float)$path['lat'], (float)$path['lon'], $t);
+            if ($glw > 0) {
+                foreach (BANDS as $b) {
+                    if ($b['mhz'] <= GRAYLINE_MAX_MHZ && $b['mhz'] <= $pd['muf']) $pd['trace']['glw'][$b['name']] = $glw;
+                }
+            }
         }
         $mid = $hopPts[0];
         $esFade = $path['hops'] === 1 ? target_es_fade((float)$path['km']) : 0.0;

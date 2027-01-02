@@ -151,7 +151,7 @@ function rel_weight(?array $cal): float
  * ratingen til slutt. Uten SNR fra VOACAP (160 m, 6 m) er det fysiske anslaget MUF-leddet ganger
  * LUF-leddet $luf (rel_luf) når det er gitt, ellers null. Da følger prosenten ikke bare ratingen,
  * som hopper ett trinn når LUF passerer båndet. */
-function rel_parts(array $c, ?float $snr, int $r0, float $muf, array $levels, ?float $luf = null): array
+function rel_parts(array $c, ?float $snr, float $r0, float $muf, array $levels, ?float $luf = null): array
 {
     $r = (int)$c['rating'];
     $hist = ($c['p_open'] ?? ($r > 0 ? 60 : 10)) / 100;
@@ -359,7 +359,11 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
             $r0 = (int)($tr['r0'][$name] ?? $r) - $drop;
             // Grålinja løfter ett trinn, men ikke over «Meget godt»: da teller løftet likevel i SNR, så en
             // modus som alt var på toppen (FT8) ikke får lavere sjanse enn en som fikk trinnet (CW).
-            if ($r0 === 3 && in_array($name, $tr['gl'] ?? [], true)) $r0 = 2;
+            $glStep = in_array($name, $tr['gl'] ?? [], true) ? 1 : 0;
+            if ($r0 === 3 && $glStep) $r0 = 2;
+            // I SNR teller grålinja med vekten (trace.glw, 0–1, jevn i solhøyden i begge ender) i stedet for hele
+            // trinnet, så sjansen ikke hopper fra 93 til 16 % der målenden passerer +3° ved soloppgang.
+            $r0s = $r0 + $glStep - (float)($tr['glw'][$name] ?? 0.0);
             $mf = rel_muf_smooth($hours, $i, $b['mhz'], $cls === 'nvis' ? $name : null);
             // Uten SNR: LUF før dempningen, og så sjansen for at tapet ikke stenger båndet (rel_abs_open), i stedet
             // for LUF etter dempningen, som er der tapet bare er 3 dB (ett trinn).
@@ -402,7 +406,7 @@ function apply_reliability(array $hours, ?array $station, ?array $cal = null, ?s
                 $cs['es'] = false;
                 $cs['p_open'] = $c['p_open_r'][$cs['rating']] ?? ($cs['rating'] > 0 ? 60 : 10);
             }
-            $parts = rel_parts($cs, $snr, $r0, $mfEff, $levels, $lufF);
+            $parts = rel_parts($cs, $snr, $r0s, $mfEff, $levels, $lufF);
             $rel = (int)round(100 * rel_mix($parts, $w));
             $relSky = $cls === null ? $rel : rel_recal($cal, $cls, $ahead, $rel, $name);
             // Sporadisk E er også en egen vei når båndet går via F2 eller ikke er hevet av Es (for den modusen):
